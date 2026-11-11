@@ -5415,6 +5415,156 @@ test('all-project Pause and Resume counts remain exact across pages and project 
   assert.equal(data.requests.length,0);
 }));
 
+const detailPanels = {
+  subscriptions: {root:'#agent-subscription-items',rows:'[data-subscription]',empty:/No subscriptions or deferred waits/},
+  lifecycle: {root:'#agent-lifecycle-items',rows:'.event',empty:/No lifecycle changes recorded/},
+  diagnostics: {root:'#agent-diagnostics-items',rows:'.event',empty:/No coordination warnings recorded/},
+  permissions: {root:'#permission-rules',rows:'[data-permission-rule]',empty:/No delegated permissions/},
+};
+function seedDetailPanels(data,populated=true) {
+  data.agents=[{id:1,project:projectId(1),name:'Coordinator',state:'idle'}];
+  data.subscriptions=populated?[1,2,3].map(id=>({id,agent:1,mode:'persistent',state:'active',created_at:100+id,watch:{agents:'all',states:['crashed']}})):[];
+  data.history=populated?[
+    {id:1,agent:1,at:100,kind:'agent.state',details:{from:'working',to:'idle'}},
+    {id:2,agent:1,at:101,kind:'coordination.suspected-loop',details:{summary:'Repeated wake pattern',agents:[1,2]}},
+  ]:[];
+  data.permissionGrants={[`${projectId(1)}:1`]:populated?[{action:'pause',scope:'project',states:['idle']}]:[]};
+}
+async function openAgentPanel(page,panel,id=1) {
+  await page.locator(`[data-action=details][data-id="${id}"]`).click();
+  await page.waitForFunction(id=>selectedAgent===id&&!agentLoading,id);
+  await page.locator(`#agent-${panel} > summary`).click();
+  await page.waitForFunction(panel=>panel==='subscriptions'?agentSubscriptions&&!subscriptionsLoading:panel==='lifecycle'?agentLifecycle&&!lifecycleLoading:panel==='diagnostics'?agentDiagnostics&&!diagnosticsLoading:permissionEntry()?.loaded&&!permissionEntry().loading,panel);
+}
+
+for(const panel of Object.keys(detailPanels))for(const populated of [true,false])test(`Details ${panel} restores ${populated?'unchanged records':'empty-state feedback'} after repeated reopening`,async()=>fixture(async(page,data)=>{
+  seedDetailPanels(data,populated);await manualPolling(page);await reloadPage(page);
+  const {root,rows,empty}=detailPanels[panel];
+  for(let cycle=0;cycle<3;cycle++) {
+    await openAgentPanel(page,panel);
+    assert.equal(await page.locator(root).locator(rows).count(),populated?(panel==='subscriptions'?3:1):0,`opening ${cycle+1} restores its records`);
+    if(!populated)assert.match(await page.locator(panel==='permissions'?'#permission-status':root).textContent(),empty,`opening ${cycle+1} restores empty feedback`);
+    if(panel==='subscriptions')assert.match(await page.locator('#agent-subscription-count').textContent(),populated?/3 active/:/0 active/);
+    await page.locator('#agent-dialog .dialog-close').click();
+  }
+  assert.equal(data.requests.length,0,'reopening read-only panels does not mutate project state');
+}));
+
+test('Details subscriptions replace changed records and isolate identical local IDs across projects after reopening',async()=>fixture(async(page,data)=>{
+  seedDetailPanels(data);data.agents.push({id:1,project:projectId(2),name:'Other coordinator',state:'idle'});
+  data.subscriptions=data.subscriptions.map(item=>({...item,project:projectId(1)}));
+  data.subscriptions.push({id:1,project:projectId(2),agent:1,mode:'persistent',state:'active',created_at:101,watch:{agents:[9],states:['done']}});
+  await manualPolling(page);await reloadPage(page);await openAgentPanel(page,'subscriptions');
+  await page.locator('#agent-dialog .dialog-close').click();
+  data.subscriptions[0].watch={agents:[7],states:['done']};await openAgentPanel(page,'subscriptions');
+  assert.match(await page.locator('[data-subscription="1"]').textContent(),/agents #7 · states: done/);
+  await page.locator('#agent-dialog .dialog-close').click();
+  await page.locator('#project-select').selectOption(projectId(2));await page.waitForFunction(()=>state.selectedProject===projectId(2)&&refreshPending===0);
+  await openAgentPanel(page,'subscriptions');assert.equal(await page.locator('[data-subscription]').count(),1);
+  assert.match(await page.locator('[data-subscription="1"]').textContent(),/agents #9 · states: done/);
+  await page.locator('#agent-dialog .dialog-close').click();await openAgentPanel(page,'subscriptions');
+  assert.equal(await page.locator('[data-subscription]').count(),1);assert.match(await page.locator('[data-subscription="1"]').textContent(),/agents #9/);
+  assert.equal(data.requests.length,0);
+}));
+
+test('Details reopening ignores subscription responses from the previous opening',async()=>fixture(async(page,data)=>{
+  seedDetailPanels(data);await manualPolling(page);await reloadPage(page);await openAgentPanel(page,'subscriptions');
+  let release,entered;
+  const gate=new Promise(resolve=>release=resolve),started=new Promise(resolve=>entered=resolve);
+  const matcher=url=>url.pathname.endsWith('/subscriptions');
+  const handler=async route=>{const response=await route.fetch();entered();await gate;await route.fulfill({response}).catch(()=>{});};
+  await page.route(matcher,handler,{times:1});
+  try {
+    await page.evaluate(()=>{window.staleSubscriptions=loadAgentSubscriptions(selectedAgent,agentRequest,true);});await started;
+    await page.locator('#agent-dialog .dialog-close').click();
+    data.subscriptions=[{id:4,agent:1,mode:'persistent',state:'active',created_at:104,watch:{agents:[8],states:['done']}}];
+    await openAgentPanel(page,'subscriptions');
+    release();await page.evaluate(()=>window.staleSubscriptions);
+    assert.deepEqual(await page.locator('[data-subscription]').evaluateAll(nodes=>nodes.map(node=>Number(node.dataset.subscription))),[4]);
+    assert.match(await page.locator('[data-subscription="4"]').textContent(),/agents #8 · states: done/);
+    assert.equal(data.requests.length,0);
+  } finally {release();await page.unroute(matcher,handler);}
+}));
+
+test('render helpers invalidate HTML caches after text writes',async()=>fixture(async(page)=>{
+  const html=await page.evaluate(()=>{
+    const probe=document.createElement('div');document.body.append(probe);
+    setHTML(probe,'<b>First value</b>');setText(probe,'Plain value');setHTML(probe,'<b>First value</b>');
+    const html=probe.innerHTML;probe.remove();return html;
+  });
+  assert.equal(html,'<b>First value</b>','returning to the previous HTML must not keep intervening plain text');
+}));
+
+test('clearing cached content cancels selected deferred updates instead of resurrecting them',async()=>fixture(async(page)=>{
+  await page.evaluate(()=>{const probe=document.createElement('div');probe.id='render-probe';document.body.append(probe);setHTML(probe,'<span>Selected value</span>');});
+  await selectText(page,'#render-probe span');
+  assert.equal(await page.evaluate(()=>{const probe=document.querySelector('#render-probe');setHTML(probe,'<span>Queued value</span>');return deferredContent.has(probe);}),true);
+  assert.equal(await page.evaluate(()=>{const probe=document.querySelector('#render-probe');clearContent(probe);return deferredContent.has(probe);}),false);
+  await page.evaluate(()=>getSelection().removeAllRanges());await page.evaluate(()=>new Promise(requestAnimationFrame));
+  assert.equal(await page.locator('#render-probe').textContent(),'');
+  await page.evaluate(()=>setHTML(document.querySelector('#render-probe'),'<span>Selected value</span>'));
+  assert.equal(await page.locator('#render-probe span').textContent(),'Selected value','reset content can render the same value again');
+}));
+
+test('selected coordination warnings cannot leak into another agent after keyboard reopening',async()=>fixture(async(page,data)=>{
+  data.agents=[1,2].map(id=>({id,project:projectId(1),name:`Coordinator ${id}`,state:'idle',has_diagnostics:true,diagnostics:{suspected_loop:true,items:[{id,at:100+id,details:{summary:`Warning for coordinator ${id}`}}]}}));
+  await manualPolling(page);await reloadPage(page);
+  await page.locator('[data-id="1"][data-action=details]').click();await page.waitForFunction(()=>!agentLoading);
+  const selected=await selectText(page,'#agent-coordination-warning > div:last-child');
+  assert.match(selected,/Warning for coordinator 1/);
+  await page.keyboard.press('Escape');
+  await page.locator('[data-id="2"][data-action=details]').focus();await page.keyboard.press('Enter');
+  await page.waitForFunction(()=>document.querySelector('#agent-title').textContent==='Coordinator 2 · #2'&&!agentLoading);
+  assert.match(await page.locator('#agent-coordination-warning').textContent(),/Warning for coordinator 2/);
+  assert.doesNotMatch(await page.locator('#agent-coordination-warning').textContent(),/Warning for coordinator 1/);
+  await page.evaluate(()=>getSelection().removeAllRanges());await page.evaluate(()=>new Promise(requestAnimationFrame));
+  assert.match(await page.locator('#agent-coordination-warning').textContent(),/Warning for coordinator 2/);
+  assert.equal(data.requests.length,0);
+}));
+
+test('keyboard usage switching clears selected content from the previous provider',async()=>fixture(async(page,data)=>{
+  await manualPolling(page);await reloadPage(page);await page.locator('[data-usage=claude]').first().click();
+  await selectText(page,'#usage-details');await page.keyboard.press('Escape');
+  await page.locator('[data-usage=codex]').focus();await page.keyboard.press('Enter');
+  assert.equal(await page.locator('#usage-details [data-check-usage]').getAttribute('data-check-usage'),'codex');
+  assert.match(await page.locator('#usage-details > p').first().textContent(),/^codex ·/);
+  await page.evaluate(()=>getSelection().removeAllRanges());await page.evaluate(()=>new Promise(requestAnimationFrame));
+  assert.equal(await page.locator('#usage-details [data-check-usage]').getAttribute('data-check-usage'),'codex');
+  assert.equal(data.requests.length,0,'switching usage views must not schedule a usage check');
+}));
+
+test('keyboard record switching clears selected content from the previous receipt',async()=>fixture(async(page,data)=>{
+  data.receipts={1:{id:1,details:{response:{note:'First receipt'}}},2:{id:2,details:{response:{note:'Second receipt'}}}};
+  await manualPolling(page);await reloadPage(page);
+  await page.evaluate(project=>{
+    const notice=document.querySelector('#result-notice');notice.hidden=false;
+    for(const id of [1,2]) {const button=document.createElement('button');button.id=`receipt-${id}`;button.dataset.recordPath=`/p/${project}/receipts/${id}`;button.textContent=`Receipt ${id}`;notice.append(button);}
+  },projectId(1));
+  await page.locator('#receipt-1').click();await page.locator('#record-content').filter({hasText:'First receipt'}).waitFor();
+  await selectText(page,'#record-content');await page.keyboard.press('Escape');
+  await page.locator('#receipt-2').focus();await page.keyboard.press('Enter');
+  await page.waitForFunction(()=>{const root=document.querySelector('#record-content');return (deferredContent.get(root)?.value||root.textContent).includes('Second receipt');});
+  assert.equal(JSON.parse(await page.locator('#record-content').textContent()).id,2);
+  await page.evaluate(()=>getSelection().removeAllRanges());await page.evaluate(()=>new Promise(requestAnimationFrame));
+  assert.equal(JSON.parse(await page.locator('#record-content').textContent()).details.response.note,'Second receipt');
+  assert.equal(data.requests.length,0);
+}));
+
+test('shared project transitions preserve same-project selection but discard old-project deferred content',async()=>fixture(async(page,data)=>{
+  await manualPolling(page);await reloadPage(page);const selected=await selectText(page,'#project-path');
+  await page.evaluate(()=>{setSelectedProject(state.selectedProject);renderProject();});
+  assert.equal(await page.evaluate(()=>getSelection().toString()),selected,'refreshing the same project keeps selected text');
+  await page.evaluate(()=>{state.project={...state.project,path:'/projects/renamed-example'};renderProject();});
+  assert.equal(await page.evaluate(()=>deferredContent.has(document.querySelector('#project-path'))),true);
+  await page.evaluate(project=>{setSelectedProject(project);state.project=state.projects.find(item=>item.id===project);renderProject();},projectId(2));
+  assert.equal(await page.evaluate(()=>getSelection().isCollapsed),true,'a real project change clears selection through the shared transition helper');
+  assert.equal(await page.locator('#project-path').textContent(),'/projects/other');
+  assert.equal(await page.evaluate(()=>deferredContent.has(document.querySelector('#project-path'))),false);
+  await page.evaluate(()=>new Promise(requestAnimationFrame));
+  assert.equal(await page.locator('#project-path').textContent(),'/projects/other','queued old-project values cannot return after the transition');
+  assert.equal(data.requests.length,0);
+}));
+
 test('lifecycle history is on-demand, bounded, deduplicated and keeps state timestamps and selected text', async () => fixture(async (page,data) => {
   data.agents=[{id:1,project:projectId(1),name:'Lifecycle',state:'idle'}];
   const change=id=>({id,agent:1,at:100+id,kind:'agent.state',details:{from:'working',to:'paused'}});

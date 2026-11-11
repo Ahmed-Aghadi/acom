@@ -939,11 +939,12 @@
         const replacement = selector && node.querySelector(selector);
         if (replacement && replacement.tagName === focused.tagName) replacement.focus({preventScroll:true});
       }
-      else node.textContent = value;
+      else { delete node._renderedHTML; node.textContent = value; }
     }
     const setText = (node, value) => setContent(node, value);
     const setHTML = (node, value) => setContent(node, value, true);
     function clearContent(node) {
+      // A reused view must not retain cached or queued content from its previous subject.
       deferredContent.delete(node);delete node._renderedHTML;node.replaceChildren();
     }
     const viewKey = node => node.nodeType === Node.ELEMENT_NODE ? node.dataset.part || (node.dataset.action && `action:${node.dataset.action}:${node.dataset.id}`) : null;
@@ -1308,7 +1309,9 @@
     function setSelectedProject(project) {
       if (state.selectedProject !== project) {
         storage.scope = project; storage.revision++; state.configLoading = null;
-        deferredContent.clear();deferredRemovals.clear();selectedAgent=null;agentRequest++;
+        deferredContent.clear();deferredRemovals.clear();
+        getSelection()?.removeAllRanges();
+        selectedAgent=null;agentRequest++;
         if ($('#agent-dialog').open) $('#agent-dialog').close('cancel');
         if ($('#record-dialog').open) $('#record-dialog').close('cancel');
       }
@@ -3050,6 +3053,7 @@
       }
       const full = event.target.closest('[data-record], [data-record-path]');
       if (full) {
+        clearContent($('#record-title'));clearContent($('#record-content'));
         const dialog = $('#record-dialog'); openDialog(dialog); const session = dialog._session,project=state.selectedProject;
         const current = () => dialog.open && dialog._session === session && project===state.selectedProject;
         const path=full.dataset.recordPath || scopedPath(`/${full.dataset.record}/${full.dataset.recordId}`,project);
@@ -3176,7 +3180,7 @@
       if (event.target.closest('#folder-more')) { await browseFolder(state.folder?.path, true); return; }
       if (event.target.closest('#folder-use')) { if(state.folder) { $('#project-form [name=path]').value=state.folder.path; $('#folder-dialog').close(); } return; }
       const usage = event.target.closest('[data-usage]');
-      if (usage) { state.usageProvider=usage.dataset.usage; renderUsage(); openDialog($('#usage-dialog')); return; }
+      if (usage) { clearContent($('#usage-details'));state.usageProvider=usage.dataset.usage; renderUsage(); openDialog($('#usage-dialog')); return; }
       const checkUsage = event.target.closest('[data-check-usage]');
       if (checkUsage) {
         const provider = checkUsage.dataset.checkUsage;
@@ -3363,11 +3367,11 @@
           selectedAgent = id; agentRequest++;
           agentThreads=null;$('#agent-threads').open=false;clearContent($('#agent-threads-items'));$('#agent-threads-count').textContent='';$('#agent-threads-more').hidden=true;$('#agent-threads-error').hidden=true;
           agentLog = null;
-          agentLifecycle = null; $('#agent-lifecycle').open=false; $('#agent-lifecycle-items').replaceChildren(); $('#agent-lifecycle-error').hidden=true; $('#lifecycle-older').hidden=true;
-          agentDiagnostics=null; $('#agent-diagnostics').open=false; $('#agent-diagnostics-items').replaceChildren(); $('#agent-diagnostics-error').hidden=true; $('#diagnostics-older').hidden=true;
-          agentSubscriptions=null; $('#agent-subscriptions').open=false; $('#agent-subscription-items').replaceChildren(); $('#agent-subscriptions-error').hidden=true; $('#subscriptions-more').hidden=true;
-          $('#agent-permissions').open=false;$('#permission-rules').replaceChildren();$('#permission-status').textContent='';
-          $('#agent-subscription-count').textContent=''; $('#agent-coordination-warning').hidden=true;
+          agentLifecycle = null; $('#agent-lifecycle').open=false; clearContent($('#agent-lifecycle-items')); $('#agent-lifecycle-error').hidden=true; $('#lifecycle-older').hidden=true;
+          agentDiagnostics=null; $('#agent-diagnostics').open=false; clearContent($('#agent-diagnostics-items')); $('#agent-diagnostics-error').hidden=true; $('#diagnostics-older').hidden=true;
+          agentSubscriptions=null; $('#agent-subscriptions').open=false; clearContent($('#agent-subscription-items')); $('#agent-subscriptions-error').hidden=true; $('#subscriptions-more').hidden=true;
+          $('#agent-permissions').open=false;clearContent($('#permission-rules'));$('#permission-status').textContent='';
+          $('#agent-subscription-count').textContent=''; clearContent($('#agent-coordination-warning')); $('#agent-coordination-warning').hidden=true;
           $('#agent-title').textContent = `Agent #${id}`;
           $('#agent-details').replaceChildren(); $('#agent-config').replaceChildren(); $('#agent-log').textContent = '';
           $('#agent-detail-status').textContent = 'Loading…';
@@ -3434,7 +3438,6 @@
     }
     $('#project-select').addEventListener('change', async event => {
       if (!discardSettings()) { event.target.value = state.selectedProject ?? ''; return; }
-      getSelection()?.removeAllRanges();
       state.editor = null;
       filterContextRevision++; setSelectedProject(event.target.value);
       messageSearch.sequence++;messageSearch.page=null;messageSearch.history=[];messageSearch.pending=false;
