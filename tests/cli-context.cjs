@@ -114,7 +114,7 @@ test('delegated controls and permissions retain local identity and exact request
     const controlled = await cli(['control', 'close', '--agents', '2,3', '--if-state', 'idle,paused', '--limit', '1']);
     assert.equal(controlled.status, 0, controlled.stderr);
     assert.equal(requests[0].path, `/p/${project}/controls`);
-    assert.deepEqual(requests[0].body, { agent: 7, action: 'close', agents: [2, 3], if_states: ['idle', 'paused'], limit: 1, after: null, through: null });
+    assert.deepEqual(requests[0].body, { agent: 7, action: 'close', agents: [2, 3], if_states: ['idle', 'paused'], limit: 1 });
     assert.equal((await cli(['permissions'])).status, 0);
     assert.equal(requests[1].path, `/p/${project}/agents/7/permissions`);
     assert.equal(requests[1].query.get('viewer'), '7');
@@ -124,13 +124,57 @@ test('delegated controls and permissions retain local identity and exact request
   }, { actor: 7, scoped: true });
 });
 
+test('delegated controls omit absent options and preserve supplied values', async () => {
+  await fixture(async ({ cli, requests }) => {
+    const cases = [
+      [[], {}],
+      [['--if-state', 'idle,paused'], { if_states: ['idle', 'paused'] }],
+      [['--through', '0'], { through: 0 }],
+      [['--after', '0', '--through', '2'], { after: 0, through: 2 }],
+      [['--if-state', 'idle', '--after', '1', '--through', '2'], { if_states: ['idle'], after: 1, through: 2 }],
+    ];
+    for (const [options, supplied] of cases) {
+      const result = await cli(['control', 'pause', '--agents', '2', ...options]);
+      assert.equal(result.status, 0, result.stderr);
+      const request = requests.at(-1);
+      assert.equal(request.path, `/p/${project}/controls`);
+      assert.deepEqual(request.body, { agent: 7, action: 'pause', agents: [2], limit: 50, ...supplied });
+    }
+    for (const selector of ['all', 'launched']) {
+      const result = await cli(['control', 'resume', '--agents', selector, '--limit', '1']);
+      assert.equal(result.status, 0, result.stderr);
+      assert.deepEqual(requests.at(-1).body, { agent: 7, action: 'resume', agents: selector, limit: 1 });
+    }
+  }, { actor: 7, scoped: true });
+});
+
+test('delegated control continuations retain quoted targets, guards and paging values', async () => {
+  await fixture(async ({ cli, requests }) => {
+    for (const [targets, states] of [['all', []], ['2,3', ['--if-state', 'idle,paused']]]) {
+      const result = await cli(['control', 'close', '--agents', targets, ...states, '--limit', '1', '--after', '0', '--through', '9']);
+      assert.equal(result.status, 0, result.stderr);
+      const guard = states.length ? ' --if-state idle,paused' : '';
+      assert.equal(result.stderr.trim(), `more: acom control close --agents '${targets}'${guard} --limit 1 --after 2 --through 9`);
+      assert.deepEqual(requests.at(-1).body, { agent: 7, action: 'close', agents: targets === 'all' ? 'all' : [2, 3], limit: 1,
+        ...(states.length ? { if_states: ['idle', 'paused'] } : {}), after: 0, through: 9 });
+    }
+  }, { actor: 7, scoped: true, respond: ({ url, result }) => url.pathname.endsWith('/controls') ? {
+    results: [], has_more: true, next_after: 2, through: 9,
+  } : result });
+});
+
 test('invalid delegated controls reject before HTTP', async () => {
   await fixture(async ({ cli, requests }) => {
     for (const args of [
       ['control', 'finish', '--agents', '2'], ['control', 'close', '--agents', ''],
       ['control', 'close', '--agents', 'all,2'], ['control', 'close', '--agents', '0'],
       ['control', 'close', '--agents', '2', '--if-state', 'sleeping'],
+      ['control', 'close', '--agents', '2', '--if-state', ''],
+      ['control', 'close', '--agents', '2', '--if-state', 'idle,'],
       ['control', 'close', '--agents', '2', '--after', '1'],
+      ['control', 'close', '--agents', '2', '--after=-1', '--through', '2'],
+      ['control', 'close', '--agents', '2', '--through=-1'],
+      ['control', 'close', '--agents', '2', '--through', ''],
       ['control', 'close', '--agents', '2', '--limit', '201'],
     ]) {
       const result = await cli(args); assert.notEqual(result.status, 0, args.join(' '));

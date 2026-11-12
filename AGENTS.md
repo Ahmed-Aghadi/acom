@@ -13,6 +13,7 @@ Contributor instructions for editing this repository. These are separate from th
 
 - Follow [Request validation and outcomes](SPEC.md#request-validation-and-outcomes) for every CLI command and endpoint. Enforce rules in shared server/application code; CLI/UI checks supplement that boundary.
 - Distinguish omitted, invalid, unknown and unavailable values. Defaults apply only where documented, never as a fallback for malformed supplied input. Keep canonical IDs separate from display labels; normalize only explicit, unambiguous aliases.
+- Client payloads must omit absent optional fields unless null has documented meaning. Test minimal and partially supplied requests through the real CLI/server boundary; request-capture mocks alone cannot verify validation compatibility.
 - Check permissions, project scope and lifecycle eligibility at the point of mutation. Rejected validation must not leave business-state changes, consumed notifications/cursors or started workers.
 - Report the actual outcome: registered/queued is not completed. A failed wake must not turn a saved message into a failed send; uncertain write responses must not encourage blind retries.
 

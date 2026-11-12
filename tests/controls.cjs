@@ -1,0 +1,183 @@
+// Real CLI/server controls regressions, using disposable data and no provider turns.
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const net = require('node:net');
+const { spawn } = require('node:child_process');
+const { DatabaseSync } = require('node:sqlite');
+const { scoped, projectHome } = require('./fixture-workspace.cjs');
+
+const binary = fs.realpathSync(process.env.ACOM_BINARY || path.resolve(__dirname, '../target/debug/acom'));
+
+async function fixture(run) {
+  // The server adds its executable directory to PATH too.
+  for (const client of ['claude', 'codex']) assert.ok(!fs.existsSync(path.join(path.dirname(binary), client)));
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'acom-controls-'));
+  const home = path.join(root, 'data'), projectDir = path.join(root, 'project');
+  for (const name of ['data', 'project', 'user', 'empty-bin', 'codex', 'claude']) fs.mkdirSync(path.join(root, name));
+  const env = { ...process.env, ACOM_HOME: home, HOME: path.join(root, 'user'), CODEX_HOME: path.join(root, 'codex'), CLAUDE_CONFIG_DIR: path.join(root, 'claude'), PATH: path.join(root, 'empty-bin') };
+  for (const key of ['ACOM_ID', 'ACOM_URL', 'CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'CODEX_API_KEY']) delete env[key];
+  const probe = net.createServer();
+  await new Promise(resolve => probe.listen(0, '127.0.0.1', resolve));
+  const port = probe.address().port;
+  await new Promise(resolve => probe.close(resolve));
+  const base = `http://127.0.0.1:${port}`;
+  const server = spawn(binary, ['serve', '--port', String(port)], { cwd: root, env, stdio: ['ignore', 'ignore', 'pipe'] });
+  let errors = '', db, project;
+  server.stderr.on('data', chunk => errors += chunk);
+  const api = async body => {
+    const response = await fetch(base + scoped('/controls', project.id), {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(5000),
+    });
+    return { status: response.status, value: await response.json() };
+  };
+  const cli = args => new Promise((resolve, reject) => {
+    const child = spawn(binary, ['control', ...args], { cwd: projectDir, env: { ...env, ACOM_ID: '1', ACOM_URL: `${base}/p/${project.id}` }, stdio: ['ignore', 'pipe', 'pipe'] });
+    let stdout = '', stderr = '';
+    child.stdout.on('data', chunk => stdout += chunk);
+    child.stderr.on('data', chunk => stderr += chunk);
+    const timeout = setTimeout(() => { child.kill('SIGKILL'); reject(Error('Control CLI timed out')); }, 5000);
+    child.once('error', error => { clearTimeout(timeout); reject(error); });
+    child.once('close', code => { clearTimeout(timeout); resolve({ code, stdout, stderr }); });
+  });
+  try {
+    const deadline = Date.now() + 10000;
+    for (;;) {
+      if (server.exitCode !== null) throw Error(`Fixture exited: ${errors}`);
+      try { if ((await fetch(base + '/catalog', { signal: AbortSignal.timeout(500) })).ok) break; } catch {}
+      assert.ok(Date.now() < deadline, `Fixture startup timed out: ${errors}`);
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
+    const response = await fetch(base + '/projects', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: projectDir }) });
+    project = await response.json();
+    assert.ok(response.ok, JSON.stringify(project));
+    db = new DatabaseSync(path.join(projectHome(home, project.id), 'acom.db'));
+    db.exec('PRAGMA busy_timeout=5000');
+    db.exec(`INSERT INTO agents(id,project,name,task,harness,model,effort,state,launched_by,launched_at)
+      VALUES(1,1,'Controller','Coordinate','claude','synthetic','high','working',0,0),
+            (2,1,'Paused helper','Review','claude','synthetic','high','paused',1,0),
+            (3,1,'Idle helper','Review','claude','synthetic','high','idle',1,0),
+            (4,1,'Other agent','Review','claude','synthetic','high','idle',0,0)`);
+    const grant = () => db.prepare('INSERT OR REPLACE INTO control_grants(agent,grants) VALUES(1,?)')
+      .run(JSON.stringify([{ action: 'close', scope: 'project', states: ['idle', 'paused'] }]));
+    const reset = async () => {
+      const deadline = Date.now() + 5000;
+      for (;;) {
+        const targets = await Promise.all([2, 3, 4].map(async id => {
+          const response = await fetch(`${base}/p/${project.id}/agents/${id}`, { signal: AbortSignal.timeout(1000) });
+          assert.ok(response.ok);
+          return response.json();
+        }));
+        if (targets.every(target => target.stopping === false)) break;
+        assert.ok(Date.now() < deadline, 'Target cleanup did not finish');
+        await new Promise(resolve => setTimeout(resolve, 25));
+      }
+      db.exec(`UPDATE agents SET
+        state=CASE id WHEN 1 THEN 'working' WHEN 2 THEN 'paused' ELSE 'idle' END,
+        pause_reason=CASE id WHEN 2 THEN 'user' END,
+        pause_from=CASE id WHEN 2 THEN 'idle' END, paused_at=CASE id WHEN 2 THEN 1 END`);
+    };
+    const state = id => db.prepare('SELECT state FROM agents WHERE id=?').get(id).state;
+    const snapshot = () => Object.fromEntries(['agents', 'activity', 'events', 'notices', 'control_grants'].map(table => [table, db.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all()]));
+    const execute = async args => {
+      const result = await cli(args);
+      assert.equal(result.code, 0, `${args.join(' ')}: ${result.stderr}`);
+      return { ...result, value: JSON.parse(result.stdout) };
+    };
+    grant();
+    await reset();
+    await run({ api, cli, execute, db, grant, reset, state, snapshot });
+  } finally {
+    db?.close();
+    if (server.exitCode === null) {
+      const stopped = new Promise(resolve => server.once('exit', resolve));
+      const kill = setTimeout(() => server.kill('SIGKILL'), 5000);
+      server.kill('SIGTERM');
+      await stopped;
+      clearTimeout(kill);
+    }
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}
+
+test('control optional flags work through the real CLI and server', async () => fixture(async ({ execute, reset, state }) => {
+  for (const options of [
+    [], ['--if-state', 'paused'], ['--limit', '1'], ['--through', '2'],
+    ['--after', '0', '--through', '2'], ['--if-state', 'paused,idle', '--limit', '1', '--after', '0', '--through', '2'],
+  ]) {
+    await reset();
+    const result = await execute(['close', '--agents', '2', ...options]);
+    assert.deepEqual(result.value.results, [{ id: 2, outcome: 'applied' }]);
+    assert.equal(state(2), 'closed');
+    assert.equal(state(1), 'working', 'controller must not be stopped');
+  }
+}));
+
+test('control selection and paging preserve targets, filters, and continuation hints', async () => fixture(async ({ execute, reset, state }) => {
+  const first = await execute(['close', '--agents', '3,2', '--limit', '1']);
+  assert.deepEqual(first.value.results, [{ id: 2, outcome: 'applied' }]);
+  assert.equal(first.value.has_more, true);
+  assert.equal(first.value.next_after, 2);
+  assert.equal(first.value.through, 3);
+  assert.match(first.stderr, /more: acom control close --agents '3,2' --limit 1 --after 2 --through 3/);
+  assert.equal(state(3), 'idle');
+  const next = await execute(['close', '--agents', '3,2', '--limit', '1', '--after', String(first.value.next_after), '--through', String(first.value.through)]);
+  assert.deepEqual(next.value.results, [{ id: 3, outcome: 'applied' }]);
+  assert.equal(next.value.has_more, false);
+  assert.equal(next.stderr, '');
+  assert.equal(state(3), 'closed');
+  assert.equal(state(4), 'idle');
+
+  await reset();
+  const launched = await execute(['close', '--agents', 'launched', '--if-state', 'paused,idle']);
+  assert.deepEqual(launched.value.results.map(item => item.id), [2, 3]);
+  assert.equal(state(4), 'idle', 'launched selector excludes another launcher’s agents');
+  await reset();
+  const all = await execute(['close', '--agents', 'all']);
+  assert.deepEqual(all.value.results, [2, 3, 4].map(id => ({ id, outcome: 'applied' })));
+  assert.equal(state(1), 'working', 'all excludes the controller');
+  await reset();
+  const filtered = await execute(['close', '--agents', '2,3', '--if-state', 'paused']);
+  assert.equal(filtered.value.results[0].outcome, 'applied');
+  assert.equal(filtered.value.results[1].outcome, 'skipped');
+  assert.equal(state(3), 'idle');
+}));
+
+test('control requires grants and a current working caller', async () => fixture(async ({ execute, cli, db, grant, state }) => {
+  db.exec('DELETE FROM control_grants');
+  const denied = await execute(['close', '--agents', '2']);
+  assert.equal(denied.value.results[0].outcome, 'rejected');
+  assert.match(denied.value.results[0].reason, /no close grant/);
+  assert.equal(state(2), 'paused');
+  grant();
+  db.exec("UPDATE agents SET state='idle' WHERE id=1");
+  const inactive = await cli(['close', '--agents', '2']);
+  assert.notEqual(inactive.code, 0);
+  assert.match(inactive.stderr, /working caller/);
+  assert.equal(state(2), 'paused');
+}));
+
+test('controls reject explicit nulls and malformed fields before business mutations', async () => fixture(async ({ api, snapshot, state }) => {
+  const base = { agent: 1, action: 'close', agents: [2] };
+  const invalid = [
+    { after: null }, { through: null }, { if_states: null }, { limit: null },
+    { if_states: [] }, { if_states: ['unknown'] }, { if_states: [1] }, { if_states: 'paused' },
+    { after: '0' }, { after: -1 }, { after: 1 }, { through: '2' }, { after: 3, through: 2 },
+    { limit: 0 }, { limit: 201 }, { limit: '1' }, { agents: [] }, { agents: [0] },
+    { agents: 'unknown' }, { extra: true },
+  ];
+  for (const fields of invalid) {
+    const before = snapshot();
+    const result = await api({ ...base, ...fields });
+    assert.equal(result.status, 400, JSON.stringify(fields));
+    assert.ok(result.value.error, JSON.stringify(result));
+    assert.deepEqual(snapshot(), before, `invalid request mutated state: ${JSON.stringify(fields)}`);
+  }
+  assert.equal(state(2), 'paused');
+  const accepted = await api({ ...base, if_states: ['paused'], limit: 1, after: 0, through: 2 });
+  assert.equal(accepted.status, 200);
+  assert.deepEqual(accepted.value.results, [{ id: 2, outcome: 'applied' }]);
+  assert.equal(state(2), 'closed');
+}));

@@ -49,7 +49,7 @@ cargo build && node --test tests/server.cjs tests/pagination.cjs tests/thread-ac
 node --test tests/storage.cjs tests/http-boundaries.cjs tests/process-cleanup.cjs
 node --test tests/failure-reporting.cjs
 node --test tests/token-usage.cjs
-node --test tests/cli-context.cjs
+node --test tests/cli-context.cjs tests/controls.cjs
 node --test tests/search.cjs
 node --test tests/licenses.cjs
 node --test tests/docs.cjs

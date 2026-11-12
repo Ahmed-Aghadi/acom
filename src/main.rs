@@ -2623,11 +2623,18 @@ fn main() {
             } else {
                 app::ControlTargets::Selected(ids(&agents).unwrap_or_else(|error| die(&error)))
             };
-            let result = post(
-                "/controls",
-                json!({"agent":my_id().unwrap_or(0),"action":action,"agents":targets,
-                "if_states":if_states,"limit":limit,"after":after,"through":through}),
-            );
+            let mut body = json!({"agent":my_id().unwrap_or(0),"action":action,
+                "agents":targets,"limit":limit});
+            if let Some(states) = &if_states {
+                body["if_states"] = json!(states);
+            }
+            if let Some(after) = after {
+                body["after"] = json!(after);
+            }
+            if let Some(through) = through {
+                body["through"] = json!(through);
+            }
+            let result = post("/controls", body);
             println!("{}", serde_json::to_string_pretty(&result).unwrap());
             if result["has_more"] == true {
                 let states = if_states
