@@ -40,6 +40,8 @@ Deterministic regression tests use fake clients and require Node with `node:sqli
 
 When developing beside a running instance, use a separate `CARGO_TARGET_DIR` and point `ACOM_BINARY` at that build; do not replace binaries used by live agents. Test fixtures use isolated data directories.
 
+Compare historical revisions in a separate worktree and target directory. Returning to a branch restores its source, not its built executable.
+
 ```sh
 cargo test
 cargo test --locked --offline -p tiny_http --lib
