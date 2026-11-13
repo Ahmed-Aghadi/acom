@@ -2588,11 +2588,14 @@ async function browserMessageChecks(url, api, project, agent, thread, home) {
     });
     await api('POST', `/agents/${agent}/status`, { text: 'Live status from the test harness' });
     fs.appendFileSync(path.join(home, 'logs', `${agent}.txt`), `[${new Date().toISOString().replace(/\.\d{3}Z$/,'Z')}] [message] Live log line from the test harness\n`);
-    await page.waitForFunction(() => document.querySelector('#agent-log').textContent.includes('Live log line from the test harness'));
+    await page.waitForFunction(() => document.querySelector('#agent-details').textContent.includes('Live status from the test harness'));
     assert.match(await page.locator('#agent-details').textContent(), /Live status from the test harness/);
     assert.equal(await page.evaluate(()=>getSelection().toString()),selectedTask,'live status and activity updates preserve task selection');
     assert.equal(await page.evaluate(()=>window.selectedTaskNode===document.querySelector('#agent-details dt[data-key="task"]').nextElementSibling),true,'task field remains the same DOM node');
-    await page.locator('#agent-dialog button[value=cancel]').click();
+    await page.evaluate(()=>getSelection().removeAllRanges());
+    await page.locator('#agent-tabs-activity').click();
+    await page.waitForFunction(() => document.querySelector('#agent-log').textContent.includes('Live log line from the test harness'));
+    await page.locator('#agent-dialog [data-close=agent-dialog]').click();
     await page.reload();
     assert.equal((await api('GET', `/threads/${thread}`)).unread, 0);
     assert.deepEqual(errors, []);
@@ -2600,6 +2603,7 @@ async function browserMessageChecks(url, api, project, agent, thread, home) {
 }
 
 async function browserProjectDataChecks(page,project,folder) {
+  await page.locator('[data-page=storage]').click();
   const panel=page.locator('#project-data-host');
   await panel.getByText('Project archives and captured files',{exact:true}).click();
   const destination=path.join(path.dirname(folder),'browser-snapshot.tar');
@@ -2683,6 +2687,7 @@ async function browserChecks(url, api, first, second, defaults, mineId) {
     await page.waitForFunction(() => document.querySelector('#config-select')?.value === 'default');
     assert.equal(storageRequests.length, 0, 'opening Settings never calculates disk usage');
     const storageResponse = page.waitForResponse(response => new URL(response.url()).pathname === '/storage');
+    await page.locator('[data-page=storage]').click();
     await page.locator('#storage-calculate').click();
     const storageReport = await (await storageResponse).json();
     assert.equal(storageReport.project, secondId);
@@ -2698,6 +2703,7 @@ async function browserChecks(url, api, first, second, defaults, mineId) {
     await browserProjectDataChecks(page,secondId,second);
     assert.equal(await page.locator('#confirm-agent-actions').isChecked(), true);
     const configBeforePreference = await api('GET', '/configs');
+    await page.locator('[data-page=application]').click();
     await page.locator('#confirm-agent-actions').uncheck();
     assert.equal(await page.locator('[form=settings-form]').isDisabled(), true, 'browser preferences do not dirty Default');
     await page.reload();
@@ -2706,6 +2712,7 @@ async function browserChecks(url, api, first, second, defaults, mineId) {
     assert.equal(storageRequests.length, 1, 'reload and reopening Settings do not scan automatically');
     assert.equal(await page.locator('#storage-report').isHidden(), true, 'storage reports are tab-memory only');
     assert.equal(await page.locator('#confirm-agent-actions').isChecked(), false, 'preference survives reload against the real server');
+    await page.locator('[data-page=application]').click();
     await page.locator('#confirm-agent-actions').check();
     assert.deepEqual(await api('GET', '/configs'), configBeforePreference, 'browser preferences never write project configurations');
     await page.locator('[data-page=overview]').click();
@@ -2734,6 +2741,7 @@ async function browserChecks(url, api, first, second, defaults, mineId) {
     await page.waitForFunction(()=>document.querySelector('#thread-membership').textContent==='Join thread');
     assert.equal(await page.locator('[data-thread]').count(),0);
     await page.locator('[data-thread-filter=all]').click();
+    await page.locator('[data-thread]').first().waitFor();
     assert.equal(await page.locator('[data-thread]').count(),1);
     await page.locator('#thread-membership').click();
     await page.waitForFunction(()=>document.querySelector('#thread-membership').textContent==='Leave thread');
@@ -2764,18 +2772,22 @@ async function browserChecks(url, api, first, second, defaults, mineId) {
     await cfg.locator('[name=add_model]').fill('custom-next');
     await cfg.locator('[data-add-model]').click();
     await cfg.locator('[name=model]').selectOption('custom-next');
+    await page.locator('#settings-jump-limits').click();
     const active = page.locator('[data-limit=active]');
     await active.locator('[name=soft]').fill('');
-    await page.locator('[data-prompt-editor] summary').click();
+    await page.locator('#settings-jump-prompts').click();
     const guidance='Literal {task} {updates} <tag> $HOME';
     await page.locator('[name=prompt_resume]').fill(guidance);
+    await page.locator('[data-page=application]').click();
     await page.locator('[name=usage_poll_secs]').fill('45');
+    await page.locator('[data-page=settings]').click();
     await page.locator('[form=settings-form]').click();
     await page.waitForFunction(() => document.querySelector('#toast').textContent === 'Settings saved');
     const editedMine=(await api('GET','/configs')).find(c=>c.id===mineId);
     assert.equal(editedMine.settings.limits.active.soft, null);
     assert.equal(editedMine.settings.prompts.resume,guidance);
     assert.equal('usage_poll_secs' in editedMine.settings,false,'account polling is not part of project configuration');
+    await page.locator('[data-page=application]').click();
     await page.locator('[form=server-settings-form]').click();
     await page.waitForFunction(()=>document.querySelector('#server-settings-status').textContent==='Server settings saved.');
     assert.equal((await api('GET','/global-settings')).usage_poll_secs,45);
@@ -2784,6 +2796,7 @@ async function browserChecks(url, api, first, second, defaults, mineId) {
     await cfg.locator('[name=model] option[value=custom-next]').waitFor({ state: 'attached' });
     assert.equal(await cfg.locator('[name=model]').inputValue(), 'custom-next');
     assert.equal(await active.locator('[name=soft]').inputValue(), '');
+    await page.locator('#settings-jump-limits').click();
     await active.locator('[name=soft]').fill('9');
     await active.locator('[name=hard]').fill('8');
     await page.locator('[form=settings-form]').click();

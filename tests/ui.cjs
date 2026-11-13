@@ -279,7 +279,7 @@ async function fixture(run) {
       res.setHeader('X-Content-Type-Options', 'nosniff');
       return res.end(fs.readFileSync(asset));
     }
-    if(req.method==='GET'&&['/assets/charts.js','/assets/project-data.js'].includes(pathname)) {
+    if(req.method==='GET'&&['/assets/charts.js','/assets/project-data.js','/assets/ui-navigation.js'].includes(pathname)) {
       res.setHeader('Content-Type','text/javascript; charset=utf-8');res.setHeader('X-Content-Type-Options','nosniff');
       return res.end(fs.readFileSync(path.join(__dirname,'../src',path.basename(pathname))));
     }
@@ -597,6 +597,7 @@ async function fixture(run) {
   try {
     browser = await chromium.launch({ headless: true, ...(process.env.PLAYWRIGHT_CHROMIUM ? { executablePath: process.env.PLAYWRIGHT_CHROMIUM } : {}) });
     const page = await browser.newPage();
+    if(process.env.ACOM_UI_TIMEOUT)page.setDefaultTimeout(Number(process.env.ACOM_UI_TIMEOUT));
     await page.addInitScript(`window.projectId=${projectId.toString()};window.configId=${configId.toString()};`);
     page.on('dialog', dialog => { if (page.listenerCount('dialog') === 1) dialog.accept(); });
     const errors = [];
@@ -610,6 +611,24 @@ async function fixture(run) {
     await new Promise(resolve => server.close(resolve));
   }
 }
+async function visibleControl(page,selector) {
+  const control=typeof selector==='string'?page.locator(selector):selector;
+  await control.first().waitFor({state:'attached'});
+  const route=await control.first().evaluate(node=>{
+    const ancestors=[];
+    for(let parent=node;parent;parent=parent.parentElement) {
+      if(parent.matches('[role=tabpanel]'))ancestors.unshift({tab:parent.getAttribute('aria-labelledby')});
+      if(parent.matches('.page'))ancestors.unshift({page:parent.id.replace('page-','')});
+    }
+    return ancestors;
+  });
+  for(const entry of route) {
+    if(entry.page&&!await page.locator('#page-'+entry.page).evaluate(node=>node.classList.contains('active'))) {
+      await openSidebar(page);await page.locator(`[data-page="${entry.page}"]`).click();
+    } else if(entry.tab&&await page.locator('#'+entry.tab).getAttribute('aria-selected')!=='true')await page.locator('#'+entry.tab).click();
+  }
+  return control;
+}
 const openLaunch = page => page.locator('[data-open="launch-dialog"]').click();
 const openSidebar = async page => { if(await page.locator('#sidebar-toggle').getAttribute('aria-expanded')==='false')await page.locator('#sidebar-toggle').click(); };
 const openGlobalActions = async page => { await openSidebar(page); if (!await page.locator('#system-menu').evaluate(menu=>menu.open)) await page.locator('#system-menu > summary').click(); };
@@ -618,13 +637,13 @@ const openThreadDetails = async page => {
   if (!await page.locator('#thread-details').evaluate(details=>details.open)) await page.locator('#thread-details > summary').click();
 };
 const saveSettings = async page => {
-  await page.locator('[form="settings-form"]').click();
+  await (await visibleControl(page,'[form="settings-form"]')).click();
   await page.waitForFunction(() => document.querySelector('#toast').textContent === 'Settings saved');
 };
 
 test('global server settings are independent of Default, project selection and project configuration saves',async()=>fixture(async(page,data)=>{
   data.projects[0].config=configId(1);
-  await manualPolling(page);await reloadPage(page);await page.locator('[data-page=settings]').click();
+  await manualPolling(page);await reloadPage(page);await page.locator('[data-page=application]').click();
   await page.waitForFunction(()=>serverSettings.value);
   const usage=page.locator('#server-settings-form [name=usage_poll_secs]'),sampling=page.locator('#server-settings-form [name=metrics_sample_secs]'),save=page.locator('[form=server-settings-form]');
   assert.equal(await page.locator('[form=settings-form]').isDisabled(),true);
@@ -639,26 +658,26 @@ test('global server settings are independent of Default, project selection and p
   assert.equal(Object.hasOwn(data.settings,'usage_poll_secs'),false);
   assert.equal(await save.isDisabled(),true);
   await usage.fill('60');await usage.fill('45');assert.equal(await save.isDisabled(),true,'reverting a draft disables Save');
-  await reloadPage(page);await page.locator('[data-page=settings]').click();await page.waitForFunction(()=>serverSettings.value);
+  await reloadPage(page);await page.locator('[data-page=application]').click();await page.waitForFunction(()=>serverSettings.value);
   assert.equal(await usage.inputValue(),'45');
 }));
 
 test('global settings detect external edits without replacing a draft or accepting a stale overwrite',async()=>fixture(async(page,data)=>{
-  await manualPolling(page);await reloadPage(page);await page.locator('[data-page=settings]').click();await page.waitForFunction(()=>serverSettings.value);
-  await page.locator('#server-settings-form [name=usage_poll_secs]').fill('60');
+  await manualPolling(page);await reloadPage(page);await page.locator('[data-page=application]').click();await page.waitForFunction(()=>serverSettings.value);
+  await (await visibleControl(page,'#server-settings-form [name=usage_poll_secs]')).fill('60');
   data.globalSettings.usage_poll_secs=90;await page.evaluate(()=>refresh());
   assert.equal(await page.locator('#server-settings-form [name=usage_poll_secs]').inputValue(),'60');
   assert.match(await page.locator('#server-settings-status').textContent(),/changed elsewhere/);
   assert.equal(await page.locator('[form=server-settings-form]').isDisabled(),true);
   await page.locator('#server-settings-form').evaluate(form=>form.dispatchEvent(new Event('submit',{cancelable:true,bubbles:true})));
   assert.equal(data.requests.length,0);
-  await page.locator('#server-settings-reset').click();
+  await (await visibleControl(page,'#server-settings-reset')).click();
   await page.waitForFunction(()=>!serverSettings.loading&&!serverSettings.conflict);
   assert.equal(await page.locator('#server-settings-form [name=usage_poll_secs]').inputValue(),'90');
 }));
 
 test('global settings writes remain single-flight, preserve failed drafts and enforce numeric form bounds',async()=>fixture(async(page,data)=>{
-  await manualPolling(page);await reloadPage(page);await page.locator('[data-page=settings]').click();await page.waitForFunction(()=>serverSettings.value);
+  await manualPolling(page);await reloadPage(page);await page.locator('[data-page=application]').click();await page.waitForFunction(()=>serverSettings.value);
   const usage=page.locator('#server-settings-form [name=usage_poll_secs]'),sampling=page.locator('#server-settings-form [name=metrics_sample_secs]'),save=page.locator('[form=server-settings-form]');
   await usage.fill('0');await save.click();assert.equal(data.requests.length,0);
   await usage.fill('45');await sampling.fill('0');await save.click();assert.equal(data.requests.length,0);
@@ -815,10 +834,10 @@ test('late details and log responses cannot overwrite another project’s same l
   await manualPolling(page);await reloadPage(page);
   const held=await holdRequest(page,url=>url.pathname==='/agents/1'&&url.searchParams.get('project')===projectId(1),'GET');
   try {
-    await page.locator('[data-action=details]').click();await held.started;
+    await page.locator('[data-action=details]').click();await page.locator('#agent-tabs-activity').click();await held.started;
     await page.locator('#agent-dialog .dialog-close').click();
     await page.locator('#project-select').selectOption(projectId(2));await page.waitForFunction(()=>state.selectedProject===projectId(2)&&refreshPending===0);
-    await page.locator('[data-action=details]').click();await page.waitForFunction(()=>document.querySelector('#agent-title').textContent==='Second worker · #1');
+    await page.locator('[data-action=details]').click();await page.locator('#agent-tabs-activity').click();await page.waitForFunction(()=>document.querySelector('#agent-title').textContent==='Second worker · #1');
     held.release();await held.remove();await page.waitForTimeout(100);
     assert.equal(await page.locator('#agent-title').textContent(),'Second worker · #1');
     assert.equal(await page.locator('#agent-log').textContent(),'Second project output');
@@ -830,13 +849,13 @@ test('subscription cancellations use the original project without locking the sa
   data.agents=[{id:1,project:projectId(1),name:'First worker',state:'idle'},{id:1,project:projectId(2),name:'Second worker',state:'idle'}];
   data.subscriptions=[1,2].map(project=>({id:1,project:projectId(project),agent:1,mode:'persistent',state:'active',created_at:100,watch:{agents:'all',states:['crashed']}}));
   await manualPolling(page);await reloadPage(page);
-  await page.locator('[data-action=details]').click();await page.locator('#agent-subscriptions summary').click();await page.locator('[data-cancel-subscription="1"]').waitFor();
+  await page.locator('[data-action=details]').click();await (await visibleControl(page,'#agent-subscriptions summary')).click();await page.locator('[data-cancel-subscription="1"]').waitFor();
   const held=await holdRequest(page,url=>url.pathname==='/subscriptions/1/cancel'&&url.searchParams.get('project')===projectId(1));
   try {
     await page.locator('[data-cancel-subscription="1"]').click();await held.started;
     await page.locator('#agent-dialog .dialog-close').click();await page.locator('#project-select').selectOption(projectId(2));
     await page.waitForFunction(()=>state.selectedProject===projectId(2)&&refreshPending===0);
-    await page.locator('[data-action=details]').click();await page.locator('#agent-subscriptions summary').click();await page.locator('[data-cancel-subscription="1"]').waitFor();
+    await page.locator('[data-action=details]').click();await (await visibleControl(page,'#agent-subscriptions summary')).click();await page.locator('[data-cancel-subscription="1"]').waitFor();
     assert.equal(await page.locator('[data-cancel-subscription="1"]').isEnabled(),true);
     await page.locator('[data-cancel-subscription="1"]').click();await page.waitForFunction(()=>document.querySelector('[data-subscription="1"]').textContent.includes('canceled'));
     assert.deepEqual(data.subscriptions.map(item=>item.state),['active','canceled']);
@@ -851,27 +870,27 @@ test('delegated controls are opt-in, validate eligible states and save or revoke
   data.agents=[{id:1,project:projectId(1),name:'Coordinator',state:'idle'},...['working','paused'].map((state,index)=>({id:index+2,project:projectId(1),name:`Worker ${index+2}`,state}))];
   await manualPolling(page);await reloadPage(page);await page.locator('[data-id="1"][data-action=details]').click();
   assert.equal(data.getRequests.filter(url=>url.includes('/permissions')).length,0);
-  await page.locator('#agent-permissions > summary').click();await page.waitForFunction(()=>permissionEntry().loaded&&!permissionEntry().loading);
+  await (await visibleControl(page,'#agent-permissions > summary')).click();await page.waitForFunction(()=>permissionEntry().loaded&&!permissionEntry().loading);
   assert.equal(await page.locator('[data-permission-rule]').count(),0);
   assert.equal(await page.locator('#permission-save').isDisabled(),true);
-  await page.locator('#permission-add').click();
+  await (await visibleControl(page,'#permission-add')).click();
   assert.equal(await page.locator('#permission-action-0').inputValue(),'');
   assert.equal(await page.locator('#permission-scope-0').inputValue(),'');
-  await page.locator('#permission-action-0').selectOption('pause');await page.locator('#permission-scope-0').selectOption('selected');
+  await (await visibleControl(page,'#permission-action-0')).selectOption('pause');await (await visibleControl(page,'#permission-scope-0')).selectOption('selected');
   assert.deepEqual(await page.locator('[data-permission-state]').evaluateAll(nodes=>nodes.map(node=>node.dataset.permissionState)),['working','idle','done']);
-  await page.locator('#permission-state-0-idle').check();
-  for(const targets of ['', '0', '-1','1','2, invalid']) {await page.locator('#permission-targets-0').fill(targets);assert.equal(await page.locator('#permission-save').isDisabled(),true,targets);}
-  await page.locator('#permission-targets-0').fill('2, 3');assert.equal(await page.locator('#permission-save').isEnabled(),true);
-  await page.locator('#permission-targets-0').press('Enter');assert.equal(await page.locator('#agent-dialog').isVisible(),true,'Enter in an editor input cannot submit the dialog’s Close form');
+  await (await visibleControl(page,'#permission-state-0-idle')).check();
+  for(const targets of ['', '0', '-1','1','2, invalid']) {await (await visibleControl(page,'#permission-targets-0')).fill(targets);assert.equal(await page.locator('#permission-save').isDisabled(),true,targets);}
+  await (await visibleControl(page,'#permission-targets-0')).fill('2, 3');assert.equal(await page.locator('#permission-save').isEnabled(),true);
+  await (await visibleControl(page,'#permission-targets-0')).press('Enter');assert.equal(await page.locator('#agent-dialog').isVisible(),true,'Enter in an editor input cannot submit the dialog’s Close form');
   await page.locator('.permission-rule details > summary').click();await page.locator('[data-permission-search]').fill('Worker 3');
   assert.equal(await page.locator('[data-permission-candidate]:visible').count(),1);
   assert.equal(await page.locator('[data-permission-target="1"]').count(),0,'self cannot be selected');
   assert.equal(data.requests.length,0,'editing permissions never autosaves');
-  await page.locator('#permission-save').click();await page.waitForFunction(()=>!permissionEntry().saving&&!permissionDirty(permissionEntry()));
+  await (await visibleControl(page,'#permission-save')).click();await page.waitForFunction(()=>!permissionEntry().saving&&!permissionDirty(permissionEntry()));
   assert.deepEqual(data.permissionGrants[`${projectId(1)}:1`],[{action:'pause',scope:'selected',states:['idle'],agents:[2,3]}]);
   assert.equal(data.requests[0].method,'PUT');assert.equal(typeof data.requests[0].body.version,'string');
-  await page.locator('#permission-revoke').click();assert.equal(data.requests.length,1);assert.equal(data.permissionGrants[`${projectId(1)}:1`].length,1);
-  await page.locator('#permission-save').click();await page.waitForFunction(()=>!permissionEntry().saving&&!permissionDirty(permissionEntry()));
+  await (await visibleControl(page,'#permission-revoke')).click();assert.equal(data.requests.length,1);assert.equal(data.permissionGrants[`${projectId(1)}:1`].length,1);
+  await (await visibleControl(page,'#permission-save')).click();await page.waitForFunction(()=>!permissionEntry().saving&&!permissionDirty(permissionEntry()));
   assert.deepEqual(data.permissionGrants[`${projectId(1)}:1`],[]);
 }));
 
@@ -879,37 +898,37 @@ test('permission drafts preserve focus across polling and selection, then reject
   data.agents=[{id:1,project:projectId(1),name:'Coordinator',state:'idle'},{id:2,project:projectId(1),name:'Worker',state:'idle'}];
   const key=`${projectId(1)}:1`;
   data.permissionGrants={[key]:[{action:'pause',scope:'project',states:['idle']}]};
-  await manualPolling(page);await reloadPage(page);await page.locator('[data-id="1"][data-action=details]').click();await page.locator('#agent-permissions > summary').click();
+  await manualPolling(page);await reloadPage(page);await page.locator('[data-id="1"][data-action=details]').click();await (await visibleControl(page,'#agent-permissions > summary')).click();
   await page.waitForFunction(()=>permissionEntry().loaded&&!permissionEntry().loading);
-  await page.locator('#permission-state-0-working').check();await page.locator('#permission-action-0').focus();
+  await (await visibleControl(page,'#permission-state-0-working')).check();await (await visibleControl(page,'#permission-action-0')).focus();
   const input=await page.locator('#permission-action-0').elementHandle();await page.evaluate(()=>refresh());
   assert.equal(await page.locator('#permission-action-0').evaluate((node,old)=>node===old&&document.activeElement===node,input),true);
   await page.locator('#agent-dialog .dialog-close').click();await page.locator('[data-id="2"][data-action=details]').click();await page.locator('#agent-dialog .dialog-close').click();
-  await page.locator('[data-id="1"][data-action=details]').click();await page.locator('#agent-permissions > summary').click();
+  await page.locator('[data-id="1"][data-action=details]').click();await (await visibleControl(page,'#agent-permissions > summary')).click();
   assert.equal(await page.locator('#permission-state-0-working').isChecked(),true);
   await page.waitForFunction(()=>!permissionEntry().loading);
   data.permissionGrants[key]=[];
-  await page.locator('#permission-save').click();await page.waitForFunction(()=>permissionEntry().conflict&&!permissionEntry().saving);
+  await (await visibleControl(page,'#permission-save')).click();await page.waitForFunction(()=>permissionEntry().conflict&&!permissionEntry().saving);
   assert.equal(await page.locator('#permission-state-0-working').isChecked(),true,'a rejected save retains its draft');
   assert.deepEqual(data.permissionGrants[key],[],'a stale version cannot restore permissions');
   assert.equal(await page.locator('#permission-save').isDisabled(),true);await page.evaluate(()=>refresh());
   assert.equal(data.requests.length,1,'polling does not retry a rejected write');
-  await page.locator('#permission-reset').click();await page.waitForFunction(()=>permissionEntry().loaded&&!permissionEntry().loading);
+  await (await visibleControl(page,'#permission-reset')).click();await page.waitForFunction(()=>permissionEntry().loaded&&!permissionEntry().loading);
   assert.equal(await page.locator('[data-permission-rule]').count(),0);
   assert.equal(await page.locator('#permission-save').isDisabled(),true);
 }));
 
 test('permission saves retain the original project and agent while another project edits the same local ID',async()=>fixture(async(page,data)=>{
   data.agents=[1,2].map(project=>({id:1,project:projectId(project),name:`Coordinator ${project}`,state:'idle'}));
-  await manualPolling(page);await reloadPage(page);await page.locator('[data-action=details]').click();await page.locator('#agent-permissions > summary').click();await page.waitForFunction(()=>permissionEntry().loaded&&!permissionEntry().loading);
-  await page.locator('#permission-add').click();await page.locator('#permission-action-0').selectOption('resume');await page.locator('#permission-scope-0').selectOption('launched');await page.locator('#permission-state-0-paused').check();
+  await manualPolling(page);await reloadPage(page);await page.locator('[data-action=details]').click();await (await visibleControl(page,'#agent-permissions > summary')).click();await page.waitForFunction(()=>permissionEntry().loaded&&!permissionEntry().loading);
+  await (await visibleControl(page,'#permission-add')).click();await (await visibleControl(page,'#permission-action-0')).selectOption('resume');await (await visibleControl(page,'#permission-scope-0')).selectOption('launched');await (await visibleControl(page,'#permission-state-0-paused')).check();
   const held=await holdRequest(page,url=>url.pathname==='/agents/1/permissions'&&url.searchParams.get('project')===projectId(1),'PUT');
   try {
-    await page.locator('#permission-save').click();await held.started;
+    await (await visibleControl(page,'#permission-save')).click();await held.started;
     await page.locator('#permission-save').dispatchEvent('click');
     await page.locator('#agent-dialog .dialog-close').click();await page.locator('#project-select').selectOption(projectId(2));await page.waitForFunction(()=>state.selectedProject===projectId(2)&&refreshPending===0);
-    await page.locator('[data-action=details]').click();await page.locator('#agent-permissions > summary').click();await page.waitForFunction(()=>permissionEntry().loaded&&!permissionEntry().loading);
-    await page.locator('#permission-add').click();await page.locator('#permission-action-0').selectOption('close');await page.locator('#permission-scope-0').selectOption('project');await page.locator('#permission-state-0-idle').check();
+    await page.locator('[data-action=details]').click();await (await visibleControl(page,'#agent-permissions > summary')).click();await page.waitForFunction(()=>permissionEntry().loaded&&!permissionEntry().loading);
+    await (await visibleControl(page,'#permission-add')).click();await (await visibleControl(page,'#permission-action-0')).selectOption('close');await (await visibleControl(page,'#permission-scope-0')).selectOption('project');await (await visibleControl(page,'#permission-state-0-idle')).check();
     held.release();await held.remove();await page.waitForFunction(()=>!permissionDrafts.get(localKey(1,projectId(1))).saving);
     assert.equal(await page.locator('#permission-action-0').inputValue(),'close');
     assert.equal(await page.locator('#permission-save').isEnabled(),true);
@@ -922,7 +941,7 @@ test('permission saves retain the original project and agent while another proje
 test('selected stale permission rows cannot remove a different current rule after an external edit',async()=>fixture(async(page,data)=>{
   data.agents=[{id:1,project:projectId(1),name:'Coordinator',state:'idle'}];const key=`${projectId(1)}:1`;
   data.permissionGrants={[key]:[{action:'pause',scope:'project',states:['idle']}]};
-  await manualPolling(page);await reloadPage(page);await page.locator('[data-action=details]').click();await page.locator('#agent-permissions > summary').click();await page.waitForFunction(()=>permissionEntry().loaded&&!permissionEntry().loading);
+  await manualPolling(page);await reloadPage(page);await page.locator('[data-action=details]').click();await (await visibleControl(page,'#agent-permissions > summary')).click();await page.waitForFunction(()=>permissionEntry().loaded&&!permissionEntry().loading);
   await selectText(page,'[data-permission-rule="0"] legend');
   data.permissionGrants[key]=[{action:'resume',scope:'launched',states:['paused']}];await page.evaluate(()=>refresh());
   await page.locator('[data-permission-remove="0"]').dispatchEvent('click');
@@ -935,9 +954,9 @@ test('selected stale permission rows cannot remove a different current rule afte
 test('replaced agents have read-only delegated controls and failed permission writes are never retried',async()=>fixture(async(page,data)=>{
   data.agents=[{id:1,project:projectId(1),name:'Coordinator',state:'idle'}];
   data.permissionGrants={[`${projectId(1)}:1`]:[{action:'pause',scope:'project',states:['idle']}]};
-  await manualPolling(page);await reloadPage(page);await page.locator('[data-action=details]').click();await page.locator('#agent-permissions > summary').click();await page.waitForFunction(()=>permissionEntry().loaded&&!permissionEntry().loading);
-  await page.locator('#permission-state-0-working').check();data.permissionsWriteError='Permission storage unavailable';
-  await page.locator('#permission-save').click();await page.waitForFunction(()=>!!permissionEntry().error&&!permissionEntry().saving);
+  await manualPolling(page);await reloadPage(page);await page.locator('[data-action=details]').click();await (await visibleControl(page,'#agent-permissions > summary')).click();await page.waitForFunction(()=>permissionEntry().loaded&&!permissionEntry().loading);
+  await (await visibleControl(page,'#permission-state-0-working')).check();data.permissionsWriteError='Permission storage unavailable';
+  await (await visibleControl(page,'#permission-save')).click();await page.waitForFunction(()=>!!permissionEntry().error&&!permissionEntry().saving);
   await page.evaluate(()=>refresh());assert.equal(data.requests.length,1);assert.equal(await page.locator('#permission-state-0-working').isChecked(),true);
   data.agents[0].state='replaced';await page.evaluate(()=>refresh());
   for(const selector of ['#permission-add','#permission-revoke','#permission-save','#permission-action-0'])assert.equal(await page.locator(selector).isDisabled(),true,selector);
@@ -949,7 +968,7 @@ test('history panels load only on demand and keep project, agent and account req
   await manualPolling(page);await reloadPage(page);
   assert.equal(data.wireRequests.filter(request=>/^\/(?:p\/[^/]+\/)?metrics(?:\?|\/)/.test(request.url)).length,0);
   const overview=page.locator('#overview-history-host');
-  await overview.locator(':scope > details > summary').click();await overview.getByRole('status').filter({hasText:'stored envelopes loaded'}).waitFor();
+  await page.locator('[data-page=usage]').click();await overview.getByRole('status').filter({hasText:'stored envelopes loaded'}).waitFor();
   const projectRequest=data.wireRequests.find(request=>request.url.startsWith('/metrics/projects?'));
   assert.equal(new URL(projectRequest.url,'http://test').searchParams.get('projects'),projectId(1));
   assert.equal(new URL(projectRequest.url,'http://test').searchParams.get('scope'),'recorded_here');
@@ -957,15 +976,15 @@ test('history panels load only on demand and keep project, agent and account req
   await overview.getByLabel('Source',{exact:true}).selectOption('account');await accountLoaded;await overview.getByRole('status').filter({hasText:'stored envelopes loaded'}).waitFor();
   assert.ok(data.wireRequests.some(request=>request.url.startsWith('/metrics/series?')));
   assert.ok(data.wireRequests.some(request=>request.url.startsWith('/metrics?')&&new URL(request.url,'http://test').searchParams.get('entity')==='account:claude:five_hour'));
-  await page.locator('[data-action=details]').click();const agent=page.locator('#agent-history-host');
-  await agent.locator(':scope > details > summary').click();await agent.getByRole('status').filter({hasText:'stored envelopes loaded'}).waitFor();
+  await page.locator('[data-page=overview]').click();await page.locator('[data-action=details]').click();const agent=page.locator('#agent-history-host');
+  await page.locator('#agent-tabs-usage').click();await agent.getByRole('status').filter({hasText:'stored envelopes loaded'}).waitFor();
   assert.ok(data.wireRequests.some(request=>request.url.startsWith(`/p/${projectId(1)}/metrics?`)&&new URL(request.url,'http://test').searchParams.get('entity')==='agent:1'));
   assert.equal(data.wireRequests.some(request=>request.url.startsWith(`/p/${projectId(1)}/metrics/projects`)),false,'global project aggregation is not implicitly retargeted');
   assert.equal(data.requests.length,0,'reading charts does not modify saved data');
 }));
 
 test('project archive controls stay manual, preserve per-project drafts and use explicit global paths',async()=>fixture(async(page,data)=>{
-  await manualPolling(page);await reloadPage(page);await page.locator('[data-page=settings]').click();
+  await manualPolling(page);await reloadPage(page);await page.locator('[data-page=storage]').click();
   const panel=page.locator('#project-data-host');await panel.getByText('Project archives and captured files',{exact:true}).click();
   assert.equal(data.requests.length,0,'opening Settings and archive controls performs no archive work');
   await panel.getByLabel('Archive destination',{exact:true}).fill('/archives/example.tar');
@@ -989,14 +1008,14 @@ test('project export waits for accepted local draft saves and refuses unresolved
   const held=await holdRequest(page,url=>url.pathname==='/threads/1/draft','PUT');
   try {
     await page.locator('#message-form textarea').fill('Include this accepted draft');await held.started;
-    await page.locator('[data-page=settings]').click();const panel=page.locator('#project-data-host');await panel.getByText('Project archives and captured files',{exact:true}).click();await panel.getByLabel('Archive destination',{exact:true}).fill('/archives/with-draft.tar');
+    await page.locator('[data-page=storage]').click();const panel=page.locator('#project-data-host');await panel.getByText('Project archives and captured files',{exact:true}).click();await panel.getByLabel('Archive destination',{exact:true}).fill('/archives/with-draft.tar');
     await panel.getByRole('button',{name:'Export snapshot',exact:true}).click();await panel.getByRole('status').filter({hasText:'Exporting snapshot'}).waitFor();
     assert.equal(data.requests.length,0,'the archive request cannot race a pending local save');
     held.release();await held.remove();await panel.getByRole('status').filter({hasText:'Snapshot exported'}).waitFor();
     assert.equal(data.serverDrafts[`${projectId(1)}:1`].text,'Include this accepted draft');assert.equal(data.requests.length,1);
     data.serverDrafts[`${projectId(1)}:1`]={thread:1,text:'Another saved draft',version:'another-version',updated_at:2};
     await page.locator('[data-page=threads]').click();await page.locator('#message-form textarea').fill('Do not overwrite the conflict');await page.waitForFunction(()=>draftEntry(state.selectedProject,1).conflict&&!draftEntry(state.selectedProject,1).pending);
-    await page.locator('[data-page=settings]').click();await panel.getByRole('button',{name:'Export snapshot',exact:true}).click();await panel.getByRole('status').filter({hasText:'Resolve its sync status before exporting'}).waitFor();
+    await page.locator('[data-page=storage]').click();await panel.getByRole('button',{name:'Export snapshot',exact:true}).click();await panel.getByRole('status').filter({hasText:'Resolve its sync status before exporting'}).waitFor();
     assert.equal(data.requests.length,1,'a conflict is never overwritten or exported as if synchronized');
     assert.equal(data.serverDrafts[`${projectId(1)}:1`].text,'Another saved draft');
   } finally {held.release();await held.remove();}
@@ -1016,7 +1035,7 @@ test('disk usage is calculated only on demand and stays independent of project s
   for(let i=0;i<3;i++)await page.evaluate(()=>refresh());
   await page.locator('[data-page=overview]').click();await page.locator('[data-page=settings]').click();
   assert.equal(data.getRequests.filter(url=>url.startsWith('/storage')).length,0,'polls and opening Settings do not scan');
-  await page.locator('#storage-calculate').click();
+  await (await visibleControl(page,'#storage-calculate')).click();
   await page.waitForFunction(()=>!document.querySelector('#storage-report').hidden);
   assert.equal(data.getRequests.filter(url=>url.startsWith('/storage')).length,1);
   assert.equal(data.getRequests.find(url=>url.startsWith('/storage')),`/storage?project=${projectId(1)}`);
@@ -1038,7 +1057,7 @@ test('disk usage remains single-flight and rejects stale results after project A
   await manualPolling(page);await reloadPage(page);await page.locator('[data-page=settings]').click();
   const held=await holdRequest(page,'**/storage*','GET');
   try {
-    await page.locator('#storage-calculate').click();await held.started;
+    await (await visibleControl(page,'#storage-calculate')).click();await held.started;
     assert.equal(await page.locator('#storage-calculate').isDisabled(),true);
     assert.equal(await page.locator('#storage-panel').getAttribute('aria-busy'),'true');
     await page.locator('#storage-calculate').dispatchEvent('click');await page.evaluate(()=>refresh());
@@ -1055,7 +1074,7 @@ test('disk usage remains single-flight and rejects stale results after project A
     assert.equal(data.getRequests.filter(url=>url.startsWith('/storage')).length,1);
     assert.equal(await page.locator('#storage-report').isHidden(),true,'an earlier calculation is stale even when its project becomes selected again');
     assert.match(await page.locator('#storage-status').textContent(),/not calculated/i);
-    await page.locator('#storage-calculate').click();
+    await (await visibleControl(page,'#storage-calculate')).click();
     await page.waitForFunction(()=>!document.querySelector('#storage-report').hidden);
     assert.equal(data.getRequests.filter(url=>url.startsWith('/storage')).length,2);
   } finally {held.release();await held.remove();}
@@ -1065,9 +1084,9 @@ test('disk usage invalidates asynchronous project selection before its first ren
   await manualPolling(page);await reloadPage(page);await page.locator('[data-page=settings]').click();
   const scan=await holdRequest(page,'**/storage*','GET'),overview=await holdRequest(page,new RegExp(`/overview\\?project=${projectId(3)}(?:&|$)`),'GET');
   try {
-    await page.locator('#storage-calculate').click();await scan.started;
+    await (await visibleControl(page,'#storage-calculate')).click();await scan.started;
     await page.locator('[data-open=project-dialog]').click();
-    await page.locator('#project-form [name=path]').fill('/projects/third');
+    await (await visibleControl(page,'#project-form [name=path]')).fill('/projects/third');
     await page.locator('#project-form button.primary').click();await overview.started;
     assert.equal(await page.evaluate(()=>state.selectedProject),projectId(3),'selection changes before the new overview renders');
     await page.locator('[data-close=project-dialog]:not(.dialog-close)').click();
@@ -1085,7 +1104,7 @@ test('disk usage labels partial lower bounds, escapes paths and preserves select
   const home='/home/<img src=x onerror="window.storageInjection=true">/.acom';
   data.storageReports={[projectId(1)]:{home,project:projectId(1),started_at:1720000000,completed_at:1720000001,complete:false,limited:true,entries:50,skipped:3,bytes:{project:0,project_core:0,project_logs:0,project_metrics:0,project_native:0,all_project_logs:4096,database:8192,metrics:0,native:0,trash:0,other:4096,total:16384}}};
   await manualPolling(page);await reloadPage(page);await page.locator('[data-page=settings]').click();
-  await page.locator('#storage-calculate').click();await page.waitForFunction(()=>!document.querySelector('#storage-report').hidden);
+  await (await visibleControl(page,'#storage-calculate')).click();await page.waitForFunction(()=>!document.querySelector('#storage-report').hidden);
   assert.match(await page.locator('#storage-status').textContent(),/Partial.*scan limit reached.*lower bounds.*3.*skipped/i);
   for(const selector of ['project','all-projects','database','other','total'])assert.match(await page.locator(`#storage-${selector}`).textContent(),/^At least /);
   assert.equal(await page.locator('#storage-home').textContent(),home);
@@ -1100,21 +1119,21 @@ test('disk usage labels partial lower bounds, escapes paths and preserves select
 
 test('disk usage errors retain only the current scope result and invalid values never become zero', async () => fixture(async (page,data) => {
   await manualPolling(page);await reloadPage(page);await page.locator('[data-page=settings]').click();
-  await page.locator('#storage-calculate').click();await page.waitForFunction(()=>!document.querySelector('#storage-report').hidden);
+  await (await visibleControl(page,'#storage-calculate')).click();await page.waitForFunction(()=>!document.querySelector('#storage-report').hidden);
   const total=await page.locator('#storage-total').textContent(),scanned=await page.locator('#storage-scanned').textContent();
   data.storageError='Scan unavailable <script>window.storageInjection=true</script>';
-  await page.locator('#storage-calculate').click();await page.waitForFunction(()=>document.querySelector('#storage-status').textContent.includes('Calculation failed'));
+  await (await visibleControl(page,'#storage-calculate')).click();await page.waitForFunction(()=>document.querySelector('#storage-status').textContent.includes('Calculation failed'));
   assert.match(await page.locator('#storage-status').textContent(),/Previous result retained/);
   assert.equal(await page.locator('#storage-total').textContent(),total);assert.equal(await page.locator('#storage-scanned').textContent(),scanned);
   assert.equal(await page.locator('#storage-status script').count(),0);assert.equal(await page.evaluate(()=>window.storageInjection),undefined);
   await page.locator('#project-select').selectOption(projectId(2));await page.waitForFunction(()=>state.selectedProject===projectId(2)&&refreshPending===0);
   assert.equal(await page.locator('#storage-report').isHidden(),true);assert.match(await page.locator('#storage-status').textContent(),/not calculated/i);
-  await page.locator('#storage-calculate').click();await page.waitForFunction(()=>document.querySelector('#storage-status').textContent.includes('Calculation failed'));
+  await (await visibleControl(page,'#storage-calculate')).click();await page.waitForFunction(()=>document.querySelector('#storage-status').textContent.includes('Calculation failed'));
   assert.equal(await page.locator('#storage-report').isHidden(),true,'another project never inherits the prior result');
   data.storageError=null;
   for(const invalid of [null,-1,'0']) {
     data.storageReports={[projectId(2)]:{home:'/tmp/acom',project:projectId(2),started_at:1720000000,completed_at:1720000001,complete:true,limited:false,entries:0,skipped:0,bytes:{project:0,project_core:0,project_logs:invalid,project_metrics:0,project_native:0,all_project_logs:4096,database:8192,metrics:0,native:0,trash:0,other:4096,total:16384}}};
-    await page.locator('#storage-calculate').click();
+    await (await visibleControl(page,'#storage-calculate')).click();
     await page.waitForFunction(()=>!document.querySelector('#storage-calculate').disabled);
     assert.match(await page.locator('#storage-status').textContent(),/Invalid disk usage response/);
     assert.equal(await page.locator('#storage-report').isHidden(),true);
@@ -1125,7 +1144,7 @@ test('disk usage supports all-project totals without requiring a selected projec
   data.projects=[];
   await manualPolling(page);await reloadPage(page);await page.locator('[data-page=settings]').click();
   assert.equal(data.getRequests.filter(url=>url.startsWith('/storage')).length,0);
-  await page.locator('#storage-calculate').click();await page.waitForFunction(()=>!document.querySelector('#storage-report').hidden);
+  await (await visibleControl(page,'#storage-calculate')).click();await page.waitForFunction(()=>!document.querySelector('#storage-report').hidden);
   assert.equal(data.getRequests.find(url=>url.startsWith('/storage')),'/storage');
   assert.match(await page.locator('#storage-scope').textContent(),/all projects.*no project selected/i);
   assert.equal(await page.locator('#storage-project').isHidden(),true);
@@ -1272,7 +1291,7 @@ test('launch and forced launch close and reset after async responses', async () 
     data.hardLimit = force;
     if (force) page.once('dialog', dialog => dialog.accept());
     await openLaunch(page);
-    await page.locator('#launch-form [name=task]').fill('Run tests');
+    await (await visibleControl(page,'#launch-form [name=task]')).fill('Run tests');
     await page.locator('#launch-form button.primary').click();
     await page.waitForFunction(() => !document.querySelector('#launch-dialog').open);
     assert.equal(await page.locator('#launch-form [name=task]').inputValue(), '');
@@ -1285,9 +1304,9 @@ test('launch and forced launch close and reset after async responses', async () 
 test('thread creation resets the form and opens a working composer', async () => fixture(async (page, data) => {
   await page.locator('[data-page="threads"]').click();
   await page.locator('[data-open="thread-dialog"]').click();
-  await page.locator('#thread-form [name=title]').fill('Review');
+  await (await visibleControl(page,'#thread-form [name=title]')).fill('Review');
   await page.locator('#thread-form details summary').click();
-  await page.locator('#thread-form [name=members]').fill('1, group:review');
+  await (await visibleControl(page,'#thread-form [name=members]')).fill('1, group:review');
   await page.locator('#thread-form button.primary').click();
   await page.locator('#message-form').waitFor();
   assert.equal(await page.locator('#thread-form [name=title]').inputValue(), '');
@@ -1303,13 +1322,13 @@ test('model/effort selections and custom defaults persist; polling preserves dra
   await page.locator('[data-page="settings"]').click();
   const root = page.locator('[data-harness="codex"]');
   assert.match(await root.locator('[name=model]').textContent(), /GPT-5.6 Terra · gpt-5.6-terra/);
-  await root.locator('[name=model]').selectOption('gpt-5.6-terra');
-  await root.locator('.model-picker summary').click();
-  await root.locator('[name=allowed_model][value="gpt-6.1-sol"]').uncheck();
-  await root.locator('[name=add_model]').fill('gpt-next');
-  await root.locator('[data-add-model]').click();
-  await root.locator('[name=model]').selectOption('gpt-next');
-  await root.locator('[name=allowed_effort][value=high]').uncheck();
+  await (await visibleControl(page,root.locator('[name=model]'))).selectOption('gpt-5.6-terra');
+  await (await visibleControl(page,root.locator('.model-picker summary'))).click();
+  await (await visibleControl(page,root.locator('[name=allowed_model][value="gpt-6.1-sol"]'))).uncheck();
+  await (await visibleControl(page,root.locator('[name=add_model]'))).fill('gpt-next');
+  await (await visibleControl(page,root.locator('[data-add-model]'))).click();
+  await (await visibleControl(page,root.locator('[name=model]'))).selectOption('gpt-next');
+  await (await visibleControl(page,root.locator('[name=allowed_effort][value=high]'))).uncheck();
   await page.waitForTimeout(2100);
   assert.equal(await root.locator('[name=model]').inputValue(), 'gpt-next');
   await saveSettings(page);
@@ -1317,8 +1336,8 @@ test('model/effort selections and custom defaults persist; polling preserves dra
   assert.equal(data.settings.harnesses.codex.model, 'gpt-next');
   assert.deepEqual(data.settings.harnesses.codex.efforts, ['low', 'medium']);
   assert.deepEqual(data.settings.harnesses.codex.flags, ['--dangerously-bypass-approvals-and-sandbox']);
-  await root.locator('[name=model]').selectOption('__custom__');
-  await root.locator('[name=custom_model]').fill('gpt-future');
+  await (await visibleControl(page,root.locator('[name=model]'))).selectOption('__custom__');
+  await (await visibleControl(page,root.locator('[name=custom_model]'))).fill('gpt-future');
   await saveSettings(page);
   assert.equal(data.settings.harnesses.codex.model, 'gpt-future');
   assert.ok(data.settings.harnesses.codex.models.includes('gpt-future'));
@@ -1333,7 +1352,7 @@ test('custom launch uses the full ID without mutating settings', async () => fix
   await page.locator('#launch-harness').selectOption('codex');
   await page.locator('#launch-model').selectOption('__custom__');
   await page.locator('#launch-custom-model').fill('gpt-new-release');
-  await page.locator('#launch-form [name=task]').fill('Test a new model');
+  await (await visibleControl(page,'#launch-form [name=task]')).fill('Test a new model');
   await page.locator('#launch-form button.primary').click();
   await page.waitForFunction(() => !document.querySelector('#launch-dialog').open);
   assert.equal(data.settings.harnesses.codex.models.includes('gpt-new-release'), false);
@@ -1359,7 +1378,7 @@ test('project switching isolates threads; launch can target a different project'
   assert.equal(await page.locator('#launch-project-select').inputValue(), projectId(2));
   await page.locator('#launch-project-select').selectOption(projectId(1));
   assert.match(await page.locator('#launch-project').textContent(), /\/projects\/example/);
-  await page.locator('#launch-form [name=task]').fill('Different project');
+  await (await visibleControl(page,'#launch-form [name=task]')).fill('Different project');
   await page.locator('#launch-form button.primary').click();
   await page.waitForFunction(() => !document.querySelector('#launch-dialog').open);
   assert.equal(data.requests.at(-1).body.project, projectId(1));
@@ -1377,7 +1396,7 @@ test('empty project list prompts for a folder; add and remove never delete files
   await page.locator('[data-close="project-dialog"]:not(.dialog-close)').click();
   assert.equal(data.requests.length, 0);
   await page.locator('[data-open="project-dialog"]').click();
-  await page.locator('#project-form [name=path]').fill('/projects/new');
+  await (await visibleControl(page,'#project-form [name=path]')).fill('/projects/new');
   await page.locator('#project-form button.primary').click();
   await page.waitForFunction(() => !document.querySelector('#project-dialog').open);
   assert.equal(await page.locator('#project-path').textContent(), '/projects/new');
@@ -1398,7 +1417,7 @@ test('a delayed project removal preserves another project selection and unsaved 
     await pending;
     await page.locator('#project-select').selectOption(projectId(2));
     await page.locator('[data-page=settings]').click();
-    await page.locator('[name=max_lock_ttl_secs]').fill('777');
+    await (await visibleControl(page,'[name=max_lock_ttl_secs]')).fill('777');
     const response = page.waitForResponse(response => response.url().endsWith(`/projects/${projectId(1)}/remove`));
     release();
     await response;
@@ -1465,13 +1484,14 @@ test('settings preserve quoted argument boundaries and reject unclosed quotes', 
   const input = page.locator('[data-harness=claude] [name=flags]');
   await input.waitFor();
   assert.equal(await page.locator('[form=settings-form]').isDisabled(), true);
-  await page.locator('[data-prompt-editor] summary').click();
-  await page.locator('[name=prompt_launch]').fill('Changed launch guidance');
+  await page.locator('#settings-jump-prompts').click();
+  await (await visibleControl(page,'[name=prompt_launch]')).fill('Changed launch guidance');
   await saveSettings(page);
   assert.deepEqual(data.settings.harnesses.claude.flags, flags);
   const writes = data.requests.length;
-  await input.fill('--allowedTools "unclosed');
-  await page.locator('[form="settings-form"]').click();
+  await page.locator('#settings-jump-models').click();
+  await (await visibleControl(page,input)).fill('--allowedTools "unclosed');
+  await (await visibleControl(page,'[form="settings-form"]')).click();
   await page.waitForFunction(() => document.querySelector('#toast').textContent === 'Unclosed quote in launch flags.');
   assert.equal(data.requests.length, writes);
   assert.equal(await page.locator('[form="settings-form"]').isEnabled(), true);
@@ -1513,7 +1533,7 @@ test('project and model strings are text, not injected markup', async () => fixt
   await reloadPage(page);
   await page.locator('[data-page="settings"]').click();
   const root = page.locator('[data-harness=codex]');
-  await root.locator('.model-picker summary').click();
+  await (await visibleControl(page,root.locator('.model-picker summary'))).click();
   await root.locator('[name=allowed_model]').last().waitFor();
   assert.equal(await root.locator('[name=allowed_model]').last().inputValue(), id);
   assert.equal(await page.locator('img').count(), 0);
@@ -1551,16 +1571,16 @@ test('project identity and settings fit a narrow screen', async () => fixture(as
 
 test('shared edits name affected projects; Custom starts from Default and stays isolated', async () => fixture(async (page, data) => {
   await page.locator('[data-page=settings]').click();
-  assert.ok((await page.locator('#config-scope').textContent()).includes(`example (#${projectId(1)}), other (#${projectId(2)})`));
-  await page.locator('[data-limit=active] [name=hard]').fill('10');
+  assert.ok((await page.locator('#config-scope').textContent()).includes('example, other'));
+  await (await visibleControl(page,'[data-limit=active] [name=hard]')).fill('10');
   await saveSettings(page);
   assert.equal(data.settings.limits.active.hard, 10);
   await page.locator('#project-select').selectOption(projectId(2));
   await page.waitForFunction(() => document.querySelector('[data-limit=active] [name=hard]')?.value === '10');
-  await page.locator('#config-select').selectOption('custom');
+  await (await visibleControl(page,'#config-select')).selectOption('custom');
   assert.equal(await page.locator('[data-limit=active] [name=hard]').inputValue(), '8');
-  await page.locator('[data-limit=active] [name=soft]').fill('');
-  await page.locator('[data-limit=active] [name=hard]').fill('2');
+  await (await visibleControl(page,'[data-limit=active] [name=soft]')).fill('');
+  await (await visibleControl(page,'[data-limit=active] [name=hard]')).fill('2');
   await saveSettings(page);
   assert.equal(data.projects[1].config, null);
   assert.equal(data.projects[1].custom.limits.active.hard, 2);
@@ -1576,16 +1596,16 @@ test('shared edits name affected projects; Custom starts from Default and stays 
 
 test('named configs can be saved, reused, renamed and removed only when unused', async () => fixture(async (page, data) => {
   await page.locator('[data-page=settings]').click();
-  await page.locator('[data-limit=active] [name=hard]').fill('12');
+  await (await visibleControl(page,'[data-limit=active] [name=hard]')).fill('12');
   await page.locator('#save-config-as').click();
-  await page.locator('#config-form button.primary').click();
+  await (await visibleControl(page,'#config-form button.primary')).click();
   assert.equal(await page.locator('#config-dialog').isVisible(), true);
   await page.locator('[data-close=config-dialog]:not(.dialog-close)').click();
   assert.equal(data.requests.length, 0);
   assert.equal(await page.locator('[data-limit=active] [name=hard]').inputValue(), '12');
   await page.locator('#save-config-as').click();
-  await page.locator('#config-form [name=name]').fill('Large jobs');
-  await page.locator('#config-form button.primary').click();
+  await (await visibleControl(page,'#config-form [name=name]')).fill('Large jobs');
+  await (await visibleControl(page,'#config-form button.primary')).click();
   await page.waitForFunction(() => !document.querySelector('#config-dialog').open);
   assert.equal(data.projects[0].config, configId(3));
   assert.equal(data.configs[2].settings.limits.active.hard, 12);
@@ -1593,19 +1613,19 @@ test('named configs can be saved, reused, renamed and removed only when unused',
   assert.equal(await page.locator('#remove-config').isDisabled(), true);
   await page.locator('#project-select').selectOption(projectId(2));
   await page.waitForFunction(() => document.querySelector('#config-select')?.value === configId(2));
-  await page.locator('#config-select').selectOption(configId(3));
+  await (await visibleControl(page,'#config-select')).selectOption(configId(3));
   await saveSettings(page);
   assert.deepEqual(data.projects.map(p => p.config), [configId(3),configId(3)]);
-  await page.locator('[name=config_name]').fill('Bigger jobs');
+  await (await visibleControl(page,'[name=config_name]')).fill('Bigger jobs');
   await saveSettings(page);
   assert.equal(data.configs[2].name, 'Bigger jobs');
   for (const project of [projectId(1),projectId(2)]) {
     await page.locator('#project-select').selectOption(project);
     await page.waitForFunction(() => !!document.querySelector('#config-select'));
-    await page.locator('#config-select').selectOption(configId(1));
+    await (await visibleControl(page,'#config-select')).selectOption(configId(1));
     await saveSettings(page);
   }
-  await page.locator('#config-select').selectOption(configId(3));
+  await (await visibleControl(page,'#config-select')).selectOption(configId(3));
   assert.equal(await page.locator('#remove-config').isEnabled(), true);
   page.once('dialog', d => d.accept()); await page.locator('#remove-config').click();
   await page.waitForFunction(() => !document.querySelector(`#config-select option[value="${configId(3)}"]`));
@@ -1615,10 +1635,10 @@ test('named configs can be saved, reused, renamed and removed only when unused',
 
 test('duplicate config names keep the draft and dialog for correction', async () => fixture(async (page, data) => {
   await page.locator('[data-page=settings]').click();
-  await page.locator('[data-limit=active] [name=hard]').fill('9');
+  await (await visibleControl(page,'[data-limit=active] [name=hard]')).fill('9');
   await page.locator('#save-config-as').click();
-  await page.locator('#config-form [name=name]').fill('Default');
-  await page.locator('#config-form button.primary').click();
+  await (await visibleControl(page,'#config-form [name=name]')).fill('Default');
+  await (await visibleControl(page,'#config-form button.primary')).click();
   await page.waitForFunction(() => document.querySelector('#toast').textContent.includes('already exists'));
   assert.equal(await page.locator('#config-dialog').isVisible(), true);
   assert.equal(await page.locator('#config-form button.primary').isEnabled(), true);
@@ -1629,7 +1649,7 @@ test('duplicate config names keep the draft and dialog for correction', async ()
 
 test('project/config switches ask before discarding drafts, and cancelled switches keep them', async () => fixture(async page => {
   await page.locator('[data-page=settings]').click();
-  await page.locator('[data-limit=active] [name=hard]').fill('9');
+  await (await visibleControl(page,'[data-limit=active] [name=hard]')).fill('9');
   for (const selector of ['#project-select', '#config-select']) {
     page.once('dialog', d => d.dismiss());
     await page.locator(selector).selectOption(selector === '#project-select' ? projectId(2) : 'custom');
@@ -1646,7 +1666,7 @@ test('config selection alone survives polling and switches without discard confi
   page.on('dialog', dialog => { dialogs++; dialog.dismiss(); });
   await page.locator('[data-page=settings]').click();
   for (const config of [1,2,1,2,1].map(configId)) {
-    await page.locator('#config-select').selectOption(config);
+    await (await visibleControl(page,'#config-select')).selectOption(config);
     await page.evaluate(() => refresh());
     assert.equal(await page.locator('#config-select').inputValue(), config);
     assert.equal(await page.evaluate(() => state.editor.dirty), false);
@@ -1658,8 +1678,8 @@ test('config selection alone survives polling and switches without discard confi
   assert.equal(data.projects[0].config, configId(1));
   assert.deepEqual(data.requests, [{url:`/projects/${projectId(1)}/config`,method:'PUT',body:{config:configId(1)}}]);
   assert.equal(await page.locator('[form=settings-form]').isDisabled(), true);
-  await page.locator('#config-select').selectOption(configId(2));
-  await page.locator('#config-select').selectOption(configId(1));
+  await (await visibleControl(page,'#config-select')).selectOption(configId(2));
+  await (await visibleControl(page,'#config-select')).selectOption(configId(1));
   assert.equal(dialogs, 0);
   assert.equal(await page.locator('[form=settings-form]').isDisabled(), true);
 }));
@@ -1671,7 +1691,7 @@ test('loading a configuration locks dependent editing and survives polling witho
   await reloadPage(page); await page.locator('[data-page=settings]').click();
   const pending=await holdRequest(page,`**/configs/${configId(3)}*`,'GET');
   try {
-    await page.locator('#config-select').selectOption(configId(3)); await pending.started;
+    await (await visibleControl(page,'#config-select')).selectOption(configId(3)); await pending.started;
     assert.match(await page.locator('#settings-save-state').textContent(),/loading.*config/i);
     for(const selector of ['[name=max_lock_ttl_secs]','[name=config_name]','#save-config-as','#remove-config','[form=settings-form]'])assert.equal(await page.locator(selector).isDisabled(),true,selector);
     assert.equal(await page.locator('#config-select').isEnabled(),true);
@@ -1691,7 +1711,7 @@ test('loading a configuration locks dependent editing and survives polling witho
     await page.waitForFunction(()=>state.editor.config===configId(3));
     assert.equal(await page.locator('[name=max_lock_ttl_secs]').inputValue(),'1234');
     assert.equal(await page.locator('[name=max_lock_ttl_secs]').isEnabled(),true);
-    await page.locator('[name=max_lock_ttl_secs]').fill('777'); await saveSettings(page);
+    await (await visibleControl(page,'[name=max_lock_ttl_secs]')).fill('777'); await saveSettings(page);
     assert.equal(data.configs.find(config=>config.id===configId(2)).settings.max_lock_ttl_secs,900);
     assert.equal(data.configs.find(config=>config.id===configId(3)).settings.max_lock_ttl_secs,777);
     assert.equal(data.projects[0].config,configId(3));
@@ -1705,7 +1725,7 @@ test('a forced submit during configuration loading never writes the previously s
   await reloadPage(page);await page.locator('[data-page=settings]').click();
   const pending=await holdRequest(page,`**/configs/${configId(3)}*`,'GET');
   try {
-    await page.locator('#config-select').selectOption(configId(3));await pending.started;
+    await (await visibleControl(page,'#config-select')).selectOption(configId(3));await pending.started;
     await page.locator('[name=max_lock_ttl_secs]').evaluate(input=>{input.value='777';input.dispatchEvent(new Event('input',{bubbles:true}));});
     await page.locator('#settings-form').dispatchEvent('submit');
     await page.waitForTimeout(100);
@@ -1721,15 +1741,15 @@ test('late configuration failures cannot reset or unlock a newer pending selecti
   await manualPolling(page);
   for(const id of [3,4]) {const next=settings();next.prompts.launch='x'.repeat(20000);next.max_lock_ttl_secs=id*100;data.configs.push({id:configId(id),name:`Large ${id}`,settings:next});}
   await reloadPage(page);await page.locator('[data-page=settings]').click();
-  while(await page.locator('#settings-form [data-more=configs]').isVisible()) {await page.locator('#settings-form [data-more=configs]').click();await page.waitForFunction(()=>!state.pages.configs.pending);}
+  while(await page.locator('#settings-form [data-more=configs]').isVisible()) {await (await visibleControl(page,'#settings-form [data-more=configs]')).click();await page.waitForFunction(()=>!state.pages.configs.pending);}
   let release,started;
   const gate=new Promise(resolve=>{release=resolve;}),entered=new Promise(resolve=>{started=resolve;});
   const reject=async route=>{started();await gate;await route.fulfill({status:503,contentType:'application/json',body:JSON.stringify({error:'Old config unavailable'})});};
   await page.route(`**/configs/${configId(3)}*`,reject);
   const newer=await holdRequest(page,`**/configs/${configId(4)}*`,'GET');
   try {
-    await page.locator('#config-select').selectOption(configId(3));await entered;
-    await page.locator('#config-select').selectOption(configId(4));await newer.started;
+    await (await visibleControl(page,'#config-select')).selectOption(configId(3));await entered;
+    await (await visibleControl(page,'#config-select')).selectOption(configId(4));await newer.started;
     release();await page.waitForTimeout(100);
     assert.equal(await page.locator('#config-select').inputValue(),configId(4));
     assert.equal(await page.locator('[name=max_lock_ttl_secs]').isDisabled(),true);
@@ -1746,10 +1766,10 @@ test('a failed configuration load restores the previous unsaved draft and select
   await manualPolling(page);
   const next=settings();next.prompts.launch='x'.repeat(20000);data.configs.push({id:configId(3),name:'Large config',settings:next});
   await reloadPage(page);await page.locator('[data-page=settings]').click();
-  await page.locator('[name=max_lock_ttl_secs]').fill('777');
+  await (await visibleControl(page,'[name=max_lock_ttl_secs]')).fill('777');
   const reject=route=>route.fulfill({status:503,contentType:'application/json',body:JSON.stringify({error:'Config unavailable'})});
   await page.route(`**/configs/${configId(3)}*`,reject);
-  await page.locator('#config-select').selectOption(configId(3));
+  await (await visibleControl(page,'#config-select')).selectOption(configId(3));
   await page.waitForFunction(()=>document.querySelector('#toast').textContent.includes('Config unavailable'));
   assert.equal(await page.locator('#config-select').inputValue(),configId(2));
   assert.equal(await page.locator('[name=max_lock_ttl_secs]').inputValue(),'777');
@@ -1763,7 +1783,7 @@ test('rapid configuration A to B to A selections accept only the latest load, ev
   await manualPolling(page);
   for(const id of [3,4]) {const next=settings();next.prompts.launch='x'.repeat(20000);next.max_lock_ttl_secs=id*100;data.configs.push({id:configId(id),name:`Large ${id}`,settings:next});}
   await reloadPage(page);await page.locator('[data-page=settings]').click();
-  while(await page.locator('#settings-form [data-more=configs]').isVisible()) {await page.locator('#settings-form [data-more=configs]').click();await page.waitForFunction(()=>!state.pages.configs.pending);}
+  while(await page.locator('#settings-form [data-more=configs]').isVisible()) {await (await visibleControl(page,'#settings-form [data-more=configs]')).click();await page.waitForFunction(()=>!state.pages.configs.pending);}
   const requests=[];
   const hold=async route=>{
     if(new URL(route.request().url()).searchParams.has('offset'))return route.continue();
@@ -1773,7 +1793,7 @@ test('rapid configuration A to B to A selections accept only the latest load, ev
   const matcher=new RegExp(`/configs/(${configId(3)}|${configId(4)})(?:\\?|$)`);
   await page.route(matcher,hold);
   try {
-    for(const [index,id] of [3,4,3].entries()) {await page.locator('#config-select').selectOption(configId(id));for(let attempt=0;attempt<100&&requests.length<=index;attempt++)await page.waitForTimeout(20);assert.equal(requests.length,index+1);}
+    for(const [index,id] of [3,4,3].entries()) {await (await visibleControl(page,'#config-select')).selectOption(configId(id));for(let attempt=0;attempt<100&&requests.length<=index;attempt++)await page.waitForTimeout(20);assert.equal(requests.length,index+1);}
     for(const index of [0,1]) {
       requests[index].release();await page.waitForTimeout(100);
       assert.equal(await page.locator('#config-select').inputValue(),configId(3));
@@ -1797,9 +1817,9 @@ test('configuration load failures from an earlier project selection leave the cu
   const reject=async route=>{started();await gate;await route.fulfill({status:503,contentType:'application/json',body:JSON.stringify({error:'Obsolete config failure'})});};
   await page.route(`**/configs/${configId(3)}*`,reject);
   try {
-    await page.locator('#config-select').selectOption(configId(3));await entered;
+    await (await visibleControl(page,'#config-select')).selectOption(configId(3));await entered;
     for(const project of [projectId(2),projectId(1)]) {await page.locator('#project-select').selectOption(project);await page.waitForFunction(id=>state.selectedProject===id&&refreshPending===0&&!!state.editor,project);}
-    await page.locator('[name=max_lock_ttl_secs]').fill('777');
+    await (await visibleControl(page,'[name=max_lock_ttl_secs]')).fill('777');
     release();await page.waitForTimeout(100);
     assert.equal(await page.locator('#config-select').inputValue(),configId(2));
     assert.equal(await page.locator('[name=max_lock_ttl_secs]').inputValue(),'777');
@@ -1816,30 +1836,30 @@ test('Save reflects semantic settings, names and bindings; reverted edits leave 
   const save = page.locator('[form=settings-form]');
   assert.equal(await save.isDisabled(), true);
   assert.equal(await page.locator('#config-applied').textContent(), 'Applied configuration: Mine');
-  await page.locator('[data-limit=active] [name=hard]').fill('9');
+  await (await visibleControl(page,'[data-limit=active] [name=hard]')).fill('9');
   assert.equal(await save.isEnabled(), true);
-  await page.locator('[data-limit=active] [name=hard]').fill('08');
+  await (await visibleControl(page,'[data-limit=active] [name=hard]')).fill('08');
   assert.equal(await save.isDisabled(), true, 'numeric spelling alone is not a settings change');
-  await page.locator('[name=config_name]').fill('Mine renamed');
+  await (await visibleControl(page,'[name=config_name]')).fill('Mine renamed');
   assert.equal(await save.isEnabled(), true);
-  await page.locator('[name=config_name]').fill(' Mine ');
+  await (await visibleControl(page,'[name=config_name]')).fill(' Mine ');
   assert.equal(await save.isDisabled(), true, 'names are trimmed by the backend');
-  await page.locator('[name=auto_resume]').uncheck();
+  await (await visibleControl(page,'[name=auto_resume]')).uncheck();
   assert.equal(await save.isEnabled(), true);
-  await page.locator('[name=auto_resume]').check();
+  await (await visibleControl(page,'[name=auto_resume]')).check();
   assert.equal(await save.isDisabled(), true);
-  await page.locator('#config-select').selectOption(configId(1));
+  await (await visibleControl(page,'#config-select')).selectOption(configId(1));
   assert.equal(await save.isEnabled(), true);
   assert.equal(await page.locator('#config-applied').textContent(), 'Applied configuration: Mine');
-  await page.locator('#config-select').selectOption(configId(2));
+  await (await visibleControl(page,'#config-select')).selectOption(configId(2));
   assert.equal(await save.isDisabled(), true);
-  await page.locator('#add-retry-rule').click();
+  await (await visibleControl(page,'#add-retry-rule')).click();
   assert.equal(await save.isEnabled(), true);
   await page.locator('[data-remove-retry]').click();
   assert.equal(await save.isDisabled(), true);
-  await page.locator('#config-select').selectOption('custom');
+  await (await visibleControl(page,'#config-select')).selectOption('custom');
   assert.equal(await save.isEnabled(), true, 'Custom is a real binding change even with matching settings');
-  await page.locator('#config-select').selectOption(configId(2));
+  await (await visibleControl(page,'#config-select')).selectOption(configId(2));
   assert.equal(await save.isDisabled(), true);
   assert.deepEqual(data.requests, []);
   await page.locator('#project-select').selectOption(projectId(2));
@@ -1852,7 +1872,7 @@ test('Default is read-only, copied settings are editable, and busy restoration p
   data.writeDelay = 250;
   const originalDefault = structuredClone(data.configs[0].settings);
   await reloadPage(page); await page.locator('[data-page=settings]').click();
-  await page.locator('#config-select').selectOption(configId(1));
+  await (await visibleControl(page,'#config-select')).selectOption(configId(1));
   assert.match(await page.locator('#config-scope').textContent(), /Default is read-only.*Selection is not applied yet/);
   assert.equal(await page.locator('#config-select').isEnabled(), true);
   assert.equal(await page.locator('#save-config-as').isEnabled(), true);
@@ -1865,12 +1885,12 @@ test('Default is read-only, copied settings are editable, and busy restoration p
   assert.equal(await page.locator('#config-select').isEnabled(), true);
   assert.equal(await page.locator('#save-config-as').isEnabled(), true);
   await page.locator('#save-config-as').click();
-  await page.locator('#config-form [name=name]').fill('Personal');
-  await page.locator('#config-form button.primary').click();
+  await (await visibleControl(page,'#config-form [name=name]')).fill('Personal');
+  await (await visibleControl(page,'#config-form button.primary')).click();
   await page.waitForFunction(() => !document.querySelector('#config-dialog').open);
   assert.equal(data.projects[0].config, configId(3));
   assert.equal(await page.locator('[data-limit=active] [name=hard]').isEnabled(), true);
-  await page.locator('[data-limit=active] [name=hard]').fill('12'); await saveSettings(page);
+  await (await visibleControl(page,'[data-limit=active] [name=hard]')).fill('12'); await saveSettings(page);
   assert.equal(data.configs[2].settings.limits.active.hard, 12);
   assert.deepEqual(data.configs[0].settings, originalDefault);
   assert.equal(data.settings.limits.active.hard, 9, 'Mine persists independently of Default and copies');
@@ -1892,7 +1912,7 @@ test('launch loads the target project defaults and ignores stale target response
   await page.locator('#launch-project-select').selectOption(projectId(2));
   await page.waitForTimeout(450);
   assert.equal(await page.locator('#launch-model').inputValue(), 'gpt-6-luna');
-  await page.locator('#launch-form [name=task]').fill('Scoped defaults');
+  await (await visibleControl(page,'#launch-form [name=task]')).fill('Scoped defaults');
   await page.locator('#launch-form button.primary').click();
   await page.waitForFunction(() => !document.querySelector('#launch-dialog').open);
   assert.equal(data.requests.at(-1).body.model, 'gpt-6-luna');
@@ -1905,13 +1925,13 @@ test('without projects Default is read-only while Mine and copied configs remain
   await page.locator('[data-page=settings]').click();
   assert.equal(await page.locator('[data-limit=active] [name=hard]').isDisabled(), true);
   assert.equal(await page.locator('[form=settings-form]').isDisabled(), true);
-  await page.locator('#config-select').selectOption(configId(2));
-  await page.locator('[data-limit=active] [name=hard]').fill('9');
+  await (await visibleControl(page,'#config-select')).selectOption(configId(2));
+  await (await visibleControl(page,'[data-limit=active] [name=hard]')).fill('9');
   await saveSettings(page);
   assert.equal(data.settings.limits.active.hard, 9);
   await page.locator('#save-config-as').click();
-  await page.locator('#config-form [name=name]').fill('Unused');
-  await page.locator('#config-form button.primary').click();
+  await (await visibleControl(page,'#config-form [name=name]')).fill('Unused');
+  await (await visibleControl(page,'#config-form button.primary')).click();
   await page.waitForFunction(() => !document.querySelector('#config-dialog').open);
   assert.equal(await page.locator('#config-select').inputValue(), configId(3));
   assert.equal(data.projects.length, 0);
@@ -1933,7 +1953,7 @@ test('a project with no enabled harness cannot launch', async () => fixture(asyn
 test('polling cannot unlock project controls during a settings save', async () => fixture(async (page, data) => {
   data.writeDelay = 2400;
   await page.locator('[data-page=settings]').click();
-  await page.locator('[data-limit=active] [name=hard]').fill('9');
+  await (await visibleControl(page,'[data-limit=active] [name=hard]')).fill('9');
   await page.locator('[form=settings-form]').click();
   await page.waitForFunction(() => document.querySelector('#toast').textContent === 'Saving settings…');
   await page.waitForTimeout(2100);
@@ -1953,10 +1973,10 @@ test('folder browsing starts at home, navigates, creates and chooses a new folde
   assert.match(await page.locator('#folder-list').textContent(),/note.txt.*File/);
   await page.locator('[data-folder="/home/example/work"]').click();
   await page.waitForFunction(()=>document.querySelector('#folder-path').textContent==='/home/example/work');
-  await page.locator('#folder-form [name=name]').fill('../unsafe');
+  await (await visibleControl(page,'#folder-form [name=name]')).fill('../unsafe');
   await page.locator('#folder-form [type=submit]').click();
   await page.waitForFunction(()=>document.querySelector('#folder-error').textContent.includes('not a path'));
-  await page.locator('#folder-form [name=name]').fill('new project');
+  await (await visibleControl(page,'#folder-form [name=name]')).fill('new project');
   await page.locator('#folder-form [type=submit]').click();
   await page.waitForFunction(()=>document.querySelector('#folder-path').textContent.endsWith('/new project'));
   await page.locator('#folder-use').click();
@@ -1970,13 +1990,13 @@ test('thread member picker is searchable and supports active/all selections with
   data.agents=[{id:1,project:projectId(1),name:'Reviewer',state:'working',harness:'codex',model:'gpt-6-luna'}, {id:2,project:projectId(1),name:'Writer',state:'paused',harness:'claude',model:'claude-sonnet-5-5'}];
   await reloadPage(page); await page.locator('[data-page=threads]').click();
   await page.locator('[data-open=thread-dialog]').click();
-  await page.locator('#thread-form [name=title]').fill('Easy members');
+  await (await visibleControl(page,'#thread-form [name=title]')).fill('Easy members');
   await page.locator('[data-member-pick=active]').click();
   assert.equal(await page.locator('[name=member][value="1"]').isChecked(),true);
   assert.equal(await page.locator('[name=member][value="2"]').isChecked(),false);
   await page.locator('[data-member-search]').fill('Writer');
   assert.equal(await page.locator('[data-member-row]').filter({hasText:'Reviewer'}).isVisible(),false);
-  await page.locator('[name=member][value="2"]').check();
+  await (await visibleControl(page,'[name=member][value="2"]')).check();
   await page.locator('#thread-form button.primary').click();
   await page.locator('#message-form').waitFor();
   assert.deepEqual(data.requests.find(r=>r.url==='/threads').body.members,['1','2']);
@@ -1998,7 +2018,7 @@ test('thread filters distinguish participation; joining, leaving and adding memb
   assert.ok(data.threads[1].members.includes(0));
   await openThreadDetails(page); await page.locator('#add-thread-members').click();
   assert.equal(await page.locator('#add-member-picker [name=member]').count(),1);
-  await page.locator('#add-member-picker [name=member]').check();
+  await (await visibleControl(page,'#add-member-picker [name=member]')).check();
   await page.locator('#members-form button.primary').click();
   await page.waitForFunction(()=>!document.querySelector('#members-dialog').open);
   assert.ok(data.threads[1].members.includes('2'));
@@ -2019,10 +2039,10 @@ test('live thread creation sends explicit state/group filters, retains user choi
   ];
   for (const [index, c] of cases.entries()) {
     await page.locator('[data-open=thread-dialog]').click();
-    await page.locator('#thread-form [name=title]').fill(`Live ${index}`);
+    await (await visibleControl(page,'#thread-form [name=title]')).fill(`Live ${index}`);
     await page.locator('#thread-mode').selectOption('live');
     for (const input of await page.locator('[name=watch_state]').all()) await input.setChecked(c.states.includes(await input.inputValue()));
-    await page.locator('[name=watch_groups]').fill(c.groups);
+    await (await visibleControl(page,'[name=watch_groups]')).fill(c.groups);
     await page.locator('[name=include_user]').setChecked(c.include);
     assert.equal(await page.locator('#thread-fixed-members').isHidden(), true);
     assert.equal(await page.locator('#thread-form [name=members]').isDisabled(), true);
@@ -2042,14 +2062,14 @@ test('live thread creation sends explicit state/group filters, retains user choi
 test('empty live filters are rejected locally and switching back to fixed members drops watch fields', async () => fixture(async (page, data) => {
   await page.locator('[data-page=threads]').click();
   await page.locator('[data-open=thread-dialog]').click();
-  await page.locator('#thread-form [name=title]').fill('Chosen members');
+  await (await visibleControl(page,'#thread-form [name=title]')).fill('Chosen members');
   await page.locator('#thread-mode').selectOption('live');
-  await page.locator('[name=watch_state][value=working]').uncheck();
-  await page.locator('[name=watch_state][value=idle]').uncheck();
+  await (await visibleControl(page,'[name=watch_state][value=working]')).uncheck();
+  await (await visibleControl(page,'[name=watch_state][value=idle]')).uncheck();
   await page.locator('#thread-form button.primary').click();
   await page.waitForFunction(() => document.querySelector('#toast').textContent.includes('at least one state or group'));
   assert.deepEqual(data.requests, []);
-  await page.locator('[name=watch_groups]').fill('review');
+  await (await visibleControl(page,'[name=watch_groups]')).fill('review');
   await page.locator('#thread-mode').selectOption('fixed');
   await page.locator('#thread-form button.primary').click();
   await page.locator('#message-form').waitFor();
@@ -2061,8 +2081,8 @@ test('thread creation distinguishes public open, public no-self-join and private
   for (const [index,access] of ['open','invite','private'].entries()) {
     await page.locator('[data-open=thread-dialog]').click();
     await page.locator('#thread-access').selectOption(access);
-    await page.locator('#thread-form [name=title]').fill(`${access} conversation`);
-    if (access === 'private') await page.locator('#thread-form [name=include_user]').uncheck();
+    await (await visibleControl(page,'#thread-form [name=title]')).fill(`${access} conversation`);
+    if (access === 'private') await (await visibleControl(page,'#thread-form [name=include_user]')).uncheck();
     assert.equal(await page.locator('#thread-mode option[value=live]').evaluate(option=>option.disabled), access !== 'open');
     if (access === 'private') assert.match(await page.locator('#thread-access-help').textContent(), /Only member agents can read it.*always have access.*you or the thread owner can add members directly/);
     if (access === 'invite') assert.match(await page.locator('#thread-access-help').textContent(), /Anyone can read it.*you or the thread owner can add members directly/);
@@ -2083,9 +2103,9 @@ test('thread creation distinguishes public open, public no-self-join and private
 test('no-self-join access switches live membership to fixed without discarding its filter selections', async () => fixture(async (page, data) => {
   data.agents=[{id:1,project:projectId(1),name:'Reviewer',state:'working'}];
   await reloadPage(page); await page.locator('[data-page=threads]').click(); await page.locator('[data-open=thread-dialog]').click();
-  await page.locator('#thread-member-picker [name=member][value="1"]').check();
+  await (await visibleControl(page,'#thread-member-picker [name=member][value="1"]')).check();
   await page.locator('#thread-mode').selectOption('live');
-  await page.locator('[name=watch_groups]').fill('review');
+  await (await visibleControl(page,'[name=watch_groups]')).fill('review');
   await page.locator('#thread-access').selectOption('private');
   assert.equal(await page.locator('#thread-mode').inputValue(), 'fixed');
   assert.equal(await page.locator('#thread-live-filters').isHidden(), true);
@@ -2094,7 +2114,7 @@ test('no-self-join access switches live membership to fixed without discarding i
   await page.locator('#thread-access').selectOption('open'); await page.locator('#thread-mode').selectOption('live');
   assert.equal(await page.locator('[name=watch_groups]').inputValue(), 'review');
   await page.locator('#thread-access').selectOption('invite');
-  await page.locator('#thread-form [name=title]').fill('Fixed no-self-join'); await page.locator('#thread-form button.primary').click();
+  await (await visibleControl(page,'#thread-form [name=title]')).fill('Fixed no-self-join'); await page.locator('#thread-form button.primary').click();
   await page.waitForFunction(()=>state.thread?.id===1);
   const body=data.requests.find(r=>r.url==='/threads').body;
   assert.deepEqual(body.members,['1']);
@@ -2112,7 +2132,7 @@ test('user removal includes members absent from the bounded agent preview and pr
   assert.equal(await page.locator('#remove-member-picker [name=member][value="0"]').count(),0);
   await page.locator('#remove-member-picker [data-member-search]').fill('1');
   assert.equal(await page.locator('#remove-member-picker [data-member-row]').filter({hasText:'Worker 3'}).isVisible(),false);
-  await page.locator('#remove-member-picker [name=member][value="1"]').check();
+  await (await visibleControl(page,'#remove-member-picker [name=member][value="1"]')).check();
   await page.locator('#remove-members-form button.danger').click();
   await page.waitForFunction(()=>!document.querySelector('#remove-members-dialog').open);
   assert.deepEqual(data.threads[0].members,[0,3]);
@@ -2129,7 +2149,7 @@ test('live member removals explain durable exclusions and offer explicit restora
   await reloadPage(page); await page.locator('[data-page=threads]').click(); await page.locator('[data-thread="1"]').click();
   await openThreadDetails(page); await page.locator('#remove-thread-members').click();
   assert.match(await page.locator('#remove-members-help').textContent(),/stay excluded.*until explicitly added/);
-  await page.locator('#remove-member-picker [name=member][value="1"]').check(); await page.locator('#remove-members-form button.danger').click();
+  await (await visibleControl(page,'#remove-member-picker [name=member][value="1"]')).check(); await page.locator('#remove-members-form button.danger').click();
   await page.waitForFunction(()=>!document.querySelector('#remove-members-dialog').open);
   assert.deepEqual(data.threads[0].excluded_members,[1]);
   assert.equal(await page.locator('#remove-thread-members').isDisabled(),true);
@@ -2138,7 +2158,7 @@ test('live member removals explain durable exclusions and offer explicit restora
   assert.equal(await page.getByRole('dialog',{name:'Restore thread members',exact:true}).count(),1);
   assert.match(await page.locator('#members-help').textContent(),/matching the live filters/);
   assert.match(await page.locator('#add-member-picker').textContent(),/Agent #1/);
-  await page.locator('#add-member-picker [name=member][value="1"]').check(); await page.locator('#members-form button.primary').click();
+  await (await visibleControl(page,'#add-member-picker [name=member][value="1"]')).check(); await page.locator('#members-form button.primary').click();
   await page.waitForFunction(()=>!document.querySelector('#members-dialog').open);
   assert.deepEqual(data.threads[0].excluded_members,[]);
   assert.equal(await page.locator('#add-thread-members').isHidden(),true);
@@ -2153,7 +2173,7 @@ test('failed and empty member removals retain the dialog selection and do not re
   assert.match(await page.locator('#remove-members-help').textContent(), /join again because this thread is open/);
   await page.locator('#remove-members-form button.danger').click();
   assert.equal(data.requests.filter(r=>r.url.endsWith('/members/remove')).length,0);
-  await page.locator('#remove-member-picker [name=member][value="1"]').check(); await page.locator('#remove-members-form button.danger').click();
+  await (await visibleControl(page,'#remove-member-picker [name=member][value="1"]')).check(); await page.locator('#remove-members-form button.danger').click();
   await page.waitForFunction(()=>document.querySelector('#toast').textContent.includes('could not be removed'));
   assert.equal(await page.locator('#remove-members-dialog').isVisible(),true);
   assert.equal(await page.locator('#remove-member-picker [name=member][value="1"]').isChecked(),true);
@@ -2171,7 +2191,7 @@ test('ownership can transfer directly to an off-page agent without changing memb
   assert.equal(await page.getByRole('dialog',{name:'Change thread owner',exact:true}).count(),1);
   assert.match(await page.locator('#thread-owner-form').textContent(),/Ownership changes do not add or remove members/);
   assert.deepEqual(await page.locator('#thread-owner-options option').evaluateAll(nodes=>nodes.map(node=>Number(node.value))),[3]);
-  await page.locator('#thread-owner-form [name=owner]').fill('2'); await page.locator('#thread-owner-form button.primary').click();
+  await (await visibleControl(page,'#thread-owner-form [name=owner]')).fill('2'); await page.locator('#thread-owner-form button.primary').click();
   await page.waitForFunction(()=>!document.querySelector('#thread-owner-dialog').open);
   assert.deepEqual(data.requests.find(r=>r.url==='/threads/1/owner').body,{owner:2});
   assert.equal(data.threads[0].owner,2);
@@ -2191,16 +2211,16 @@ test('owner selection loads suggestions without clearing explicit IDs and reject
   await reloadPage(page); await page.locator('[data-page=threads]').click(); await page.locator('[data-thread="1"]').click();
   assert.match(await page.locator('#thread-metadata').textContent(),/Owner: #1/);
   await openThreadDetails(page); await page.locator('#change-thread-owner').click();
-  await page.locator('#thread-owner-form [name=owner]').fill('2');
+  await (await visibleControl(page,'#thread-owner-form [name=owner]')).fill('2');
   for (const count of [1,2,3]) {
     await page.locator('#thread-owner-dialog [data-more=agents]').click();
     await page.waitForFunction(count=>document.querySelectorAll('#thread-owner-options option').length===count,count);
   }
   assert.deepEqual(await page.locator('#thread-owner-options option').evaluateAll(nodes=>nodes.map(node=>Number(node.value))),[1,2,3]);
   assert.equal(await page.locator('#thread-owner-form [name=owner]').inputValue(),'2');
-  await page.locator('#thread-owner-form [name=owner]').fill('0'); await page.locator('#thread-owner-form button.primary').click();
+  await (await visibleControl(page,'#thread-owner-form [name=owner]')).fill('0'); await page.locator('#thread-owner-form button.primary').click();
   assert.equal(data.requests.filter(r=>r.url.endsWith('/owner')).length,0);
-  await page.locator('#thread-owner-form [name=owner]').fill('4'); await page.locator('#thread-owner-form button.primary').click();
+  await (await visibleControl(page,'#thread-owner-form [name=owner]')).fill('4'); await page.locator('#thread-owner-form button.primary').click();
   await page.waitForFunction(()=>document.querySelector('#toast').textContent.includes('Choose an agent from this project'));
   assert.equal(await page.locator('#thread-owner-dialog').isVisible(),true);
   assert.equal(await page.locator('#thread-owner-form [name=owner]').inputValue(),'4');
@@ -2211,7 +2231,7 @@ test('owner selection loads suggestions without clearing explicit IDs and reject
 test('ownership errors retain input without retrying and transfers remain single-flight during polling', async () => fixture(async (page, data) => {
   data.agents=[{id:2,project:projectId(1),name:'Target',state:'idle'}]; data.threads=[conversation([])]; data.ownerFailure=true;
   await reloadPage(page); await page.locator('[data-page=threads]').click(); await page.locator('[data-thread="1"]').click();
-  await openThreadDetails(page); await page.locator('#change-thread-owner').click(); await page.locator('#thread-owner-form [name=owner]').fill('2');
+  await openThreadDetails(page); await page.locator('#change-thread-owner').click(); await (await visibleControl(page,'#thread-owner-form [name=owner]')).fill('2');
   await page.locator('#thread-owner-form button.primary').click();
   await page.waitForFunction(()=>document.querySelector('#toast').textContent==='Ownership change unavailable');
   assert.equal(await page.locator('#thread-owner-dialog').isVisible(),true);
@@ -2298,14 +2318,15 @@ test('live threads expose escaped membership history and mark outside-membership
 
 test('prompt guidance is literal and recovery settings persist independently of server settings',async()=>fixture(async(page,data)=> {
   await page.locator('[data-page=settings]').click();
-  await page.locator('[data-prompt-editor] summary').click();
+  await page.locator('#settings-jump-prompts').click();
   const text='Keep {task}, {updates}, $HOME and <tag> literal.';
-  await page.locator('[name=prompt_resume]').fill(text);
-  await page.locator('[name=auto_resume]').uncheck();
+  await (await visibleControl(page,'[name=prompt_resume]')).fill(text);
+  await (await visibleControl(page,'[name=auto_resume]')).uncheck();
   await saveSettings(page); await reloadPage(page); await page.locator('[data-page=settings]').click();
-  await page.locator('[data-prompt-editor] summary').click();
+  await page.locator('#settings-jump-prompts').click();
   assert.equal(await page.locator('[name=prompt_resume]').inputValue(),text);
   assert.equal(data.settings.prompts.resume,text);
+  await page.locator('[data-page=application]').click();
   assert.equal(await page.locator('[name=usage_poll_secs]').inputValue(),'120');
   assert.equal(await page.locator('[name=auto_resume]').isChecked(),false);
 }));
@@ -2375,8 +2396,8 @@ test('cancelling member selection preserves a draft only within its project',asy
   data.agents=[{id:1,project:projectId(1),name:'First',state:'working'},{id:2,project:projectId(2),name:'Second',state:'idle'}];
   await reloadPage(page); await page.locator('[data-page=threads]').click();
   await page.locator('[data-open=thread-dialog]').click();
-  await page.locator('[name=member][value="1"]').check();
-  await page.locator('[name=include_user]').uncheck();
+  await (await visibleControl(page,'[name=member][value="1"]')).check();
+  await (await visibleControl(page,'[name=include_user]')).uncheck();
   await page.locator('[data-close=thread-dialog]:not(.dialog-close)').click();
   await page.locator('[data-open=thread-dialog]').click();
   assert.equal(await page.locator('[name=member][value="1"]').isChecked(),true);
@@ -2394,13 +2415,13 @@ const conversation = (messages, extra = {}) => ({ id: 1, project:projectId(1), t
 
 const submitMessageSearch = async (page,{query,mode='text',scope,sender,from,to,threads}={}) => {
   const form=page.locator('#message-search-form');
-  await form.locator('[name=mode]').selectOption(mode);
-  if(scope)await form.locator('[name=scope]').selectOption(scope);
-  await form.locator('[name=query]').fill(query);
+  await (await visibleControl(page,form.locator('[name=mode]'))).selectOption(mode);
+  if(scope)await (await visibleControl(page,form.locator('[name=scope]'))).selectOption(scope);
+  await (await visibleControl(page,form.locator('[name=query]'))).fill(query);
   for(const [name,value] of Object.entries({sender,from,to,threads}))if(value!==undefined) {
     const input=form.locator(`[name=${name}]`);
     if(!await input.isVisible())await input.evaluate(input=>{let parent=input.parentElement;while(parent){if(parent.tagName==='DETAILS')parent.open=true;parent=parent.parentElement;}});
-    await input.fill(value);
+    await (await visibleControl(page,input)).fill(value);
   }
   const response=page.waitForResponse(response=>new URL(response.url()).pathname.endsWith('/messages/search'));
   await form.evaluate(form=>form.requestSubmit());
@@ -2537,12 +2558,12 @@ test('stale message search responses cannot overwrite a newer query or another p
   data.threads=[conversation([incoming(1,'First needle'),incoming(2,'Second needle')]),conversation([incoming(1,'Other project needle')],{project:projectId(2)})];
   await manualPolling(page);await reloadPage(page);await page.locator('[data-page=threads]').click();await page.locator('#open-message-search').click();
   const held=await holdRequest(page,url=>url.pathname==='/messages/search'&&url.searchParams.get('text')==='First','GET');
-  await page.locator('#message-search-form [name=query]').fill('First');await page.locator('#message-search-form').evaluate(form=>form.requestSubmit());await held.started;
-  await page.locator('#message-search-form [name=query]').fill('Second');await page.locator('#message-search-form').evaluate(form=>form.requestSubmit());
+  await (await visibleControl(page,'#message-search-form [name=query]')).fill('First');await page.locator('#message-search-form').evaluate(form=>form.requestSubmit());await held.started;
+  await (await visibleControl(page,'#message-search-form [name=query]')).fill('Second');await page.locator('#message-search-form').evaluate(form=>form.requestSubmit());
   await page.locator('[data-message-result="2"]').waitFor();held.release();await held.remove();
   assert.equal(await page.locator('[data-message-result="1"]').count(),0);assert.equal(await page.locator('#message-search-form [name=query]').inputValue(),'Second');
   const another=await holdRequest(page,url=>url.pathname==='/messages/search'&&url.searchParams.get('text')==='needle','GET');
-  await page.locator('#message-search-form [name=query]').fill('needle');await page.locator('#message-search-form').evaluate(form=>form.requestSubmit());await another.started;
+  await (await visibleControl(page,'#message-search-form [name=query]')).fill('needle');await page.locator('#message-search-form').evaluate(form=>form.requestSubmit());await another.started;
   await page.evaluate(project=>{document.querySelector('#project-select').value=project;document.querySelector('#project-select').dispatchEvent(new Event('change',{bubbles:true}));},projectId(2));
   await page.waitForFunction(()=>state.selectedProject===projectId(2)&&refreshPending===0);another.release();await another.remove();
   assert.equal(await page.locator('[data-message-result="2"]').count(),0,'the old project results cannot survive switching scope');
@@ -2631,12 +2652,12 @@ test('agent details page current thread memberships and View all opens an exact 
   data.pageLimit=2;data.agents=[{id:1,project:projectId(1),name:'Reviewer',state:'idle'}];
   data.threads=[conversation([],{id:1,title:'One'}),conversation([],{id:2,title:'Two'}),conversation([],{id:3,title:'Three'}),conversation([],{id:4,title:'Former membership',members:[0,2]})];
   await manualPolling(page);await reloadPage(page);await page.locator('[data-action=details]').click();
-  await page.locator('#agent-threads > summary').click();await page.locator('#agent-threads-items [data-agent-thread]').first().waitFor();
+  await (await visibleControl(page,'#agent-threads > summary')).click();await page.locator('#agent-threads-items [data-agent-thread]').first().waitFor();
   assert.equal(await page.locator('#agent-threads-items [data-agent-thread]').count(),2);
   assert.match(await page.locator('#agent-threads > summary').textContent(),/3/);
-  await page.locator('#agent-threads-more').click();await page.waitForFunction(()=>document.querySelectorAll('#agent-threads-items [data-agent-thread]').length===3);
+  await (await visibleControl(page,'#agent-threads-more')).click();await page.waitForFunction(()=>document.querySelectorAll('#agent-threads-items [data-agent-thread]').length===3);
   assert.doesNotMatch(await page.locator('#agent-threads-items').textContent(),/Former membership/);
-  await page.locator('#agent-threads-view-all').click();await page.waitForFunction(()=>document.querySelector('#page-threads').classList.contains('active')&&document.querySelector('#thread-count').textContent==='3');
+  await (await visibleControl(page,'#agent-threads-view-all')).click();await page.waitForFunction(()=>document.querySelector('#page-threads').classList.contains('active')&&document.querySelector('#thread-count').textContent==='3');
   assert.equal(await page.locator('#agent-dialog').evaluate(dialog=>dialog.open),false);
   assert.equal(await page.locator('#thread-member-filter').inputValue(),'1');
   assert.equal(await page.locator('[data-thread-filter=all]').getAttribute('aria-pressed'),'true');
@@ -2647,8 +2668,8 @@ test('agent details page current thread memberships and View all opens an exact 
 
 test('reopening agent details can render unchanged thread memberships after the previous panel was cleared',async()=>fixture(async(page,data)=>{
   data.agents=[{id:1,project:projectId(1),name:'Reviewer',state:'idle'}];data.threads=[conversation([])];
-  await manualPolling(page);await reloadPage(page);await page.locator('[data-action=details]').click();await page.locator('#agent-threads > summary').click();await page.locator('#agent-threads-items [data-agent-thread="1"]').waitFor();
-  await page.locator('#agent-dialog .dialog-close').click();await page.locator('[data-action=details]').click();await page.locator('#agent-threads > summary').click();
+  await manualPolling(page);await reloadPage(page);await page.locator('[data-action=details]').click();await (await visibleControl(page,'#agent-threads > summary')).click();await page.locator('#agent-threads-items [data-agent-thread="1"]').waitFor();
+  await page.locator('#agent-dialog .dialog-close').click();await page.locator('[data-action=details]').click();await (await visibleControl(page,'#agent-threads > summary')).click();
   await page.waitForFunction(()=>agentThreads&&!agentThreads.pending);
   assert.equal(await page.locator('#agent-threads-items [data-agent-thread="1"]').count(),1);
   assert.match(await page.locator('#agent-threads > summary').textContent(),/1/);assert.equal(data.requests.length,0);
@@ -2661,7 +2682,7 @@ test('a delayed agent membership page is revalidated after the project thread re
   let release,entered;const gate=new Promise(resolve=>release=resolve),started=new Promise(resolve=>entered=resolve);
   const matcher=url=>url.pathname.endsWith('/threads')&&url.searchParams.get('members')==='1';
   const handler=async route=>{const response=await route.fetch();entered();await gate;await route.fulfill({response}).catch(()=>{});};
-  await page.route(matcher,handler);await page.locator('#agent-threads > summary').click();await started;
+  await page.route(matcher,handler);await (await visibleControl(page,'#agent-threads > summary')).click();await started;
   data.threads[1].members.push(1);await page.evaluate(()=>refresh());
   release();await page.locator('#agent-threads-items [data-agent-thread="1"]').waitFor();await page.unroute(matcher,handler);
   await page.evaluate(()=>refresh());await page.locator('#agent-threads-items [data-agent-thread="2"]').waitFor();
@@ -3024,15 +3045,15 @@ test('agent tokens distinguish unreported counts from measured zero in Overview 
   assert.match(await page.locator('[data-agent="1"]').textContent(),/Total tokens: —.*Not reported/);
   assert.match(await page.locator('[data-agent="1"]').textContent(),/context —/,'an absent context count is not measured zero');
   assert.match(await page.locator('[data-agent="2"]').textContent(),/Total tokens: 0.*Finalised/);
-  await page.locator('[data-agent="1"] [data-action=details]').click();
-  await page.locator('#agent-field-total_tokens').waitFor();
+  await page.locator('[data-agent="1"] [data-action=details]').click();await page.locator('#agent-tabs-usage').click();
+  await (await visibleControl(page,'#agent-field-total_tokens')).waitFor();
   assert.equal(await page.locator('dt[data-key="total_tokens"]').textContent(),'Total tokens');
   assert.equal(await page.locator('#agent-field-token_usage').textContent(),'Not reported');
   for(const key of ['total_tokens','fresh_in','cache_write','cache_read','output'])assert.equal(await page.locator(`#agent-field-${key}`).textContent(),'—',`${key} remains unavailable`);
   assert.equal(await page.locator('dt[data-key="token_usage_state"], dt[data-key="token_usage_updated_at"]').count(),0,'raw reporting metadata is not duplicated');
-  await page.locator('#agent-dialog button[value=cancel]').click();
-  await page.locator('[data-agent="2"] [data-action=details]').click();
-  await page.locator('#agent-field-total_tokens').waitFor();
+  await page.locator('#agent-dialog [data-close=agent-dialog]').click();
+  await page.locator('[data-agent="2"] [data-action=details]').click();await page.locator('#agent-tabs-usage').click();
+  await (await visibleControl(page,'#agent-field-total_tokens')).waitFor();
   assert.equal(await page.locator('#agent-field-token_usage').textContent(),'Finalised');
   for(const key of ['total_tokens','fresh_in','cache_write','cache_read','output'])assert.equal(await page.locator(`#agent-field-${key}`).textContent(),'0',`${key} can be an explicitly reported zero`);
 }));
@@ -3042,8 +3063,8 @@ test('live token counts reconcile to reported totals and retain partial status w
   data.agents=[{id:1,project:projectId(1),name:'Worker',state:'working',task,token_usage_state:'provisional',total_tokens:null,fresh_in:1000,cache_write:2000,cache_read:3000,output:null,token_usage_updated_at:1720000000}];
   await manualPolling(page); await reloadPage(page);
   assert.match(await page.locator('[data-agent="1"]').textContent(),/Total tokens: —.*In progress \(provisional\)/,'known input alone does not invent a total');
-  await page.locator('[data-agent="1"] [data-action=details]').click();
-  await page.locator('#agent-field-fresh_in').waitFor();
+  await page.locator('[data-agent="1"] [data-action=details]').click();await page.locator('#agent-tabs-usage').click();
+  await (await visibleControl(page,'#agent-field-fresh_in')).waitFor();
   assert.equal(await page.locator('#agent-field-fresh_in').textContent(),'1,000');
   assert.equal(await page.locator('#agent-field-output').textContent(),'—');
   const selected=await selectText(page,'#agent-field-task');
@@ -3070,7 +3091,7 @@ test('absent token metadata never invents a total from an incomplete breakdown',
   data.agents=[{id:1,project:projectId(1),name:'Incomplete worker',state:'paused',fresh_in:7,cache_write:0,output:3}];
   await manualPolling(page); await reloadPage(page);
   assert.match(await page.locator('[data-agent="1"]').textContent(),/Total tokens: —.*Not reported/);
-  await page.locator('[data-agent="1"] [data-action=details]').click(); await page.locator('#agent-field-total_tokens').waitFor();
+  await page.locator('[data-agent="1"] [data-action=details]').click();await page.locator('#agent-tabs-usage').click(); await (await visibleControl(page,'#agent-field-total_tokens')).waitFor();
   assert.equal(await page.locator('#agent-field-total_tokens').textContent(),'—');
   assert.equal(await page.locator('#agent-field-fresh_in').textContent(),'7');
   assert.equal(await page.locator('#agent-field-cache_write').textContent(),'0');
@@ -3080,7 +3101,7 @@ test('absent token metadata never invents a total from an incomplete breakdown',
 test('per-field token evidence preserves zero and partial snapshots without inventing missing counts',async()=>fixture(async(page,data)=>{
   const evidence={total_tokens:tokenFieldReport(35,true),fresh_in:tokenFieldReport(0,true),cache_write:tokenFieldReport(0),cache_read:tokenFieldReport(null,true),output:tokenFieldReport(3,true)};
   data.agents=[{id:1,project:projectId(1),name:'Partial token worker',state:'working',task:'Synthetic task',token_usage_state:'partial',total_tokens:null,fresh_in:null,cache_write:0,cache_read:null,output:3,token_usage_last_total:{tokens:999,at:1720000000},token_usage_fields:evidence}];
-  await manualPolling(page);await reloadPage(page);await page.locator('[data-action=details]').click();await page.locator('#agent-field-fresh_in').waitFor();
+  await manualPolling(page);await reloadPage(page);await page.locator('[data-action=details]').click();await page.locator('#agent-tabs-usage').click();await (await visibleControl(page,'#agent-field-fresh_in')).waitFor();
   assert.equal(await page.locator('#agent-field-token_usage').textContent(),'Partial (incomplete)');
   for(const [key,value]of Object.entries({total_tokens:'35',fresh_in:'0',cache_write:'0',cache_read:'—',output:'3'}))assert.equal(await page.locator(`#agent-field-${key}`).textContent(),value,key);
   assert.equal(await page.locator('#agent-field-fresh_in .last-known.refreshing').textContent(),'0');
@@ -3098,8 +3119,8 @@ test('last known token totals remain visible while a newer report is incomplete'
   const task='Keep this synthetic task selected while token reports update.';
   data.agents=[{id:1,project:projectId(1),name:'Worker',state:'idle',task,token_usage_state:'final',total_tokens:1000,fresh_in:900,cache_write:0,cache_read:0,output:100,token_usage_fields:{total_tokens:tokenFieldReport(1000)}}];
   await manualPolling(page); await reloadPage(page);
-  await page.locator('[data-agent="1"] [data-action=details]').click();
-  await page.locator('#agent-field-total_tokens').waitFor();
+  await page.locator('[data-agent="1"] [data-action=details]').click();await page.locator('#agent-tabs-usage').click();
+  await (await visibleControl(page,'#agent-field-total_tokens')).waitFor();
   const selected=await selectText(page,'#agent-field-task');
   Object.assign(data.agents[0],{state:'working',token_usage_state:'provisional',total_tokens:null,fresh_in:1100,output:null,token_usage_fields:{total_tokens:tokenFieldReport(1000,true)}});
   await page.evaluate(()=>refresh());
@@ -3113,8 +3134,8 @@ test('last known token totals remain visible while a newer report is incomplete'
   assert.equal(await page.evaluate(()=>document.querySelector('#agent-field-task')===window.selectedNode),true);
   await reloadPage(page);
   assert.equal(await page.locator('[data-agent="1"] .token-value.refreshing').textContent(),'1,000','the snapshot comes from the API, not an ephemeral page cache');
-  await page.locator('[data-agent="1"] [data-action=details]').click();
-  await page.locator('#agent-field-total_tokens').waitFor();
+  await page.locator('[data-agent="1"] [data-action=details]').click();await page.locator('#agent-tabs-usage').click();
+  await (await visibleControl(page,'#agent-field-total_tokens')).waitFor();
   await selectText(page,'#agent-field-task');
   Object.assign(data.agents[0],{total_tokens:1204,output:104,token_usage_fields:{total_tokens:tokenFieldReport(1204,true,1720000010)}});
   await page.evaluate(()=>refresh());
@@ -3133,7 +3154,7 @@ test('last known zero totals survive compact previews without implying paused ag
   assert.equal(await page.locator('[data-agent="1"] .token-value.refreshing').textContent(),'0','the bounded preview retains an explicitly observed zero snapshot');
   assert.equal(data.detailRequests.length,0,'showing the snapshot does not hydrate the full record');
   await page.locator('[data-agent="1"] [data-action=details]').click();
-  await page.locator('#agent-field-total_tokens').waitFor();
+  await (await visibleControl(page,'#agent-field-total_tokens')).waitFor();
   assert.equal(await page.locator('#agent-field-total_tokens .token-value.refreshing').textContent(),'0');
   assert.equal(await page.locator('#agent-field-token_usage').textContent(),'Partial (incomplete)','last known is not a claim of complete accounting');
   for(const key of ['cache_write','cache_read','output'])assert.equal(await page.locator(`#agent-field-${key}`).textContent(),'—',`${key} is not fabricated from the snapshot`);
@@ -3174,8 +3195,8 @@ for(const width of [375,320])test(`last known token totals and their update cue 
 test('open details update status and logs, preserve history scroll and recover from errors', async () => fixture(async (page, data) => {
   data.agents = [{ id: 1, project:projectId(1), name: 'Worker', state: 'working', status: 'Starting', locks: [], lost_locks: [] }];
   data.agentLogs[1] = Array.from({ length: 80 }, (_, i) => `Line ${i}`);
-  await reloadPage(page); await page.locator('[data-action=details]').click();
-  await page.waitForFunction(() => document.querySelector('#agent-detail-status').textContent.startsWith('Live'));
+  await reloadPage(page); await page.locator('[data-action=details]').click();await page.locator('#agent-tabs-activity').click();
+  await page.waitForFunction(() => !agentLoading && document.querySelector('#agent-detail-status').textContent.startsWith('Live'));
   assert.equal(await page.locator('#agent-log').evaluate(el => el.scrollHeight - el.scrollTop - el.clientHeight < 20), true);
   await page.locator('#agent-log').evaluate(el => { el.scrollTop = 35; });
   data.delays = {[projectId(1)]:3000}; // Details must not wait for a slow overview response.
@@ -3192,7 +3213,7 @@ test('open details update status and logs, preserve history scroll and recover f
   assert.match(await page.locator('#agent-log').textContent(), /<img/);
   data.detailFailure = false; data.agentLogs[1].push('Recovered');
   await page.waitForFunction(() => document.querySelector('#agent-log').textContent.endsWith('Recovered'));
-  await page.locator('#agent-dialog button[value=cancel]').click();
+  await page.locator('#agent-dialog [data-close=agent-dialog]').click();
   await page.waitForTimeout(100);
   const requests = data.detailRequests.length;
   await page.waitForTimeout(2200);
@@ -3203,19 +3224,19 @@ test('closing pending details and opening another agent ignores old responses', 
   data.agents = [1, 2].map(id => ({ id, project:projectId(1), name: `Worker ${id}`, state: 'working' }));
   data.agentLogs = { 1: ['Old log'], 2: ['New log'] };
   await reloadPage(page); data.detailDelay = 1000;
-  await page.locator('[data-action=details][data-id="1"]').click();
-  await page.locator('#agent-dialog button[value=cancel]').click();
+  await page.locator('[data-action=details][data-id="1"]').click();await page.locator('#agent-tabs-activity').click();
+  await page.locator('#agent-dialog [data-close=agent-dialog]').click();
   data.detailDelay = 0;
-  await page.locator('[data-action=details][data-id="2"]').click();
+  await page.locator('[data-action=details][data-id="2"]').click();await page.locator('#agent-tabs-activity').click();
   await page.waitForFunction(() => document.querySelector('#agent-title').textContent === 'Worker 2 · #2');
   await page.waitForTimeout(1200);
   assert.equal(await page.locator('#agent-title').textContent(), 'Worker 2 · #2');
   assert.equal(await page.locator('#agent-log').textContent(), 'New log');
   assert.equal(await page.locator('#agent-dialog').isVisible(), true);
-  await page.locator('#agent-dialog button[value=cancel]').click();
+  await page.locator('#agent-dialog [data-close=agent-dialog]').click();
   data.detailDelay = 800;
-  await page.locator('[data-action=details][data-id="1"]').click();
-  await page.locator('#agent-dialog button[value=cancel]').click();
+  await page.locator('[data-action=details][data-id="1"]').click();await page.locator('#agent-tabs-activity').click();
+  await page.locator('#agent-dialog [data-close=agent-dialog]').click();
   await page.waitForTimeout(1000);
   assert.equal(await page.locator('#agent-dialog').isVisible(), false);
 }));
@@ -3235,8 +3256,8 @@ test('Claude windows display and save independent canonical thresholds', async (
   const weekly = page.locator('[data-limit="usage.claude_seven_day"]');
   assert.equal(await five.locator('[name=hard]').inputValue(), '90');
   assert.equal(await weekly.locator('[name=hard]').inputValue(), '90');
-  await five.locator('[name=soft]').fill('20'); await five.locator('[name=hard]').fill('80');
-  await weekly.locator('[name=soft]').fill('75'); await weekly.locator('[name=hard]').fill('85');
+  await (await visibleControl(page,five.locator('[name=soft]'))).fill('20'); await (await visibleControl(page,five.locator('[name=hard]'))).fill('80');
+  await (await visibleControl(page,weekly.locator('[name=soft]'))).fill('75'); await (await visibleControl(page,weekly.locator('[name=hard]'))).fill('85');
   await saveSettings(page);
   assert.deepEqual(data.settings.limits.usage.claude_five_hour, {soft:20,hard:80});
   assert.deepEqual(data.settings.limits.usage.claude_seven_day, {soft:75,hard:85});
@@ -3256,13 +3277,13 @@ test('maximum lock TTL is required, positive and persists', async () => fixture(
   const ttl = page.locator('[name=max_lock_ttl_secs]');
   assert.equal(await ttl.inputValue(), '900');
   for (const value of ['', '0', '-1', '1.5', '4294967296']) {
-    await ttl.fill(value);
+    await (await visibleControl(page,ttl)).fill(value);
     assert.equal(await ttl.evaluate(el => el.checkValidity()), false);
     const writes = data.requests.length;
     await page.locator('[form=settings-form]').click();
     assert.equal(data.requests.length, writes);
   }
-  await ttl.fill('120');
+  await (await visibleControl(page,ttl)).fill('120');
   await page.evaluate(() => refresh());
   assert.equal(await ttl.inputValue(), '120');
   await saveSettings(page);
@@ -3278,20 +3299,20 @@ test('agent self-change permissions are independent opt-ins and retry rules are 
   assert.match(await form.locator('label:has([name=allow_agent_model_change])').textContent(),/including cross-provider replacement/);
   assert.equal(await form.locator('[name=allow_agent_effort_change]').isChecked(), false);
   assert.equal(await form.locator('[data-retry-rule]').count(), 0);
-  await form.locator('[name=allow_agent_effort_change]').check();
+  await (await visibleControl(page,form.locator('[name=allow_agent_effort_change]'))).check();
   await saveSettings(page);
   assert.equal(data.settings.allow_agent_model_change, false);
   assert.equal(data.settings.allow_agent_effort_change, true);
   assert.deepEqual(data.settings.crash_retries, {});
-  await form.locator('[name=allow_agent_model_change]').check();
-  await form.locator('[name=allow_agent_effort_change]').uncheck();
-  await form.locator('#add-retry-rule').click();
+  await (await visibleControl(page,form.locator('[name=allow_agent_model_change]'))).check();
+  await (await visibleControl(page,form.locator('[name=allow_agent_effort_change]'))).uncheck();
+  await (await visibleControl(page,form.locator('#add-retry-rule'))).click();
   const rule = form.locator('[data-retry-rule]').first();
-  await rule.locator('[name=retry_source]').selectOption('claude-opus-5-5');
-  await rule.locator('[name=retry_harness]').selectOption('codex');
-  await rule.locator('[name=retry_model]').selectOption('gpt-6-luna');
+  await (await visibleControl(page,rule.locator('[name=retry_source]'))).selectOption('claude-opus-5-5');
+  await (await visibleControl(page,rule.locator('[name=retry_harness]'))).selectOption('codex');
+  await (await visibleControl(page,rule.locator('[name=retry_model]'))).selectOption('gpt-6-luna');
   assert.equal(await rule.locator('[name=same_model_retries]').inputValue(), '0');
-  await rule.locator('[name=same_model_retries]').fill('2');
+  await (await visibleControl(page,rule.locator('[name=same_model_retries]'))).fill('2');
   assert.equal(await rule.locator('[name=retry_effort]').count(), 0);
   await page.evaluate(() => refresh());
   assert.equal(await rule.locator('[name=retry_model]').inputValue(), 'gpt-6-luna');
@@ -3305,29 +3326,29 @@ test('agent self-change permissions are independent opt-ins and retry rules are 
   assert.equal(await rule.locator('[name=same_model_retries]').inputValue(), '2');
   assert.equal(await page.locator('[form=settings-form]').isDisabled(), true);
   assert.deepEqual(data.settings.crash_retries, {'claude-opus-5-5':{harness:'codex',model:'gpt-6-luna',same_model_retries:2}});
-  await rule.locator('[data-remove-retry]').click(); await saveSettings(page);
+  await (await visibleControl(page,rule.locator('[data-remove-retry]'))).click(); await saveSettings(page);
   assert.deepEqual(data.settings.crash_retries, {});
 }));
 
 test('retry model choices exclude the source and update when source or provider changes', async () => fixture(async (page, data) => {
   await page.locator('[data-page=settings]').click();
-  await page.locator('#add-retry-rule').click();
+  await (await visibleControl(page,'#add-retry-rule')).click();
   const rule = page.locator('[data-retry-rule]').first();
   const source = rule.locator('[name=retry_source]'), model = rule.locator('[name=retry_model]');
   assert.equal(await source.inputValue(), 'claude-sonnet-5-5');
   assert.equal(await model.locator('option[value="claude-sonnet-5-5"]').count(), 0);
   assert.equal(await model.inputValue(), 'claude-opus-5-5');
-  await source.selectOption('claude-opus-5-5');
+  await (await visibleControl(page,source)).selectOption('claude-opus-5-5');
   assert.equal(await model.locator('option[value="claude-opus-5-5"]').count(), 0);
   assert.equal(await model.inputValue(), 'claude-sonnet-5-5');
-  await rule.locator('[name=retry_harness]').selectOption('codex');
-  await model.selectOption('gpt-6-luna');
-  await source.selectOption('gpt-6-luna');
+  await (await visibleControl(page,rule.locator('[name=retry_harness]'))).selectOption('codex');
+  await (await visibleControl(page,model)).selectOption('gpt-6-luna');
+  await (await visibleControl(page,source)).selectOption('gpt-6-luna');
   assert.equal(await model.locator('option[value="gpt-6-luna"]').count(), 0);
   assert.notEqual(await model.inputValue(), 'gpt-6-luna');
-  await source.selectOption('claude-opus-5-5');
+  await (await visibleControl(page,source)).selectOption('claude-opus-5-5');
   assert.equal(await model.locator('option[value="gpt-6-luna"]').count(), 1);
-  await model.selectOption('gpt-6-luna');
+  await (await visibleControl(page,model)).selectOption('gpt-6-luna');
   await page.evaluate(() => refresh());
   assert.equal(await model.inputValue(), 'gpt-6-luna');
   await saveSettings(page);
@@ -3341,7 +3362,7 @@ test('crash recovery retry counts are bounded integers and effort behavior is ex
   assert.match(await form.textContent(), /Successful responses, including refusals, do not trigger recovery\. Manual\/usage pauses are separate/);
   assert.match(await form.textContent(), /ultra maps to max when supported/);
   assert.match(await form.textContent(), /Haiku 4\.5.*medium placeholder.*omits the effort flag.*Allowed-effort restrictions/);
-  await page.locator('#add-retry-rule').click();
+  await (await visibleControl(page,'#add-retry-rule')).click();
   const retries = page.locator('[name=same_model_retries]');
   for (const value of ['-1','1.5','4294967296','']) {
     await retries.fill(value);
@@ -3360,52 +3381,52 @@ test('crash recovery retry counts are bounded integers and effort behavior is ex
 
 test('custom retry IDs cannot equal the source, including when editing the source', async () => fixture(async (page, data) => {
   await page.locator('[data-page=settings]').click();
-  await page.locator('#add-retry-rule').click();
+  await (await visibleControl(page,'#add-retry-rule')).click();
   const rule = page.locator('[data-retry-rule]').first();
-  await rule.locator('[name=retry_source]').selectOption('__custom__');
-  await rule.locator('[name=retry_custom_source]').fill('claude-opus-5-5');
+  await (await visibleControl(page,rule.locator('[name=retry_source]'))).selectOption('__custom__');
+  await (await visibleControl(page,rule.locator('[name=retry_custom_source]'))).fill('claude-opus-5-5');
   assert.equal(await rule.locator('[name=retry_model] option[value="claude-opus-5-5"]').count(), 0);
-  await rule.locator('[name=retry_custom_source]').fill('future-source');
-  await rule.locator('[name=retry_model]').selectOption('__custom__');
+  await (await visibleControl(page,rule.locator('[name=retry_custom_source]'))).fill('future-source');
+  await (await visibleControl(page,rule.locator('[name=retry_model]'))).selectOption('__custom__');
   const target = rule.locator('[name=retry_custom_model]');
-  await target.fill(' future-source ');
+  await (await visibleControl(page,target)).fill(' future-source ');
   assert.equal(await target.evaluate(el => el.validationMessage), 'Choose a different replacement model.');
   const writes = data.requests.length;
   await page.locator('[form=settings-form]').click();
   assert.equal(data.requests.length, writes);
-  await target.fill('future-target');
+  await (await visibleControl(page,target)).fill('future-target');
   assert.equal(await target.evaluate(el => el.validationMessage), '');
-  await rule.locator('[name=retry_custom_source]').fill('future-target');
+  await (await visibleControl(page,rule.locator('[name=retry_custom_source]'))).fill('future-target');
   assert.equal(await target.evaluate(el => el.validationMessage), 'Choose a different replacement model.');
-  await rule.locator('[name=retry_source]').selectOption('claude-sonnet-5-5');
+  await (await visibleControl(page,rule.locator('[name=retry_source]'))).selectOption('claude-sonnet-5-5');
   assert.equal(await target.evaluate(el => el.validationMessage), '');
 }));
 
 test('retry rules support custom IDs and reject duplicate source models without writes', async () => fixture(async (page, data) => {
   await page.locator('[data-page=settings]').click();
-  await page.locator('#add-retry-rule').click();
+  await (await visibleControl(page,'#add-retry-rule')).click();
   const rule = page.locator('[data-retry-rule]').first();
-  await rule.locator('[name=retry_source]').selectOption('__custom__');
-  await rule.locator('[name=retry_custom_source]').fill('future-source');
-  await rule.locator('[name=retry_model]').selectOption('__custom__');
-  await rule.locator('[name=retry_custom_model]').fill('future-target');
+  await (await visibleControl(page,rule.locator('[name=retry_source]'))).selectOption('__custom__');
+  await (await visibleControl(page,rule.locator('[name=retry_custom_source]'))).fill('future-source');
+  await (await visibleControl(page,rule.locator('[name=retry_model]'))).selectOption('__custom__');
+  await (await visibleControl(page,rule.locator('[name=retry_custom_model]'))).fill('future-target');
   const beforeGrant = data.requests.length;
   await page.locator('[form=settings-form]').click();
   await page.waitForFunction(() => document.querySelector('#toast').textContent.includes('allow its model in Harnesses'));
   assert.equal(data.requests.length, beforeGrant, 'a retry cannot implicitly allow its target');
   const harness = page.locator('[data-harness=claude]');
-  await harness.locator('.model-picker summary').click();
-  await harness.locator('[name=add_model]').fill('future-target');
-  await harness.locator('[data-add-model]').click();
+  await (await visibleControl(page,harness.locator('.model-picker summary'))).click();
+  await (await visibleControl(page,harness.locator('[name=add_model]'))).fill('future-target');
+  await (await visibleControl(page,harness.locator('[data-add-model]'))).click();
   await saveSettings(page);
   assert.equal(data.settings.crash_retries['future-source'].model, 'future-target');
   await reloadPage(page); await page.locator('[data-page=settings]').click();
   assert.equal(await rule.locator('[name=retry_source]').inputValue(), 'future-source');
   assert.equal(await rule.locator('[name=retry_model]').inputValue(), 'future-target');
-  await page.locator('#add-retry-rule').click();
+  await (await visibleControl(page,'#add-retry-rule')).click();
   const second = page.locator('[data-retry-rule]').last();
-  await second.locator('[name=retry_source]').selectOption('__custom__');
-  await second.locator('[name=retry_custom_source]').fill('future-source');
+  await (await visibleControl(page,second.locator('[name=retry_source]'))).selectOption('__custom__');
+  await (await visibleControl(page,second.locator('[name=retry_custom_source]'))).fill('future-source');
   const writes = data.requests.length;
   await page.locator('[form=settings-form]').click();
   await page.waitForFunction(() => document.querySelector('#toast').textContent.includes('Only one retry rule'));
@@ -3424,7 +3445,7 @@ test('Fable weekly usage has an independent meter and threshold', async () => fi
   await page.locator('[data-page=settings]').click();
   const fable = page.locator('[data-limit="usage.claude_seven_day_fable"]');
   assert.equal(await fable.locator('[name=hard]').inputValue(), '');
-  await fable.locator('[name=soft]').fill('60'); await fable.locator('[name=hard]').fill('95');
+  await (await visibleControl(page,fable.locator('[name=soft]'))).fill('60'); await (await visibleControl(page,fable.locator('[name=hard]'))).fill('95');
   await saveSettings(page);
   assert.deepEqual(data.settings.limits.usage.claude_seven_day_fable, {soft:60,hard:95});
   assert.deepEqual(data.settings.limits.usage.claude_seven_day, {soft:50,hard:90});
@@ -3438,22 +3459,22 @@ test('agent details preserve model drafts while polling and save provider-fixed 
   data.agents = [{id:1,project:projectId(1),name:'Worker',state:'working',harness:'codex',model:'gpt-6.1-sol',effort:'ultra'}];
   await reloadPage(page); await page.locator('[data-action=details]').click();
   const config = page.locator('#agent-config');
-  await config.locator('#save-agent-config').waitFor();
+  await (await visibleControl(page,config.locator('#save-agent-config'))).waitFor();
   assert.match(await config.textContent(), /current turn is not interrupted/);
-  await config.locator('[name=agent_model]').selectOption('gpt-6-luna');
+  await (await visibleControl(page,config.locator('[name=agent_model]'))).selectOption('gpt-6-luna');
   assert.equal(await config.locator('[name=agent_effort] option[value=ultra]').count(), 0);
-  await config.locator('[name=agent_effort]').selectOption('max');
+  await (await visibleControl(page,config.locator('[name=agent_effort]'))).selectOption('max');
   await page.evaluate(() => refresh());
   assert.equal(await config.locator('[name=agent_model]').inputValue(), 'gpt-6-luna');
-  await config.locator('#save-agent-config').click();
+  await (await visibleControl(page,config.locator('#save-agent-config'))).click();
   await page.waitForFunction(() => document.querySelector('#toast').textContent === 'Model and effort saved');
   assert.deepEqual(data.requests.at(-1), {url:'/agent-config',method:'POST',body:{id:1,model:'gpt-6-luna',effort:'max'}});
   assert.equal(data.agents[0].state, 'working');
   assert.equal(data.agents[0].harness, 'codex');
   assert.equal(await config.locator('select option[value="claude-sonnet-5-5"]').count(), 0);
-  await config.locator('[name=agent_model]').selectOption('__custom__');
+  await (await visibleControl(page,config.locator('[name=agent_model]'))).selectOption('__custom__');
   const writes = data.requests.length;
-  await page.locator('#agent-dialog button[value=cancel]').click();
+  await page.locator('#agent-dialog [data-close=agent-dialog]').click();
   assert.equal(await page.locator('#agent-dialog').isVisible(), false);
   assert.equal(data.requests.length, writes, 'close ignores an empty custom-model draft');
 }));
@@ -3493,20 +3514,20 @@ test('continuation is an explicit working-agent opt-in and its pending instructi
   data.agents = [{id:1,project:projectId(1),name:'Worker',state:'working',harness:'codex',model:'gpt-6.1-sol',effort:'medium'}];
   await reloadPage(page); await page.locator('[data-action=details]').click();
   const config = page.locator('#agent-config');
-  await config.locator('#save-agent-config').waitFor();
+  await (await visibleControl(page,config.locator('#save-agent-config'))).waitFor();
   assert.equal(await config.locator('[name=agent_continue]').isChecked(), false);
   assert.match(await config.textContent(), /alone does not start a turn/);
-  await config.locator('[name=agent_continue]').check();
-  await config.locator('[name=agent_continuation]').fill('   ');
-  await config.locator('#save-agent-config').click();
+  await (await visibleControl(page,config.locator('[name=agent_continue]'))).check();
+  await (await visibleControl(page,config.locator('[name=agent_continuation]'))).fill('   ');
+  await (await visibleControl(page,config.locator('#save-agent-config'))).click();
   await page.waitForFunction(() => document.querySelector('#toast').textContent === 'Enter a continuation instruction.');
   assert.equal(data.requests.length, 0);
-  await config.locator('[name=agent_continuation]').fill(' Continue <review> & finish ');
+  await (await visibleControl(page,config.locator('[name=agent_continuation]'))).fill(' Continue <review> & finish ');
   await page.evaluate(() => refresh());
   assert.equal(await config.locator('[name=agent_continue]').isChecked(), true);
   assert.equal(await config.locator('[name=agent_continuation]').inputValue(), ' Continue <review> & finish ');
-  await config.locator('#save-agent-config').click();
-  await page.locator('dt[data-key=continuation]').waitFor();
+  await (await visibleControl(page,config.locator('#save-agent-config'))).click();
+  await (await visibleControl(page,'dt[data-key=continuation]')).waitFor();
   assert.deepEqual(data.requests.at(-1).body, {id:1,model:'gpt-6.1-sol',effort:'medium',continuation:'Continue <review> & finish'});
   assert.equal(await config.locator('[name=agent_continue]').isChecked(), false);
   const pending = page.locator('dt[data-key=continuation] + dd');
@@ -3515,14 +3536,14 @@ test('continuation is an explicit working-agent opt-in and its pending instructi
   data.agents[0].continuation.blocked = 'Usage <waiting>';
   await page.evaluate(() => refresh());
   assert.match(await pending.textContent(), /Waiting: Usage <waiting>/);
-  await config.locator('[name=agent_effort]').selectOption('high');
-  await config.locator('#save-agent-config').click();
+  await (await visibleControl(page,config.locator('[name=agent_effort]'))).selectOption('high');
+  await (await visibleControl(page,config.locator('#save-agent-config'))).click();
   await page.waitForFunction(() => document.querySelector('#toast').textContent === 'Model and effort saved');
   assert.equal(Object.hasOwn(data.requests.at(-1).body, 'continuation'), false);
   assert.equal(data.agents[0].continuation.text, 'Continue <review> & finish', 'ordinary configuration does not cancel a pending request');
-  await config.locator('[name=agent_continue]').check();
-  await config.locator('[name=agent_continuation]').fill('Use the latest instruction');
-  await config.locator('#save-agent-config').click();
+  await (await visibleControl(page,config.locator('[name=agent_continue]'))).check();
+  await (await visibleControl(page,config.locator('[name=agent_continuation]'))).fill('Use the latest instruction');
+  await (await visibleControl(page,config.locator('#save-agent-config'))).click();
   await page.waitForFunction(() => document.querySelector('dt[data-key=continuation] + dd').textContent.includes('Use the latest instruction'));
   assert.deepEqual(data.agents[0].continuation, {text:'Use the latest instruction',blocked:null}, 'explicit continuation replaces the instruction and clears its old blocking reason');
   data.agents[0].state = 'idle'; data.agents[0].continuation = null;
@@ -3536,11 +3557,11 @@ test('a delayed configuration save keeps newer continuation drafts and rejects c
   data.agentConfigDelay = 500;
   await reloadPage(page); await page.locator('[data-action=details]').click();
   const config = page.locator('#agent-config');
-  await config.locator('#save-agent-config').waitFor();
-  await config.locator('[name=agent_continue]').check();
-  await config.locator('[name=agent_continuation]').fill('Submitted continuation');
-  await config.locator('#save-agent-config').click();
-  await config.locator('[name=agent_continuation]').fill('Newer instruction draft');
+  await (await visibleControl(page,config.locator('#save-agent-config'))).waitFor();
+  await (await visibleControl(page,config.locator('[name=agent_continue]'))).check();
+  await (await visibleControl(page,config.locator('[name=agent_continuation]'))).fill('Submitted continuation');
+  await (await visibleControl(page,config.locator('#save-agent-config'))).click();
+  await (await visibleControl(page,config.locator('[name=agent_continuation]'))).fill('Newer instruction draft');
   await page.waitForFunction(() => !document.querySelector('#save-agent-config').disabled);
   assert.equal(data.agents[0].continuation.text, 'Submitted continuation');
   assert.equal(await config.locator('[name=agent_continuation]').inputValue(), 'Newer instruction draft');
@@ -3548,11 +3569,11 @@ test('a delayed configuration save keeps newer continuation drafts and rejects c
   data.agents[0].state = 'idle';
   await page.evaluate(() => refresh());
   const writes = data.requests.length;
-  await config.locator('#save-agent-config').click();
+  await (await visibleControl(page,config.locator('#save-agent-config'))).click();
   await page.waitForFunction(() => document.querySelector('#toast').textContent.includes('Continuation requires a working agent'));
   assert.equal(data.requests.length, writes);
   assert.equal(await config.locator('[name=agent_continuation]').inputValue(), 'Newer instruction draft');
-  await config.locator('[name=agent_continue]').uncheck();
+  await (await visibleControl(page,config.locator('[name=agent_continue]'))).uncheck();
   assert.equal(await config.locator('[name=agent_continue]').isDisabled(), true);
 }));
 
@@ -3561,20 +3582,20 @@ test('own-history crash warnings require explicit confirmation before a single a
   data.agentConfigError = {status:409,message:'Previous crashes for gpt-6-luna in your own agent history/replacement lineage: agent 1, history /history/1.jsonl. Review before acknowledging.'};
   await reloadPage(page); await page.locator('[data-action=details]').click();
   const config = page.locator('#agent-config');
-  await config.locator('#save-agent-config').waitFor();
-  await config.locator('[name=agent_model]').selectOption('gpt-6-luna');
-  await config.locator('[name=agent_effort]').selectOption('max');
-  await config.locator('[name=agent_continue]').check();
-  await config.locator('[name=agent_continuation]').fill('Review new task');
+  await (await visibleControl(page,config.locator('#save-agent-config'))).waitFor();
+  await (await visibleControl(page,config.locator('[name=agent_model]'))).selectOption('gpt-6-luna');
+  await (await visibleControl(page,config.locator('[name=agent_effort]'))).selectOption('max');
+  await (await visibleControl(page,config.locator('[name=agent_continue]'))).check();
+  await (await visibleControl(page,config.locator('[name=agent_continuation]'))).fill('Review new task');
   let confirmations = 0;
   page.once('dialog', dialog => { confirmations++; const message = dialog.message(); dialog.dismiss(); assert.match(message, /own agent history\/replacement lineage.*agent 1.*history.*reviewed/is); });
-  await config.locator('#save-agent-config').click();
+  await (await visibleControl(page,config.locator('#save-agent-config'))).click();
   await page.waitForFunction(() => !document.querySelector('#save-agent-config').disabled);
   assert.equal(data.requests.length, 1);
   assert.equal(data.agents[0].model, 'gpt-6.1-sol');
   assert.equal(await config.locator('[name=agent_continuation]').inputValue(), 'Review new task');
   page.once('dialog', dialog => { confirmations++; dialog.accept(); });
-  await config.locator('#save-agent-config').click();
+  await (await visibleControl(page,config.locator('#save-agent-config'))).click();
   await page.waitForFunction(() => document.querySelector('#toast').textContent.includes('one continuation queued'));
   assert.equal(confirmations, 2);
   assert.equal(data.requests.length, 3);
@@ -3588,13 +3609,13 @@ test('configure errors outside the specific HTTP409 prior-crash warning never pr
   data.agents = [{id:1,project:projectId(1),name:'Worker',state:'working',harness:'codex',model:'gpt-6.1-sol',effort:'medium'}];
   await reloadPage(page); await page.locator('[data-action=details]').click();
   const config = page.locator('#agent-config');
-  await config.locator('#save-agent-config').waitFor();
+  await (await visibleControl(page,config.locator('#save-agent-config'))).waitFor();
   let confirmations = 0;
   page.on('dialog', dialog => { confirmations++; dialog.dismiss(); });
   for (const error of [{status:409,message:'Usage limit: confirm after reset'}, {status:500,message:'Previous crashes for gpt-6-luna: unavailable history'}]) {
     data.agentConfigError = error;
     const count = data.requests.length;
-    await config.locator('#save-agent-config').click();
+    await (await visibleControl(page,config.locator('#save-agent-config'))).click();
     await page.waitForFunction(message => document.querySelector('#toast').textContent === message, error.message);
     assert.equal(data.requests.length, count + 1);
     assert.equal(Object.hasOwn(data.requests.at(-1).body,'ack_crashes'), false);
@@ -3666,14 +3687,16 @@ test('replaced agents expose history and replacement details without restart or 
   await reloadPage(page);
   assert.deepEqual(await page.locator('[data-agent="1"] [data-action]').evaluateAll(buttons => buttons.map(button => button.dataset.action)), ['details','details']);
   assert.equal(await page.locator('[data-agent="1"] [data-action=details][data-id="2"]').textContent(),'Replacement agent #2');
-  await page.locator('[data-agent="1"] [data-action=details][data-id="1"]').click();
-  await page.locator('#agent-details dt[data-key=replacement]').waitFor();
-  assert.match(await page.locator('#agent-details').textContent(), /\/history\/old.jsonl.*Replacement agent #2/s);
+  await page.locator('[data-agent="1"] [data-action=details][data-id="1"]').click();await page.locator('#agent-tabs-activity').click();
+  await page.locator('#agent-details dt[data-key=replacement]').waitFor({state:'attached'});
+  await page.waitForFunction(()=>agentLog&&!agentLoading);
+  assert.match(await page.locator('#agent-field-conversation_history').textContent(), /\/history\/old.jsonl/);
+  assert.match(await page.locator('#agent-field-replacement').textContent(), /Replacement agent #2/);
   assert.equal(await page.locator('#agent-log').textContent(), 'Retained predecessor history');
   assert.equal(await page.locator('#agent-config').textContent(), '');
-  await page.locator('#agent-dialog button[value=cancel]').click();
-  await page.locator('[data-agent="2"] [data-action=details]').click();
-  await page.locator('#save-agent-config').waitFor();
+  await page.locator('#agent-dialog [data-close=agent-dialog]').click();
+  await page.locator('[data-agent="2"] [data-action=details]').click();await page.locator('#agent-tabs-activity').click();
+  await (await visibleControl(page,'#save-agent-config')).waitFor();
   assert.equal(await page.locator('#save-agent-config').count(), 1);
   data.agents[1].state = 'replaced';
   data.agents[1].retry = {source:'claude-sonnet-5-5',handled:1,replacement:3,blocked:null};
@@ -3689,14 +3712,14 @@ test('details polling preserves selected task text and defers selected log updat
   data.agents = [{id:1,project:projectId(1),name:'Worker',state:'working',harness:'codex',model:'gpt-6.1-sol',effort:'high',task,fresh_in:1}];
   data.agentLogs[1] = Array.from({length:80}, (_,i) => `Line ${i}`);
   await reloadPage(page); await page.locator('[data-action=details]').click();
-  await page.locator('#agent-config [name=agent_model]').selectOption('gpt-6-luna');
-  await page.locator('#agent-config [name=agent_effort]').selectOption('max');
+  await (await visibleControl(page,'#agent-config [name=agent_model]')).selectOption('gpt-6-luna');
+  await (await visibleControl(page,'#agent-config [name=agent_effort]')).selectOption('max');
+  await page.locator('#agent-tabs-overview').click();
   await page.evaluate(() => {
     const el = document.querySelector('dt[data-key=task]').nextElementSibling;
     window.selectedTaskNode = el;
     const range = document.createRange(); range.selectNodeContents(el);
     const selection = getSelection(); selection.removeAllRanges(); selection.addRange(range);
-    document.querySelector('#agent-log').scrollTop = 35;
   });
   data.agents[0].fresh_in = 2; data.agents[0].status = 'Working'; data.agentLogs[1].push('New activity');
   await page.evaluate(() => refresh());
@@ -3705,7 +3728,8 @@ test('details polling preserves selected task text and defers selected log updat
   assert.equal(await page.evaluate(() => getSelection().toString()), task);
   assert.equal(await page.locator('#agent-config [name=agent_model]').inputValue(), 'gpt-6-luna');
   assert.equal(await page.locator('#agent-config [name=agent_effort]').inputValue(), 'max');
-  assert.equal(await page.locator('#agent-log').evaluate(el => el.scrollTop), 35);
+  await page.evaluate(()=>getSelection().removeAllRanges());await page.locator('#agent-tabs-activity').click();await page.waitForFunction(()=>agentLog&&!agentLoading);
+  await page.locator('#agent-log').evaluate(el=>el.scrollTop=35);
   await page.evaluate(() => {
     const range = document.createRange(); range.selectNodeContents(document.querySelector('#agent-log'));
     const selection = getSelection(); selection.removeAllRanges(); selection.addRange(range);
@@ -3720,13 +3744,16 @@ test('details polling preserves selected task text and defers selected log updat
   assert.equal(await page.locator('#agent-log').evaluate(el => el.scrollTop), 35);
 }));
 
-const selectText = async (page, selector) => page.evaluate(selector => {
+const selectText = async (page, selector) => {
+  await visibleControl(page,selector);
+  return page.evaluate(selector => {
   const node = document.querySelector(selector);
   const range = document.createRange(); range.selectNodeContents(node);
   const selection = getSelection(); selection.removeAllRanges(); selection.addRange(range);
   window.selectedNode = node;
   return selection.toString();
 }, selector);
+};
 
 test('polling preserves project-path selection and unchanged overview nodes while unrelated activity stays live', async () => fixture(async (page, data) => {
   data.projects[0].path = '/projects/example with "quotes" & spaces';
@@ -3932,7 +3959,7 @@ test('agent details expose native history and output paths; closed behavior is e
   await page.waitForFunction(() => document.querySelector('#agent-details').textContent.includes('conversation history'));
   assert.match(await page.locator('#agent-details').textContent(), /\/home\/example\/\.claude\/projects\/-work\/session.jsonl/);
   assert.match(await page.locator('#agent-details').textContent(), /\/home\/example\/\.acom\/logs\/1.jsonl/);
-  await page.locator('#agent-dialog button[value=cancel]').click();
+  await page.locator('#agent-dialog [data-close=agent-dialog]').click();
   await page.locator('[data-page=settings]').click();
   assert.match(await page.locator('[name=done_closes]').locator('..').locator('..').textContent(), /require explicit Reopen/);
 }));
@@ -4023,13 +4050,13 @@ test('late thread creation keeps reopened drafts and cannot open another project
   await page.locator('[data-page=threads]').click();
   const pending = await holdRequest(page, '**/threads');
   await page.locator('[data-open=thread-dialog]').click();
-  await page.locator('#thread-form [name=title]').fill('Created in first');
+  await (await visibleControl(page,'#thread-form [name=title]')).fill('Created in first');
   await page.locator('#thread-form button.primary').click(); await pending.started;
   await page.locator('[data-close=thread-dialog]:not(.dialog-close)').click();
   await page.locator('#project-select').selectOption(projectId(2));
   await page.waitForFunction(() => document.querySelector('#project-path').textContent === '/projects/other');
   await page.locator('[data-open=thread-dialog]').click();
-  await page.locator('#thread-form [name=title]').fill('New draft in second');
+  await (await visibleControl(page,'#thread-form [name=title]')).fill('New draft in second');
   pending.release(); await pending.remove();
   await page.waitForFunction(() => !document.querySelector('#thread-form button.primary').disabled);
   assert.equal(data.threads[0].project, projectId(1));
@@ -4043,10 +4070,10 @@ test('late launch completions preserve newer drafts in the same or reopened dial
   for (const reopen of [false,true]) {
     const pending = await holdRequest(page, '**/agents');
     await openLaunch(page);
-    await page.locator('#launch-form [name=task]').fill('Submitted task');
+    await (await visibleControl(page,'#launch-form [name=task]')).fill('Submitted task');
     await page.locator('#launch-form button.primary').click(); await pending.started;
     if (reopen) { await page.locator('[data-close=launch-dialog]:not(.dialog-close)').click(); await openLaunch(page); }
-    await page.locator('#launch-form [name=task]').fill('New unsent task');
+    await (await visibleControl(page,'#launch-form [name=task]')).fill('New unsent task');
     pending.release(); await pending.remove();
     await page.waitForFunction(() => document.querySelector('#toast').textContent === 'Agent launched');
     assert.equal(await page.locator('#launch-dialog').isVisible(), true);
@@ -4061,10 +4088,10 @@ test('a stale launch failure cannot prompt or force a request from a reopened di
   const pending = await holdRequest(page, '**/agents');
   let confirmations = 0;
   page.on('dialog', dialog => { confirmations++; dialog.accept(); });
-  await openLaunch(page); await page.locator('#launch-form [name=task]').fill('Original task');
+  await openLaunch(page); await (await visibleControl(page,'#launch-form [name=task]')).fill('Original task');
   await page.locator('#launch-form button.primary').click(); await pending.started;
   await page.locator('[data-close=launch-dialog]:not(.dialog-close)').click(); await openLaunch(page);
-  await page.locator('#launch-form [name=task]').fill('New task');
+  await (await visibleControl(page,'#launch-form [name=task]')).fill('New task');
   pending.release(); await pending.remove();
   await page.waitForFunction(() => document.querySelector('#toast').textContent.includes('hard limit reached'));
   assert.equal(confirmations, 0);
@@ -4076,11 +4103,11 @@ test('a stale launch failure cannot prompt or force a request from a reopened di
 test('late project creation preserves reopened paths and the current project', async () => fixture(async (page, data) => {
   const pending = await holdRequest(page, '**/projects');
   await page.locator('[data-open=project-dialog]').click();
-  await page.locator('#project-form [name=path]').fill('/projects/created');
+  await (await visibleControl(page,'#project-form [name=path]')).fill('/projects/created');
   await page.locator('#project-form button.primary').click(); await pending.started;
   await page.locator('[data-close=project-dialog]:not(.dialog-close)').click();
   await page.locator('[data-open=project-dialog]').click();
-  await page.locator('#project-form [name=path]').fill('/projects/newer-draft');
+  await (await visibleControl(page,'#project-form [name=path]')).fill('/projects/newer-draft');
   pending.release(); await pending.remove();
   await page.waitForFunction(() => !document.querySelector('#project-form button.primary').disabled);
   assert.equal(data.projects.length, 3);
@@ -4093,11 +4120,11 @@ test('late folder creation does not clear new names or navigate away from a newe
   await page.locator('[data-open=project-dialog]').click(); await page.locator('#browse-project').click();
   await page.waitForFunction(() => document.querySelector('#folder-path').textContent === '/home/example');
   const pending = await holdRequest(page, '**/folders');
-  await page.locator('#folder-form [name=name]').fill('Created');
+  await (await visibleControl(page,'#folder-form [name=name]')).fill('Created');
   await page.locator('#folder-form button[type=submit]').click(); await pending.started;
   await page.locator('[data-folder="/home/example/work"]').click();
   await page.waitForFunction(() => document.querySelector('#folder-path').textContent === '/home/example/work');
-  await page.locator('#folder-form [name=name]').fill('New folder draft');
+  await (await visibleControl(page,'#folder-form [name=name]')).fill('New folder draft');
   pending.release(); await pending.remove();
   await page.waitForFunction(() => !document.querySelector('#folder-form button[type=submit]').disabled);
   assert.ok(data.folders['/home/example/Created']);
@@ -4108,9 +4135,9 @@ test('late folder creation does not clear new names or navigate away from a newe
 test('late config and member saves preserve newer dialog input', async () => fixture(async (page, data) => {
   await page.locator('[data-page=settings]').click(); await page.locator('#save-config-as').click();
   const config = await holdRequest(page, '**/configs');
-  await page.locator('#config-form [name=name]').fill('Saved copy');
-  await page.locator('#config-form button.primary').click(); await config.started;
-  await page.locator('#config-form [name=name]').fill('Next copy draft');
+  await (await visibleControl(page,'#config-form [name=name]')).fill('Saved copy');
+  await (await visibleControl(page,'#config-form button.primary')).click(); await config.started;
+  await (await visibleControl(page,'#config-form [name=name]')).fill('Next copy draft');
   config.release(); await config.remove();
   await page.waitForFunction(() => document.querySelector('#toast').textContent === 'Settings saved');
   assert.equal(await page.locator('#config-dialog').isVisible(), true);
@@ -4121,10 +4148,10 @@ test('late config and member saves preserve newer dialog input', async () => fix
   await page.evaluate(() => refresh()); await page.locator('[data-page=threads]').click();
   await page.locator('[data-thread="1"]').click(); await openThreadDetails(page); await page.locator('#add-thread-members').click();
   const members = await holdRequest(page, '**/threads/1/members');
-  await page.locator('#add-member-picker [name=member][value="1"]').check();
+  await (await visibleControl(page,'#add-member-picker [name=member][value="1"]')).check();
   await page.locator('#members-form button.primary').click(); await members.started;
-  await page.locator('#add-member-picker [name=member][value="1"]').uncheck();
-  await page.locator('#add-member-picker [name=member][value="2"]').check();
+  await (await visibleControl(page,'#add-member-picker [name=member][value="1"]')).uncheck();
+  await (await visibleControl(page,'#add-member-picker [name=member][value="2"]')).check();
   members.release(); await members.remove();
   await page.waitForFunction(() => !document.querySelector('#members-form button.primary').disabled);
   assert.equal(await page.locator('#members-dialog').isVisible(), true);
@@ -4135,11 +4162,11 @@ test('late config and member saves preserve newer dialog input', async () => fix
 test('late removal keeps reopened selections and never removes members from a different thread', async () => fixture(async (page, data) => {
   data.threads=[conversation([]),conversation([],{id:2,title:'Second',members:[0,2]})];
   await reloadPage(page); await page.locator('[data-page=threads]').click(); await page.locator('[data-thread="1"]').click();
-  await openThreadDetails(page); await page.locator('#remove-thread-members').click(); await page.locator('#remove-member-picker [name=member][value="1"]').check();
+  await openThreadDetails(page); await page.locator('#remove-thread-members').click(); await (await visibleControl(page,'#remove-member-picker [name=member][value="1"]')).check();
   const pending=await holdRequest(page,'**/threads/1/members/remove');
   await page.locator('#remove-members-form button.danger').click(); await pending.started;
   await page.locator('[data-close=remove-members-dialog]:not(.dialog-close)').click(); await page.locator('[data-thread="2"]').click();
-  await openThreadDetails(page); await page.locator('#remove-thread-members').click(); await page.locator('#remove-member-picker [name=member][value="2"]').check();
+  await openThreadDetails(page); await page.locator('#remove-thread-members').click(); await (await visibleControl(page,'#remove-member-picker [name=member][value="2"]')).check();
   pending.release(); await pending.remove();
   await page.waitForFunction(()=>!document.querySelector('#remove-members-form button.danger').disabled);
   assert.equal(await page.locator('#remove-members-dialog').isVisible(),true);
@@ -4158,10 +4185,10 @@ test('late ownership transfers preserve edited or reopened owner drafts and neve
   data.agents=[2,3].map(id=>({id,project:projectId(1),name:`Worker ${id}`,state:'idle'}));
   data.threads=[conversation([],{owner:0}),conversation([],{id:2,title:'Second',owner:0})];
   await reloadPage(page); await page.locator('[data-page=threads]').click(); await page.locator('[data-thread="1"]').click();
-  await openThreadDetails(page); await page.locator('#change-thread-owner').click(); await page.locator('#thread-owner-form [name=owner]').fill('2');
+  await openThreadDetails(page); await page.locator('#change-thread-owner').click(); await (await visibleControl(page,'#thread-owner-form [name=owner]')).fill('2');
   const first=await holdRequest(page,'**/threads/1/owner');
   await page.locator('#thread-owner-form button.primary').click(); await first.started;
-  await page.locator('#thread-owner-form [name=owner]').fill('3');
+  await (await visibleControl(page,'#thread-owner-form [name=owner]')).fill('3');
   first.release(); await first.remove();
   await page.waitForFunction(()=>!document.querySelector('#thread-owner-form button.primary').disabled);
   assert.equal(data.threads[0].owner,2);
@@ -4171,7 +4198,7 @@ test('late ownership transfers preserve edited or reopened owner drafts and neve
   const second=await holdRequest(page,'**/threads/1/owner');
   await page.locator('#thread-owner-form button.primary').click(); await second.started;
   await page.locator('[data-close=thread-owner-dialog]:not(.dialog-close)').click(); await page.locator('[data-thread="2"]').click();
-  await openThreadDetails(page); await page.locator('#change-thread-owner').click(); await page.locator('#thread-owner-form [name=owner]').fill('2');
+  await openThreadDetails(page); await page.locator('#change-thread-owner').click(); await (await visibleControl(page,'#thread-owner-form [name=owner]')).fill('2');
   second.release(); await second.remove();
   await page.waitForFunction(()=>!document.querySelector('#thread-owner-form button.primary').disabled);
   assert.equal(data.threads[0].owner,3);
@@ -4184,7 +4211,7 @@ test('late ownership transfers preserve edited or reopened owner drafts and neve
 test('project switching invalidates ownership dialogs and prevents stale owner form submissions', async () => fixture(async (page, data) => {
   data.agents=[{id:2,project:projectId(1),name:'Target',state:'idle'}]; data.threads=[conversation([])];
   await reloadPage(page); await page.locator('[data-page=threads]').click(); await page.locator('[data-thread="1"]').click();
-  await openThreadDetails(page); await page.locator('#change-thread-owner').click(); await page.locator('#thread-owner-form [name=owner]').fill('2');
+  await openThreadDetails(page); await page.locator('#change-thread-owner').click(); await (await visibleControl(page,'#thread-owner-form [name=owner]')).fill('2');
   await page.locator('#project-select').selectOption(projectId(2));
   await page.waitForFunction(()=>document.querySelector('#project-path').textContent==='/projects/other');
   assert.equal(await page.locator('#thread-owner-dialog').isVisible(),false);
@@ -4199,7 +4226,7 @@ test('switching projects invalidates open add and removal dialogs before a stale
   for(const [control,dialog,form] of [['#add-thread-members','#members-dialog','#members-form'],['#remove-thread-members','#remove-members-dialog','#remove-members-form']]) {
     await openThreadDetails(page);
     await page.locator(control).click();
-    await page.locator(`${form} [name=member]`).check();
+    await (await visibleControl(page,`${form} [name=member]`)).check();
     const before=data.requests.filter(r=>/\/members(?:\/remove)?$/.test(r.url)).length;
     await page.locator('#project-select').selectOption(projectId(2));
     await page.waitForFunction(()=>document.querySelector('#project-path').textContent==='/projects/other');
@@ -4225,7 +4252,7 @@ test('mobile locks can scroll every control into view and dialogs and feedback h
     await page.evaluate(id => document.getElementById(id+'-dialog').close(), id);
   }
   await openLaunch(page); await page.locator('#launch-model').selectOption('__custom__');
-  await page.locator('#launch-custom-model').fill('invalid model'); await page.locator('#launch-form [name=task]').fill('Task');
+  await page.locator('#launch-custom-model').fill('invalid model'); await (await visibleControl(page,'#launch-form [name=task]')).fill('Task');
   await page.locator('#launch-form button.primary').click();
   assert.match(await page.getByRole('dialog',{name:'Launch agent'}).ariaSnapshot(), /status: Enter a full model ID without spaces/);
   await page.locator('[data-close=launch-dialog]:not(.dialog-close)').click();
@@ -4249,6 +4276,7 @@ test('active views and filters and each limit input expose their context to assi
     assert.equal(await page.locator('[data-thread-filter][aria-pressed=true]').count(), 1);
   }
   await page.locator('[data-page=settings]').click();
+  await page.locator('#settings-jump-limits').click();
   for (const name of ['Active agents soft limit','Active agents hard limit','Claude weekly subscription % soft limit','Claude weekly subscription % hard limit','Context tokens soft limit','Context tokens hard limit']) {
     assert.equal(await page.getByRole('spinbutton', {name,exact:true}).count(), 1);
   }
@@ -4346,8 +4374,8 @@ test('paged project, config and member selectors expose omitted choices and All 
   while(await page.locator('.project-banner [data-more=projects]').isVisible()) {await page.locator('.project-banner [data-more=projects]').click();await page.waitForFunction(()=>!state.pages.projects.pending);}
   assert.equal(await page.locator('#project-select option').count(),6);
   await page.locator('[data-page=settings]').click();
-  while(await page.locator('#settings-form [data-more=configs]').isVisible()) {await page.locator('#settings-form [data-more=configs]').click();await page.waitForFunction(()=>!state.pages.configs.pending);}
-  await page.locator('#config-select').selectOption(configId(3)); await page.waitForFunction(()=>state.editor.config===configId(3));
+  while(await page.locator('#settings-form [data-more=configs]').isVisible()) {await (await visibleControl(page,'#settings-form [data-more=configs]')).click();await page.waitForFunction(()=>!state.pages.configs.pending);}
+  await (await visibleControl(page,'#config-select')).selectOption(configId(3)); await page.waitForFunction(()=>state.editor.config===configId(3));
   assert.equal(await page.locator('[name=config_name]').inputValue(),'Config 3');
   await page.locator('[data-page=threads]').click(); await page.locator('[data-open=thread-dialog]').click();
   await page.locator('#thread-member-picker [data-member-pick=all]').click();
@@ -4429,7 +4457,7 @@ test('selected configs outside the current page refresh external edits without c
   assert.equal(await page.locator('#config-select').inputValue(),configId(2));
   data.settings.max_lock_ttl_secs=1234; await page.evaluate(()=>refresh());
   assert.equal(await page.locator('[name=max_lock_ttl_secs]').inputValue(),'1234');
-  await page.locator('[name=max_lock_ttl_secs]').fill('4321');
+  await (await visibleControl(page,'[name=max_lock_ttl_secs]')).fill('4321');
   data.settings.max_lock_ttl_secs=1222; await page.evaluate(()=>refresh());
   assert.equal(await page.locator('[name=max_lock_ttl_secs]').inputValue(),'4321');
   assert.equal(await page.evaluate(()=>state.settings.max_lock_ttl_secs),1222);
@@ -4466,10 +4494,10 @@ test('folder paging reaches every entry and restarts when the listing changes du
 test('bounded log tails load older content, append deltas once and recover from rotation', async () => fixture(async (page,data) => {
   data.agents=[{id:1,project:projectId(1),name:'Worker',state:'working'}];
   data.agentLogs[1]=Array.from({length:300},(_,i)=>`Log line ${i}`);
-  await manualPolling(page); await reloadPage(page); await page.locator('[data-action=details]').click();
-  await page.waitForFunction(()=>document.querySelector('#agent-detail-status').textContent.startsWith('Live'));
+  await manualPolling(page); await reloadPage(page); await page.locator('[data-action=details]').click();await page.locator('#agent-tabs-activity').click();
+  await page.waitForFunction(()=>!agentLoading && document.querySelector('#agent-detail-status').textContent.startsWith('Live'));
   assert.ok((await page.locator('#agent-log').textContent()).startsWith('Log line 200'));
-  await page.locator('#log-older').click(); await page.waitForFunction(()=>document.querySelector('#agent-log').textContent.startsWith('Log line 0'));
+  await (await visibleControl(page,'#log-older')).click(); await page.waitForFunction(()=>document.querySelector('#agent-log').textContent.startsWith('Log line 0'));
   data.agentLogs[1].push('New activity'); const start=data.getRequests.length;
   await page.evaluate(()=>refresh());
   assert.equal(await page.locator('#agent-log').textContent(),data.agentLogs[1].join('\n'));
@@ -4486,7 +4514,7 @@ test('truncated mutation results expose lossless receipts and receipt failures r
   const warnings=Array.from({length:100},(_,i)=>`Warning ${i}: ${'Detailed reason '.repeat(30)}`);
   data.launchResult={id:1,result_truncated:true,counts:{warnings:100},warnings:warnings.slice(0,1),receipt_path:`/p/${projectId(1)}/receipts/7`};
   data.receipts={7:{id:7,details:{response:{id:1,warnings}}}};
-  await manualPolling(page); await reloadPage(page); await openLaunch(page); await page.locator('#launch-form [name=task]').fill('Launch once');
+  await manualPolling(page); await reloadPage(page); await openLaunch(page); await (await visibleControl(page,'#launch-form [name=task]')).fill('Launch once');
   await page.locator('#launch-form button.primary').click(); await page.waitForFunction(()=>!document.querySelector('#launch-dialog').open);
   assert.match(await page.locator('#result-notice').textContent(),/Action completed.*warnings: 100/);
   await page.locator('#result-notice [data-record-path]').click();
@@ -4495,7 +4523,7 @@ test('truncated mutation results expose lossless receipts and receipt failures r
   assert.deepEqual(receipt.details.response.warnings,warnings);
   await page.locator('#record-dialog .dialog-actions button').click();
   data.launchResult={id:2,result_truncated:true,counts:{warnings:100},receipt_error:'Action completed, receipt storage unavailable'};
-  await openLaunch(page); await page.locator('#launch-form [name=task]').fill('Another explicit launch');
+  await openLaunch(page); await (await visibleControl(page,'#launch-form [name=task]')).fill('Another explicit launch');
   await page.locator('#launch-form button.primary').click(); await page.waitForFunction(()=>!document.querySelector('#launch-dialog').open);
   assert.match(await page.locator('#result-notice').textContent(),/Action completed.*Inspect current state before retrying/);
   assert.equal(data.requests.filter(r=>r.url==='/agents').length,2,'no automatic mutation retry');
@@ -4550,7 +4578,7 @@ test('malformed success responses retain the conversation and its cursor until a
 }));
 
 test('a malformed mutation receipt does not claim success or automatically repeat a potentially completed action', async () => fixture(async (page,data) => {
-  await manualPolling(page); await reloadPage(page); await openLaunch(page); await page.locator('#launch-form [name=task]').fill('Explicit launch');
+  await manualPolling(page); await reloadPage(page); await openLaunch(page); await (await visibleControl(page,'#launch-form [name=task]')).fill('Explicit launch');
   await page.route('**/agents',async route=>{
     if(route.request().method()!=='POST')return route.continue();
     await route.fetch();
@@ -4679,7 +4707,7 @@ test('Pause retains leases only while verified process cleanup is still stopping
   Object.assign(data.locks[0],{holder:null,expires_at:null});
   await page.evaluate(()=>refresh());
   assert.equal(await page.locator('#agent-details dt[data-key=stopping]').count(),0);
-  await page.locator('#agent-dialog button[value=cancel]').click();
+  await page.locator('#agent-dialog [data-close=agent-dialog]').click();
   assert.equal(await page.locator('[data-action=resume]').isEnabled(),true);
   assert.equal(await page.locator('[data-action=close]').isEnabled(),true);
   assert.doesNotMatch(await page.locator('[data-agent="1"]').textContent(),/Stopping/);
@@ -4823,7 +4851,7 @@ test('explicit Details hydration restores the action controls of an oversized ag
   assert.equal(await page.locator('#agent-field-total_tokens').textContent(),'123','chunked Details retain the reported total');
   assert.match(await page.locator('[data-agent="1"]').textContent(),/Total tokens: 123.*Partial \(incomplete\)/);
   const model=page.locator('#agent-config [name=agent_model]');
-  await model.selectOption('gpt-6-luna');
+  await (await visibleControl(page,model)).selectOption('gpt-6-luna');
   await page.evaluate(()=>refresh());
   assert.equal(await model.inputValue(),'gpt-6-luna');
   assert.equal(await page.locator('[data-action=close]').count(),1);
@@ -4840,7 +4868,7 @@ test('oversized selector previews retain unique ID labels and hydrate only the c
   assert.equal(data.getRequests.filter(url=>url.startsWith(`/projects/${projectId(3)}`)||url.startsWith(`/configs/${configId(3)}`)).length,0);
   await page.locator('[data-page=settings]').click();
   assert.equal(await page.locator(`#config-select option[value="${configId(3)}"]`).textContent(),`Config #${configId(3)}`);
-  await page.locator('#config-select').selectOption(configId(3)); await page.waitForFunction(()=>state.editor.config===configId(3));
+  await (await visibleControl(page,'#config-select')).selectOption(configId(3)); await page.waitForFunction(()=>state.editor.config===configId(3));
   assert.equal(await page.locator('[name=config_name]').inputValue(),'Large config');
   assert.equal(await page.locator('[name=prompt_launch]').inputValue(),large);
   await page.locator('[data-page=threads]').click(); await page.locator('[data-open=thread-dialog]').click();
@@ -4878,12 +4906,13 @@ test('Overview exposes a pending replacement, preserves selected text and perman
   const target=page.locator('[data-agent="2"]');
   assert.match(await target.textContent(),/queued.*Replacement waiting.*Hard target limit/s);
   assert.doesNotMatch(await target.textContent(),/waiting for a slot|Ordinary wake reason/);
-  await source.locator('[data-action=details][data-id="2"]').focus();
+  await (await visibleControl(page,source.locator('[data-action=details][data-id="2"]'))).focus();
   data.agents[1].replacement_start.blocked='Target capacity still full'; await page.evaluate(()=>refresh());
   assert.equal(await page.evaluate(()=>document.activeElement.closest('[data-agent]')?.dataset.agent),'1','focus stays on the source successor link, not the successor card Details button');
-  await source.locator('[data-action=details][data-id="2"]').click();
+  await (await visibleControl(page,source.locator('[data-action=details][data-id="2"]'))).click();
   await page.locator('#agent-details dt[data-key=replacement_start]').waitFor();
-  assert.match(await page.locator('#agent-details').textContent(),/New owner.*replacement waiting.*Predecessor agent #1.*Target capacity still full/s);
+  assert.match(await page.locator('#agent-title').textContent(),/New owner/);
+  assert.match(await page.locator('#agent-details').textContent(),/replacement waiting.*Predecessor agent #1.*Target capacity still full/s);
   assert.equal(data.requests.length,0);
 }));
 
@@ -4901,17 +4930,17 @@ test('pending first startup uses replacement-specific suspended actions and allo
   data.agents[0].state='closed'; await page.evaluate(()=>refresh());
   assert.match(await target.textContent(),/Startup is closed.*Reopen replacement to continue/s);
   assert.equal(await target.locator('[data-action=reopen]').textContent(),'Reopen replacement');
-  await target.locator('[data-action=details][data-id="2"]').click();
+  await (await visibleControl(page,target.locator('[data-action=details][data-id="2"]'))).click();
   await page.locator('#agent-details dt[data-key=replacement_start]').waitFor();
   assert.equal(await page.locator('#agent-details dt[data-key=replacement_pending],#agent-details dt[data-key=replacement_start_pending]').count(),0);
   assert.equal(await page.locator('#agent-config-title').textContent(),'First-session configuration');
   assert.match(await page.locator('#agent-config-explainer').textContent(),/has not started.*paused or closed startup stays suspended.*Continuation is unavailable/s);
   assert.equal(await page.locator('#agent-config [name=agent_continue]').isDisabled(),true);
-  await page.locator('#agent-config [name=agent_model]').selectOption('gpt-6-luna');
+  await (await visibleControl(page,'#agent-config [name=agent_model]')).selectOption('gpt-6-luna');
   data.agents[0].replacement_start.blocked='Changed capacity reason'; await page.evaluate(()=>refresh());
   assert.equal(await page.locator('#agent-config [name=agent_model]').inputValue(),'gpt-6-luna');
   assert.equal(await page.locator('#save-agent-config').textContent(),'Apply to first session');
-  await page.locator('#save-agent-config').click();
+  await (await visibleControl(page,'#save-agent-config')).click();
   await page.waitForFunction(()=>document.querySelector('#toast').textContent==='Model and effort saved');
   assert.equal(data.requests[0].body.model,'gpt-6-luna');
   assert.equal(Object.hasOwn(data.requests[0].body,'continuation'),false);
@@ -4920,7 +4949,7 @@ test('pending first startup uses replacement-specific suspended actions and allo
   await page.evaluate(()=>refresh());
   assert.equal(await page.locator('#agent-details dt[data-key=replacement_start]').count(),0);
   assert.equal(await page.locator('#agent-config-title').textContent(),'Next-turn configuration');
-  await page.locator('#agent-dialog button[value=cancel]').click();
+  await page.locator('#agent-dialog [data-close=agent-dialog]').click();
   assert.doesNotMatch(await target.textContent(),/Replacement waiting/);
   assert.equal(await target.locator('[data-action=resume]').textContent(),'Retry same model');
   assert.equal(await target.locator('[data-action=another-model]').count(),1);
@@ -4951,11 +4980,11 @@ test('bounded agent stubs retain replacement badges and links and Details hydrat
 test('a pending source replacement locks configuration without discarding drafts and cancellation restores editing', async () => fixture(async (page,data) => {
   data.agents=[{id:1,project:projectId(1),name:'Original worker',state:'working',harness:'codex',model:'gpt-6.1-sol',effort:'medium'},{id:2,project:projectId(1),name:'Other worker',state:'working',harness:'codex',model:'gpt-6.1-sol',effort:'medium'}];
   await manualPolling(page); await reloadPage(page); await page.locator('[data-agent="1"] [data-action=details][data-id="1"]').click();
-  await page.locator('#save-agent-config').waitFor();
+  await (await visibleControl(page,'#save-agent-config')).waitFor();
   const model=page.locator('#agent-config [name=agent_model]');
-  await model.selectOption('gpt-6-luna');
-  await page.locator('#agent-config [name=agent_continue]').check();
-  await page.locator('#agent-config [name=agent_continuation]').fill('Keep this unapplied draft');
+  await (await visibleControl(page,model)).selectOption('gpt-6-luna');
+  await (await visibleControl(page,'#agent-config [name=agent_continue]')).check();
+  await (await visibleControl(page,'#agent-config [name=agent_continuation]')).fill('Keep this unapplied draft');
   data.agents[0].replacement_request={harness:'claude',model:'claude-sonnet-5-5',blocked:null};
   await page.evaluate(()=>refresh());
   assert.equal(await model.inputValue(),'gpt-6-luna');
@@ -4977,10 +5006,10 @@ test('a pending source replacement locks configuration without discarding drafts
   assert.equal(await page.locator('#agent-continuation-toggle').isVisible(),true);
   assert.equal(data.requests.length,0);
   data.agents[0].replacement_request={harness:'claude',model:'claude-sonnet-5-5',blocked:null}; await page.evaluate(()=>refresh());
-  await page.locator('#agent-dialog button[value=cancel]').click();
-  await page.locator('[data-agent="2"] [data-action=details][data-id="2"]').click(); await page.locator('#save-agent-config').waitFor();
+  await page.locator('#agent-dialog [data-close=agent-dialog]').click();
+  await page.locator('[data-agent="2"] [data-action=details][data-id="2"]').click(); await (await visibleControl(page,'#save-agent-config')).waitFor();
   assert.equal(await page.locator('#agent-config [name=agent_model]').isEnabled(),true);
-  await page.locator('#agent-dialog button[value=cancel]').click();
+  await page.locator('#agent-dialog [data-close=agent-dialog]').click();
   await page.locator('[data-agent="1"] [data-action=details][data-id="1"]').click(); await page.locator('#agent-details dt[data-key=replacement_request]').waitFor();
   assert.equal(await model.isDisabled(),true);
   data.agents[0].replacement_request=null; await page.evaluate(()=>refresh());
@@ -5034,7 +5063,7 @@ test('restart-paused counts refresh across projects without disturbing selected 
   await page.locator('[data-agent="1"] [data-action=details]').click();
   await page.locator('#agent-details dt[data-key=pause_reason]').waitFor();
   assert.equal(await page.locator('#agent-details dt[data-key=pause_reason] + dd').textContent(),'user');
-  await page.locator('#agent-dialog button[value=cancel]').click();
+  await page.locator('#agent-dialog [data-close=agent-dialog]').click();
   await page.setViewportSize({width:390,height:844});
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth),true,'the global count and scope fit the mobile header');
 }));
@@ -5274,8 +5303,8 @@ test('slow chunked waiting details stay version-stable and calibrate their timeo
 test('typed log timestamps render locally while raw bytes, multiline chunks and selections remain intact', async () => fixture(async (page,data) => {
   data.agents=[{id:1,project:projectId(1),name:'Logged',state:'idle'}];
   data.agentLogs[1]=Array.from({length:30},(_,i)=>`[2026-10-15T12:34:${String(i).padStart(2,'0')}Z] [${i%2?'tool':'message'}] Entry ${i} ${'☃ text '.repeat(130)}\nContinuation ${i}`);
-  await manualPolling(page); await reloadPage(page); await page.locator('[data-action=details]').click(); await page.locator('#agent-log').filter({hasText:'Entry 29'}).waitFor();
-  while(await page.locator('#log-older').isVisible()) {await page.locator('#log-older').click();await page.waitForFunction(()=>!logLoading&&!document.querySelector('#log-older').disabled);}
+  await manualPolling(page); await reloadPage(page); await page.locator('[data-action=details]').click();await page.locator('#agent-tabs-activity').click(); await page.locator('#agent-log').filter({hasText:'Entry 29'}).waitFor();
+  while(await page.locator('#log-older').isVisible()) {await (await visibleControl(page,'#log-older')).click();await page.waitForFunction(()=>!logLoading&&!document.querySelector('#log-older').disabled);}
   const raw=data.agentLogs[1].join('\n');
   assert.equal(await page.evaluate(()=>agentLog.text),raw);
   assert.equal(await page.evaluate(()=>agentLog.end),Buffer.byteLength(raw));
@@ -5433,7 +5462,7 @@ function seedDetailPanels(data,populated=true) {
 async function openAgentPanel(page,panel,id=1) {
   await page.locator(`[data-action=details][data-id="${id}"]`).click();
   await page.waitForFunction(id=>selectedAgent===id&&!agentLoading,id);
-  await page.locator(`#agent-${panel} > summary`).click();
+  await (await visibleControl(page,`#agent-${panel} > summary`)).click();
   await page.waitForFunction(panel=>panel==='subscriptions'?agentSubscriptions&&!subscriptionsLoading:panel==='lifecycle'?agentLifecycle&&!lifecycleLoading:panel==='diagnostics'?agentDiagnostics&&!diagnosticsLoading:permissionEntry()?.loaded&&!permissionEntry().loading,panel);
 }
 
@@ -5569,13 +5598,13 @@ test('lifecycle history is on-demand, bounded, deduplicated and keeps state time
   data.agents=[{id:1,project:projectId(1),name:'Lifecycle',state:'idle'}];
   const change=id=>({id,agent:1,at:100+id,kind:'agent.state',details:{from:'working',to:'paused'}});
   data.history=Array.from({length:35},(_,i)=>change(i+1));
-  await manualPolling(page); await reloadPage(page); await page.locator('[data-action=details]').click(); await page.locator('#agent-log').waitFor();
+  await manualPolling(page); await reloadPage(page); await page.locator('[data-action=details]').click();await page.locator('#agent-tabs-activity').click(); await page.locator('#agent-log').waitFor();
   assert.equal(data.getRequests.filter(url=>url.startsWith('/history?')).length,0);
-  await page.locator('#agent-lifecycle summary').click();
+  await (await visibleControl(page,'#agent-lifecycle summary')).click();
   await page.waitForFunction(()=>agentLifecycle?.events.length===30&&!lifecycleLoading);
   assert.match(await page.locator('#agent-lifecycle-items').textContent(),/#35 · working → paused/);
   assert.equal(await page.locator('#agent-lifecycle-items time').first().textContent(),await page.evaluate(()=>new Date(135000).toLocaleString()));
-  await page.locator('#lifecycle-older').click(); await page.waitForFunction(()=>agentLifecycle?.events.length===35&&!lifecycleLoading);
+  await (await visibleControl(page,'#lifecycle-older')).click(); await page.waitForFunction(()=>agentLifecycle?.events.length===35&&!lifecycleLoading);
   assert.equal(await page.locator('#lifecycle-older').isHidden(),true);
   const selected=await selectText(page,'#agent-lifecycle-items .event > div');
   data.history.push(change(36)); await page.evaluate(()=>refresh());
@@ -5584,7 +5613,7 @@ test('lifecycle history is on-demand, bounded, deduplicated and keeps state time
   await page.waitForFunction(()=>document.querySelector('#agent-lifecycle-items').textContent.includes('#36 ·'));
   assert.equal(await page.locator('#agent-lifecycle-items .event').count(),35);
   assert.equal(new Set(await page.evaluate(()=>agentLifecycle.events.map(event=>event.id))).size,35);
-  await page.locator('#lifecycle-older').click(); await page.waitForFunction(()=>agentLifecycle?.events.length===36&&!lifecycleLoading);
+  await (await visibleControl(page,'#lifecycle-older')).click(); await page.waitForFunction(()=>agentLifecycle?.events.length===36&&!lifecycleLoading);
   assert.deepEqual(await page.evaluate(()=>agentLifecycle.events.map(event=>event.id)),Array.from({length:36},(_,i)=>36-i));
   assert.ok(data.getRequests.filter(url=>url.startsWith('/history?')).every(url=>{const q=new URL(url,'http://test').searchParams;return q.get('agent')==='1'&&q.get('kind')==='agent.state'&&q.get('limit')==='30'&&q.get('max_bytes')==='16000';}));
 }));
@@ -5593,8 +5622,8 @@ test('lifecycle history restarts a large burst without gaps, recovers from failu
   data.agents=[{id:1,project:projectId(1),name:'Lifecycle',state:'idle'}];
   const change=id=>({id,agent:1,at:id,kind:'agent.state',details:{from:'idle',to:'working'}});
   data.history=[];
-  await manualPolling(page); await reloadPage(page); await page.locator('[data-action=details]').click(); await page.locator('#agent-log').waitFor();
-  await page.locator('#agent-lifecycle summary').click(); await page.waitForFunction(()=>agentLifecycle&&!lifecycleLoading);
+  await manualPolling(page); await reloadPage(page); await page.locator('[data-action=details]').click();await page.locator('#agent-tabs-activity').click(); await page.locator('#agent-log').waitFor();
+  await (await visibleControl(page,'#agent-lifecycle summary')).click(); await page.waitForFunction(()=>agentLifecycle&&!lifecycleLoading);
   data.history=Array.from({length:40},(_,i)=>change(i+1)); await page.evaluate(()=>refresh());
   assert.deepEqual(await page.evaluate(()=>agentLifecycle.events.map(event=>event.id)),Array.from({length:30},(_,i)=>40-i));
   data.history.push(...Array.from({length:40},(_,i)=>change(i+41))); await page.evaluate(()=>refresh());
@@ -5605,8 +5634,8 @@ test('lifecycle history restarts a large burst without gaps, recovers from failu
   data.historyFailure=false; await page.evaluate(()=>refresh());
   assert.equal(await page.locator('#agent-lifecycle-error').isHidden(),true);
   const pending=await holdRequest(page,url=>url.pathname==='/history'&&url.searchParams.has('before'),'GET');
-  await page.locator('#lifecycle-older').click(); await pending.started;
-  await page.locator('#agent-dialog .dialog-actions button').click(); pending.release(); await pending.remove(); await page.waitForTimeout(100);
+  await (await visibleControl(page,'#lifecycle-older')).click(); await pending.started;
+  await page.locator('#agent-dialog .dialog-close').click(); pending.release(); await pending.remove(); await page.waitForTimeout(100);
   assert.equal(await page.locator('#agent-dialog').isVisible(),false);
   assert.equal(await page.locator('#agent-lifecycle-items .event').count(),30,'a late page cannot update a closed pane');
 }));
@@ -5624,10 +5653,10 @@ test('event subscriptions are on-demand, bounded and show deferred-wait IDs, con
   await page.waitForFunction(()=>document.querySelector('#agent-subscription-count').textContent.includes('3 active'));
   assert.match(await page.locator('#agent-subscription-count').textContent(),/3 active · 2 pending events/);
   assert.equal(data.getRequests.filter(url=>url.startsWith('/subscriptions')).length,0);
-  await page.locator('#agent-subscriptions summary').click(); await page.waitForFunction(()=>agentSubscriptions?.items.length===2&&!subscriptionsLoading);
+  await (await visibleControl(page,'#agent-subscriptions summary')).click(); await page.waitForFunction(()=>agentSubscriptions?.items.length===2&&!subscriptionsLoading);
   assert.match(await page.locator('#agent-subscription-items').textContent(),/Subscription #4.*claude \/ five_hour <test>: above 80%.*Deferred wait #3.*Resolved early by a private notification; timeout canceled/s);
   assert.equal(await page.locator('#agent-subscription-items test').count(),0);
-  await page.locator('#subscriptions-more').click(); await page.waitForFunction(()=>agentSubscriptions?.items.length===4&&!subscriptionsLoading);
+  await (await visibleControl(page,'#subscriptions-more')).click(); await page.waitForFunction(()=>agentSubscriptions?.items.length===4&&!subscriptionsLoading);
   assert.match(await page.locator('[data-subscription="1"]').textContent(),/agents #2, #3 · states: crashed, done · status text/);
   assert.match(await page.locator('[data-subscription="2"]').textContent(),/Deferred wait #2.*Own notifications.*Deadline:/s);
   assert.equal(await page.locator('[data-subscription="2"] time').textContent(),await page.evaluate(()=>new Date(101000).toLocaleString()));
@@ -5645,7 +5674,7 @@ test('canceling subscriptions prevents duplicate requests, updates counts and pr
   data.agents=[{id:1,project:projectId(1),name:'Coordinator',state:'idle'}];
   data.subscriptions=[{id:1,agent:1,mode:'once',state:'active',created_at:100,deadline:200,watch:{}}];
   await manualPolling(page); await reloadPage(page); await page.locator('[data-action=details]').click();
-  await page.locator('#agent-subscriptions summary').click(); await page.locator('[data-cancel-subscription="1"]').waitFor();
+  await (await visibleControl(page,'#agent-subscriptions summary')).click(); await page.locator('[data-cancel-subscription="1"]').waitFor();
   await page.locator('[data-cancel-subscription="1"]').focus();
   data.subscriptions[0].watch={agents:[2],states:['crashed']}; await page.evaluate(()=>refresh());
   assert.equal(await page.evaluate(()=>document.activeElement.dataset.cancelSubscription),'1','polling preserves keyboard focus on a subscription action');
@@ -5673,9 +5702,9 @@ test('subscription paging restarts changed snapshots without gaps and polling pr
   const row=id=>({id,agent:1,mode:'persistent',state:'active',created_at:id,watch:{agents:[id+10],states:['done']}});
   data.subscriptions=Array.from({length:5},(_,i)=>row(i+1));
   await manualPolling(page); await reloadPage(page); await page.locator('[data-action=details]').click();
-  await page.locator('#agent-subscriptions summary').click(); await page.waitForFunction(()=>agentSubscriptions?.items.length===2&&!subscriptionsLoading);
+  await (await visibleControl(page,'#agent-subscriptions summary')).click(); await page.waitForFunction(()=>agentSubscriptions?.items.length===2&&!subscriptionsLoading);
   data.subscriptions.push(row(6),row(7)); data.subscriptions[3].state='resolved';
-  await page.locator('#subscriptions-more').click(); await page.waitForFunction(()=>agentSubscriptions?.items.length===7&&!subscriptionsLoading);
+  await (await visibleControl(page,'#subscriptions-more')).click(); await page.waitForFunction(()=>agentSubscriptions?.items.length===7&&!subscriptionsLoading);
   assert.deepEqual(await page.locator('[data-subscription]').evaluateAll(nodes=>nodes.map(node=>Number(node.dataset.subscription))),[7,6,5,4,3,2,1]);
   assert.equal(new Set(await page.evaluate(()=>agentSubscriptions.items.map(item=>item.id))).size,7);
   const selected=await selectText(page,'[data-subscription="7"] > div');
@@ -5691,7 +5720,7 @@ test('subscription failures retain the last view, oversized watches load explici
   data.agents=[{id:1,project:projectId(1),name:'Coordinator',state:'idle'}];
   data.subscriptions=[{id:1,agent:1,mode:'persistent',state:'active',created_at:100,watch:{usage:{provider:'claude',window:'large '.repeat(5000),condition:'below',percent:80}}}];
   await manualPolling(page); await reloadPage(page); await page.locator('[data-action=details]').click();
-  await page.locator('#agent-subscriptions summary').click(); await page.waitForFunction(()=>agentSubscriptions?.items.length===1&&!subscriptionsLoading);
+  await (await visibleControl(page,'#agent-subscriptions summary')).click(); await page.waitForFunction(()=>agentSubscriptions?.items.length===1&&!subscriptionsLoading);
   assert.equal(await page.locator('[data-subscription="1"] [data-record=subscriptions]').count(),1);
   assert.equal(data.getRequests.filter(url=>url.startsWith('/subscriptions/1')).length,0,'an oversized watch is not eagerly hydrated');
   await page.locator('[data-subscription="1"] [data-record=subscriptions]').click();
@@ -5705,7 +5734,7 @@ test('subscription failures retain the last view, oversized watches load explici
   assert.equal(await page.locator('#agent-subscriptions-error').isHidden(),true);
   const pending=await holdRequest(page,url=>url.pathname==='/subscriptions','GET');
   await page.evaluate(()=>{window.pendingSubscriptions=loadAgentSubscriptions(selectedAgent,agentRequest);}); await pending.started;
-  await page.locator('#agent-dialog .dialog-actions button').click(); data.subscriptions=[];
+  await page.locator('#agent-dialog .dialog-close').click(); data.subscriptions=[];
   pending.release(); await pending.remove(); await page.evaluate(()=>window.pendingSubscriptions);
   assert.equal(await page.locator('#agent-dialog').isVisible(),false);
   assert.equal(await page.locator('[data-subscription]').count(),1,'late responses do not redraw a closed pane');
@@ -5734,14 +5763,14 @@ test('coordination warnings remain advisory, escaped and visible in compact card
     const box=node.getBoundingClientRect();return node.contains(document.elementFromPoint(box.left+box.width/2,box.top+box.height/2));
   }),true,'the close control remains reachable beside a long heading');
   assert.equal(data.getRequests.filter(url=>url.startsWith('/history?')).length,0);
-  await page.locator('#agent-diagnostics summary').click(); await page.waitForFunction(()=>agentDiagnostics?.events.length===30&&!diagnosticsLoading);
+  await (await visibleControl(page,'#agent-diagnostics summary')).click(); await page.waitForFunction(()=>agentDiagnostics?.events.length===30&&!diagnosticsLoading);
   assert.match(await page.locator('#agent-diagnostics-items').textContent(),/#35.*agents: #1, #2.*subscriptions: #3, #4.*events: #5, #6/s);
   const selected=await selectText(page,'#agent-diagnostics-items .event > div');
   data.history.push(warning(36)); await page.evaluate(()=>refresh());
   assert.equal(await page.evaluate(()=>getSelection().toString()),selected);
   await page.evaluate(()=>getSelection().removeAllRanges());
   await page.waitForFunction(()=>document.querySelector('#agent-diagnostics-items').textContent.includes('#36 ·'));
-  await page.locator('#diagnostics-older').click(); await page.waitForFunction(()=>agentDiagnostics?.events.length===36&&!diagnosticsLoading);
+  await (await visibleControl(page,'#diagnostics-older')).click(); await page.waitForFunction(()=>agentDiagnostics?.events.length===36&&!diagnosticsLoading);
   assert.equal(await page.locator('#diagnostics-older').isHidden(),true);
   assert.equal(await page.locator('#agent-diagnostics-items wake').count(),0);
   assert.equal(data.agents[0].state,'idle'); assert.equal(data.requests.length,0);
@@ -6096,7 +6125,7 @@ test('confirmation preference applies immediately across projects, persists inde
   data.projects[0].config=configId(1);
   data.agents=[{id:1,project:projectId(1),name:'First',state:'working'},{id:2,project:projectId(2),name:'Second',state:'paused',pause_reason:'user'}];
   data.locks=[{id:1,project:projectId(1),name:'separate lock',holder:1}];
-  await manualPolling(page); await reloadPage(page); await page.locator('[data-page=settings]').click();
+  await manualPolling(page); await reloadPage(page); await page.locator('[data-page=application]').click();
   const checkbox=page.locator('#confirm-agent-actions');
   assert.equal(await checkbox.isChecked(),true); assert.equal(await checkbox.isEnabled(),true);
   assert.equal(await checkbox.evaluate(el=>el.closest('form')),null);
@@ -6112,13 +6141,13 @@ test('confirmation preference applies immediately across projects, persists inde
   await page.locator('#project-select').selectOption(projectId(2)); await page.waitForFunction(()=>state.selectedProject===projectId(2)&&refreshPending===0);
   await page.locator('[data-action=resume]').click(); await page.waitForFunction(()=>agentTransitions.size===0&&refreshPending===0); assert.equal(prompts,1);
   await reloadPage(page); assert.equal(await checkbox.isChecked(),false);
-  await page.locator('[data-page=settings]').click(); await checkbox.check();
+  await page.locator('[data-page=application]').click(); await checkbox.check();
   await reloadPage(page); assert.equal(await checkbox.isChecked(),true); assert.equal(JSON.stringify(data.configs),before);
 }));
 
 test('disabling lifecycle confirmations bypasses each individual and bulk control, not launch limit warnings', async () => fixture(async (page,data) => {
   await manualPolling(page); await reloadPage(page);
-  await page.locator('[data-page=settings]').click(); await page.locator('#confirm-agent-actions').uncheck(); await page.locator('[data-page=overview]').click();
+  await page.locator('[data-page=settings]').click(); await (await visibleControl(page,'#confirm-agent-actions')).uncheck(); await page.locator('[data-page=overview]').click();
   let prompts=0; page.on('dialog',dialog=>{prompts++;dialog.dismiss();});
   for(const [initial,action] of [['working','pause'],['paused','resume'],['crashed','resume'],['idle','close'],['closed','reopen']]) {
     data.agents=[{id:1,project:projectId(1),state:initial,pause_reason:'user'}]; await page.evaluate(()=>refresh());
@@ -6132,7 +6161,7 @@ test('disabling lifecycle confirmations bypasses each individual and bulk contro
     await page.locator(`#${button}`).click(); await page.waitForFunction(()=>!bulkAction&&refreshPending===0);
     assert.equal(data.requests.length,before+1); assert.equal(prompts,0);
   }
-  data.hardLimit=true; await openLaunch(page); await page.locator('#launch-form [name=task]').fill('Review before a forced launch'); await page.locator('#launch-form button.primary').click();
+  data.hardLimit=true; await openLaunch(page); await (await visibleControl(page,'#launch-form [name=task]')).fill('Review before a forced launch'); await page.locator('#launch-form button.primary').click();
   await page.waitForFunction(()=>document.querySelector('#toast').textContent.includes('hard limit reached'));
   assert.equal(prompts,1,'hard-limit confirmation is not a lifecycle preference'); assert.equal(await page.locator('#launch-dialog').evaluate(dialog=>dialog.open),true);
   assert.equal(data.requests.filter(request=>request.url==='/agents').length,1,'canceling the limit warning does not force launch');
@@ -6146,7 +6175,7 @@ test('missing or invalid confirmation preferences default to enabled and unavail
     await reloadPage(page); assert.equal(await page.locator('#confirm-agent-actions').isChecked(),true);
   }
   await page.addInitScript(()=>{for(const method of ['getItem','setItem'])Storage.prototype[method]=()=>{throw new Error('storage blocked');};});
-  await reloadPage(page); await page.locator('[data-page=settings]').click(); await page.locator('#confirm-agent-actions').uncheck();
+  await reloadPage(page); await page.locator('[data-page=settings]').click(); await (await visibleControl(page,'#confirm-agent-actions')).uncheck();
   assert.match(await page.locator('#preferences-status').textContent(),/this tab only.*storage is unavailable.*reload/);
   let prompts=0; page.on('dialog',dialog=>{prompts++;dialog.dismiss();});
   await page.locator('[data-page=overview]').click(); await page.locator('[data-action=pause]').click(); await page.waitForFunction(()=>agentTransitions.size===0&&refreshPending===0);
@@ -6160,7 +6189,7 @@ test('visual Boolean filters build idle OR limit without typing query syntax', a
   await manualPolling(page);await reloadPage(page);await page.locator('#agent-filters > summary').click();
   assert.equal(await page.locator('#agent-filter-builder').count(),1,'the filter picker exposes a visual Boolean builder');
   const root=page.locator('[data-filter-root]');
-  await root.locator('[data-filter-op]').first().selectOption('or');
+  await (await visibleControl(page,root.locator('[data-filter-op]').first())).selectOption('or');
   assert.equal(await root.locator('[data-filter-op]').first().inputValue(),'or','an empty group retains Match any');
   await addVisualCondition(page,root,'state',['idle']);
   assert.equal(await root.locator('[data-filter-op]').first().inputValue(),'or','adding the first child does not silently switch to Match all');
@@ -6240,7 +6269,7 @@ test('visual groups combine Match all, Match any and Exclude with missing values
   const exclusions=await addVisualGroup(page,root,'or',true);
   await addVisualCondition(page,exclusions,'state',['closed']);
   await addVisualCondition(page,exclusions,'pause_reason',['manual']);
-  const model=await addVisualCondition(page,root,'model',['bad']);await model.locator('[data-filter-exclude]').check();
+  const model=await addVisualCondition(page,root,'model',['bad']);await (await visibleControl(page,model.locator('[data-filter-exclude]'))).check();
   await applyVisualFilters(page);
   assert.deepEqual(await page.evaluate(()=>state.agentBrowser.map(agent=>agent.id)),[2,1]);
   assert.match(await page.locator('#agent-search').inputValue(),/NOT \(.* OR .*\)/);
@@ -6324,7 +6353,7 @@ test('visual serialization quotes Rust whitespace in exact values and Text phras
   await page.waitForFunction(()=>!agentSearchTimer&&currentAgentQuery()?.value&&!state.pages.agentBrowser.pending&&state.agentBrowser[0]?.id===1);
   await openVisualFilters(page);
   const input=page.locator('.filter-condition').filter({has:page.locator('[data-filter-field] option:checked[value=group]')}).locator('[data-filter-value]');
-  await input.fill(group+'x');await input.fill(group);await applyVisualFilters(page);
+  await (await visibleControl(page,input)).fill(group+'x');await (await visibleControl(page,input)).fill(group);await applyVisualFilters(page);
   assert.deepEqual(await page.evaluate(()=>state.agentBrowser.map(agent=>agent.id)),[1]);
   assert.ok((await page.locator('#agent-search').inputValue()).includes(`group:${JSON.stringify(group)}`));
   assert.ok((await page.locator('#agent-search').inputValue()).includes(JSON.stringify(text)));
@@ -6397,7 +6426,7 @@ test('incomplete or rejected visual drafts never change the applied results', as
 test('dirty visual drafts survive polling, selection, disclosure and page changes but need reset after direct search', async () => fixture(async (page,data) => {
   data.agents=[{id:1,project:projectId(1),state:'idle',group:'Applied'},{id:2,project:projectId(1),state:'paused',group:'Draft value'}];
   await manualPolling(page);await reloadPage(page);await pickAgentFilter(page,'group',['Applied']);
-  let input=page.locator('[data-filter-value]');await input.fill('Draft value');await input.evaluate(el=>el.setSelectionRange(2,7));
+  let input=page.locator('[data-filter-value]');await (await visibleControl(page,input)).fill('Draft value');await input.evaluate(el=>el.setSelectionRange(2,7));
   const handle=await input.elementHandle();await page.evaluate(()=>refresh());
   assert.equal(await input.evaluate((el,original)=>el===original,handle),true,'polling retains the actual draft input node');
   assert.equal(await input.inputValue(),'Draft value');assert.deepEqual(await input.evaluate(el=>[el.selectionStart,el.selectionEnd]),[2,7]);
@@ -6728,7 +6757,7 @@ test('picker quoting preserves literal whitespace accepted by the shared query p
   await page.waitForFunction(()=>!agentSearchTimer&&state.agentBrowser[0]?.id===1&&!state.pages.agentBrowser.pending);
   await page.locator('[data-edit-agent-filter=group]').click();
   const input=page.locator('[data-filter-value]');assert.equal(await input.inputValue(),'Line\tBreak');
-  await input.fill('Line\tBreaks');await input.fill('Line\tBreak');await applyVisualFilters(page);
+  await (await visibleControl(page,input)).fill('Line\tBreaks');await (await visibleControl(page,input)).fill('Line\tBreak');await applyVisualFilters(page);
   await page.waitForFunction(()=>!!currentAgentQuery()?.value&&!state.pages.agentBrowser.pending);
   assert.equal(await page.locator('#agent-search').inputValue(),'group:"Line\tBreak"');assert.equal(await page.locator('#agent-query-error').isVisible(),false);
   assert.equal(await page.evaluate(()=>quotedQueryValue('Line\nBreak')),'"Line\nBreak"');
@@ -6876,7 +6905,7 @@ for (const width of [1280,375]) test(`full-date history entries do not overlap a
   data.agents=[{id:1,project:projectId(1),name:'Worker',state:'idle'}];
   data.history=[{id:1,project:projectId(1),agent:1,kind:'agent.state',at:1800000000,details:{from:'idle',to:'working'}}];
   await manualPolling(page); await page.setViewportSize({width,height:800}); await reloadPage(page); await page.locator('[data-action=details]').click();
-  await page.locator('#agent-lifecycle > summary').click();
+  await (await visibleControl(page,'#agent-lifecycle > summary')).click();
   const entry=page.locator('#agent-lifecycle-items .event').first(); await entry.waitFor();
   const boxes=await entry.evaluate(node=>{const range=document.createRange();range.selectNodeContents(node.querySelector('time'));const a=range.getBoundingClientRect(),b=node.lastElementChild.getBoundingClientRect();return {overlap:a.right>b.left&&a.left<b.right&&a.bottom>b.top&&a.top<b.bottom,entry:node.getBoundingClientRect().right,right:Math.max(a.right,b.right)};});
   assert.equal(boxes.overlap,false,'full timestamps and descriptions occupy separate space');
@@ -6950,9 +6979,12 @@ for(const theme of ['light','dark'])for(const width of [1600,1024,390,320])test(
   });
   assert.deepEqual(contrast.filter(node=>node.ratio<4.5),[],'metadata, state labels and enabled controls maintain normal-text contrast');
   await capture('overview');
-  await page.locator('[data-action=details]').first().click();await page.locator('#agent-field-task').waitFor();await capture('agent-details');await page.locator('#agent-dialog .dialog-close').click();
+  await page.locator('[data-action=details]').first().click();await (await visibleControl(page,'#agent-field-task')).waitFor();await capture('agent-details');
+  for(const section of ['activity','usage','coordination','configuration']){await page.locator('#agent-tabs-'+section).click();await page.waitForFunction(()=>!agentLoading);await capture('agent-'+section);}
+  await page.locator('#agent-dialog .dialog-close').click();
   await openLaunch(page);await capture('launch');await page.locator('#launch-dialog .dialog-close').click();
-  await openSidebar(page);await page.locator('[data-page=settings]').click();await page.waitForFunction(()=>serverSettings.value);await capture('settings');
+  await openSidebar(page);await page.locator('[data-page=settings]').click();await page.waitForFunction(()=>state.editor);await capture('settings');
+  for(const section of ['application','storage','usage']){await openSidebar(page);await page.locator(`[data-page=${section}]`).click();await capture(section);}
   await openSidebar(page);await page.locator('[data-page=threads]').click();await page.locator('[data-thread="1"]').click();await page.locator('[data-message="2"]').waitFor();await capture('conversation');
 }));
 
@@ -7405,8 +7437,8 @@ test('modal scrolling contains wheel gestures at both boundaries without moving 
   data.agents=Array.from({length:35},(_,i)=>({id:i+1,project:projectId(1),name:`Worker ${i+1}`,state:'paused',task:i===9?'Detail line\n'.repeat(90):'Review the example'}));
   data.agentLogs[10]=Array.from({length:80},(_,i)=>`Activity ${i}`);
   await manualPolling(page); await page.setViewportSize({width:1280,height:720}); await reloadPage(page);
-  await page.locator('[data-agent="10"] [data-action=details]').click(); await page.locator('#agent-field-task').waitFor();
-  const dialog=page.locator('#agent-dialog');
+  await page.locator('[data-agent="10"] [data-action=details]').click(); await (await visibleControl(page,'#agent-field-task')).waitFor();
+  const dialog=page.locator('#agent-dialog .agent-sections');
   assert.ok(await page.evaluate(()=>document.scrollingElement.scrollHeight>innerHeight),'the underlying page must genuinely be scrollable');
   assert.ok(await dialog.evaluate(node=>node.scrollHeight>node.clientHeight),'the detail modal must genuinely be scrollable');
   const background=await page.evaluate(()=>scrollY);
@@ -7415,17 +7447,18 @@ test('modal scrolling contains wheel gestures at both boundaries without moving 
     const box=await page.locator(selector).boundingBox();
     await page.mouse.move(box.x+box.width-24,box.y+Math.min(90,box.height/2)); await page.mouse.wheel(0,delta); await page.waitForTimeout(160);
   };
-  await dialog.evaluate(node=>{node.scrollTop=0;}); await wheel('#agent-dialog',450);
+  await dialog.evaluate(node=>{node.scrollTop=0;}); await wheel('#agent-dialog .agent-sections',450);
   assert.ok(await dialog.evaluate(node=>node.scrollTop>0),'wheel gestures still scroll modal content normally');
   assert.equal(await page.evaluate(()=>scrollY),background);
   await dialog.evaluate(node=>{node.scrollTop=node.scrollHeight;});
-  await wheel('#agent-dialog',900);
+  await wheel('#agent-dialog .agent-sections',900);
   assert.equal(await page.evaluate(()=>scrollY),background,'a downward gesture at the modal end cannot scroll the document');
+  await page.locator('#agent-tabs-activity').click();await page.waitForFunction(()=>agentLog&&!agentLoading);
   await page.locator('#agent-log').evaluate(node=>{node.scrollTop=node.scrollHeight;});
   await wheel('#agent-log',900);
   assert.equal(await page.evaluate(()=>scrollY),background,'nested output scroll boundaries cannot reach the document');
   await dialog.evaluate(node=>{node.scrollTop=0;});
-  await wheel('#agent-dialog',-900);
+  await wheel('#agent-dialog .agent-sections',-900);
   assert.equal(await page.evaluate(()=>scrollY),background,'an upward gesture at the modal start cannot scroll the document');
 }));
 
@@ -7433,7 +7466,7 @@ test('modal dismissal stays accessible after scrolling and preserves native keyb
   data.agents=[{id:1,project:projectId(1),name:'Long details',state:'paused',task:'Read this long detail\n'.repeat(90)}];
   await manualPolling(page); await page.setViewportSize({width:1280,height:720}); await reloadPage(page);
   const trigger=page.locator('[data-agent="1"] [data-action=details]');
-  await trigger.click(); await page.locator('#agent-field-task').waitFor();
+  await trigger.click(); await (await visibleControl(page,'#agent-field-task')).waitFor();
   const dialog=page.locator('#agent-dialog'), close=dialog.locator('.dialog-close');
   assert.equal(await close.count(),1,'each modal has one always-accessible close control');
   assert.match(await close.getAttribute('aria-label'),/^Close\b/);
@@ -7442,7 +7475,7 @@ test('modal dismissal stays accessible after scrolling and preserves native keyb
     assert.equal(await region.getAttribute('role'),'region'); assert.equal(await region.getAttribute('tabindex'),'0');
     assert.ok((await region.getAttribute('aria-label'))?.trim(),'nested activity regions have names for keyboard and screen-reader navigation');
   }
-  await dialog.evaluate(node=>{node.scrollTop=node.scrollHeight;});
+  await page.locator('#agent-dialog .agent-sections').evaluate(node=>{node.scrollTop=node.scrollHeight;});
   const bounds=await dialog.boundingBox(), button=await close.boundingBox();
   assert.ok(button.y>=bounds.y&&button.y+button.height<=bounds.y+Math.min(bounds.height,70),'Close stays in the modal’s top-right corner while its content scrolls');
   assert.ok(button.x+button.width>=bounds.x+bounds.width-70);
@@ -7456,7 +7489,7 @@ test('modal dismissal stays accessible after scrolling and preserves native keyb
 test('modal backdrop dismissal ignores inside interactions and drags that began in content', async () => fixture(async (page,data) => {
   await manualPolling(page); await reloadPage(page); await openLaunch(page);
   const dialog=page.locator('#launch-dialog');
-  await page.locator('#launch-form [name=task]').fill('Keep this unsubmitted task');
+  await (await visibleControl(page,'#launch-form [name=task]')).fill('Keep this unsubmitted task');
   await page.locator('#launch-title').click(); assert.equal(await dialog.isVisible(),true);
   const title=await page.locator('#launch-title').boundingBox();
   await page.mouse.move(title.x+15,title.y+title.height/2); await page.mouse.down(); await page.mouse.move(5,5); await page.mouse.up();
@@ -7470,7 +7503,7 @@ test('modal backdrop dismissal ignores inside interactions and drags that began 
 test('closing a nested modal restores its parent without unlocking or dismissing it', async () => fixture(async (page,data) => {
   await manualPolling(page); await reloadPage(page);
   await page.locator('[data-open=project-dialog]').click();
-  await page.locator('#project-form [name=path]').fill('/projects/unsubmitted');
+  await (await visibleControl(page,'#project-form [name=path]')).fill('/projects/unsubmitted');
   await page.locator('#browse-project').click(); await page.locator('#folder-dialog').waitFor();
   await page.locator('#folder-dialog .dialog-close').click();
   assert.equal(await page.locator('#folder-dialog').isVisible(),false);
@@ -7615,4 +7648,89 @@ test('long thread titles cannot clip metadata or its management controls on a sm
   await page.locator('#thread-details > summary').click();
   assert.equal(await page.locator('#thread-details').evaluate(node=>node.open),false);
   await page.locator('#close-thread').click(); assert.equal(await page.locator('#messages').count(),0);
+}));
+
+test('workspace sections separate settings scopes and keep agent reading and editing distinct',async()=>fixture(async(page,data)=>{
+  data.agents=[{id:1,project:projectId(1),name:'API implementation',state:'working',status:'Adding request validation',task:'Implement pagination and validate request parameters.',subscription_start_error:'Could not start <wake>',limits:'Active agents: soft 6, hard 8',harness:'codex',model:'gpt-6.1-sol',effort:'high',locks:[],lost_locks:[]}];
+  data.threads=[{id:1,project:projectId(1),title:'Implementation review',members:[0,1],messages:[{id:1,sender:1,text:'Pagination is ready for review. Please check the boundary tests.',at:1720000000}]}];
+  await reloadPage(page);
+  await page.locator('[data-page=settings]').click();
+  assert.equal(await page.locator('#server-settings-form').isVisible(),false,'project settings must not include installation controls');
+  assert.equal(await page.locator('#storage-panel').isVisible(),false,'storage has its own destination');
+  await page.locator('[data-page=application]').click();
+  assert.equal(await page.locator('#server-settings-form').isVisible(),true);
+  assert.equal(await page.locator('#settings-form').isVisible(),false);
+  await page.locator('[data-page=storage]').click();
+  assert.equal(await page.locator('#storage-panel').isVisible(),true);
+  await page.locator('[data-page=overview]').click();
+  await page.locator('[data-action=details]').first().click();
+  assert.equal(await page.locator('#agent-config').isVisible(),false,'opening details is read-only');
+  assert.equal(await page.locator('#agent-field-subscription_start_error').textContent(),'Could not start <wake>');
+  await page.getByRole('tab',{name:'Configuration',exact:true}).click();
+  assert.equal(await page.locator('#agent-config').isVisible(),true);
+  assert.equal(await page.locator('#agent-field-limits').textContent(),'Active agents: soft 6, hard 8');
+  await page.getByRole('tab',{name:'Overview',exact:true}).click();
+  assert.equal(await page.locator('#agent-config').isVisible(),false);
+}));
+
+test('section navigation is keyboard accessible and retains drafts, read-only access and hidden validation',async()=>fixture(async(page,data)=>{
+  await manualPolling(page);await reloadPage(page);await page.locator('[data-page=settings]').click();
+  const models=page.locator('#settings-jump-models');await models.focus();await models.press('ArrowRight');
+  assert.equal(await page.locator('#settings-jump-limits').getAttribute('aria-selected'),'true');
+  assert.equal(await page.locator('#settings-jump-limits').evaluate(node=>document.activeElement===node),true);
+  await page.locator('[data-limit=active] [name=soft]').fill('4');
+  await page.locator('#settings-jump-behavior').click();await page.locator('[name=max_lock_ttl_secs]').fill('0');
+  await page.locator('#settings-jump-models').click();await page.locator('[form=settings-form]').click();
+  assert.equal(await page.locator('#settings-jump-behavior').getAttribute('aria-selected'),'true','invalid hidden fields reveal their section');
+  assert.equal(data.requests.length,0,'invalid drafts never reach the server');
+  await page.locator('[name=max_lock_ttl_secs]').fill('900');
+  await page.locator('[data-page=application]').click();await page.locator('[data-page=settings]').click();
+  await page.locator('#settings-jump-limits').click();assert.equal(await page.locator('[data-limit=active] [name=soft]').inputValue(),'4');
+  await page.evaluate(()=>refresh());assert.equal(await page.locator('[data-limit=active] [name=soft]').inputValue(),'4');
+  await page.locator('#config-select').selectOption('default');
+  await page.locator('#settings-jump-prompts').click();
+  assert.equal(await page.locator('[name=prompt_launch]').isVisible(),true);
+  assert.equal(await page.locator('[name=prompt_launch]').isDisabled(),true);
+  assert.equal(await page.locator('#settings-jump-prompts').isEnabled(),true,'read-only does not disable navigation');
+}));
+
+test('agent sections retain configuration drafts and stop hidden output requests',async()=>fixture(async(page,data)=>{
+  data.agents=[{id:1,project:projectId(1),name:'Worker',state:'idle',harness:'codex',model:'gpt-6.1-sol',effort:'medium',task:'Review request validation.'}];
+  data.agentLogs[1]=['First recorded output'];
+  await manualPolling(page);await reloadPage(page);await page.locator('[data-action=details]').click();
+  assert.equal(data.getRequests.filter(url=>url.includes('/agents/1/log')).length,0);
+  await page.locator('#agent-tabs-configuration').click();await page.locator('[name=agent_effort]').selectOption('high');
+  await page.locator('#agent-tabs-activity').click();await page.waitForFunction(()=>document.querySelector('#agent-log').textContent.includes('First recorded'));
+  await page.locator('#agent-tabs-overview').click();await page.evaluate(()=>refresh());
+  const count=data.getRequests.filter(url=>url.includes('/agents/1/log')).length;
+  data.agentLogs[1].push('Second recorded output');await page.evaluate(()=>refresh());
+  assert.equal(data.getRequests.filter(url=>url.includes('/agents/1/log')).length,count,'hidden output does not poll');
+  await page.locator('#agent-tabs-configuration').click();assert.equal(await page.locator('[name=agent_effort]').inputValue(),'high');
+  await page.locator('#agent-tabs-activity').click();await page.waitForFunction(()=>document.querySelector('#agent-log').textContent.includes('Second recorded'));
+  await page.locator('[data-close=agent-dialog]').click();await page.locator('[data-action=details]').click();
+  assert.equal(await page.locator('#agent-tabs-overview').getAttribute('aria-selected'),'true');
+  assert.equal(await page.locator('#agent-config').isVisible(),false);
+}));
+
+test('switching agent sections during a pending detail read loads the newly selected section',async()=>fixture(async(page,data)=>{
+  data.agents=[{id:1,project:projectId(1),name:'Worker',state:'idle',task:'Review the sample.'}];data.agentLogs[1]=['Output loaded after switching sections'];
+  await manualPolling(page);await reloadPage(page);
+  const held=await holdRequest(page,url=>url.pathname==='/agents/1','GET');
+  try{
+    await page.locator('[data-action=details]').click();await held.started;
+    await page.locator('#agent-tabs-activity').click();held.release();await held.remove();
+    await page.waitForFunction(()=>!agentLoading&&document.querySelector('#agent-log').textContent.includes('Output loaded'));
+    assert.equal(await page.locator('#agent-tabs-activity').getAttribute('aria-selected'),'true');
+    assert.equal(data.requests.length,0);
+  }finally{held.release();await held.remove();}
+}));
+
+test('validation reveals the first invalid settings section when several sections contain invalid fields',async()=>fixture(async(page,data)=>{
+  await page.locator('[data-page=settings]').click();await page.locator('#settings-jump-limits').click();
+  await page.locator('[data-limit=active] [name=soft]').fill('-1');
+  await page.locator('#settings-jump-behavior').click();await page.locator('[name=max_lock_ttl_secs]').fill('0');
+  await page.locator('#settings-jump-prompts').click();await page.locator('[form=settings-form]').click();
+  assert.equal(await page.locator('#settings-jump-limits').getAttribute('aria-selected'),'true');
+  assert.equal(await page.locator('[data-limit=active] [name=soft]').evaluate(node=>document.activeElement===node),true);
+  assert.equal(data.requests.length,0);
 }));

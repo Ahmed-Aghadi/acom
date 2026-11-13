@@ -9,7 +9,7 @@
     :root[data-theme=light] .acom-chart{--acom-chart-series-2:#8c651d;--acom-chart-series-3:#34765a;--acom-chart-series-4:#8058a0;--acom-chart-series-5:#aa4e68;--acom-chart-series-6:#277888;--acom-chart-series-7:#657a2d;--acom-chart-series-8:#a56436}
     .acom-chart [hidden],.acom-chart-history [hidden]{display:none!important}
     .acom-chart-history{min-width:0}
-    .acom-chart-history>summary{cursor:pointer;font-size:14px;font-weight:600;line-height:1.5;padding:12px 0}
+    .acom-chart-history>summary{width:fit-content;max-width:100%;cursor:pointer;font-size:14px;font-weight:600;line-height:1.5;padding:12px 0}
     .acom-chart-tools{display:flex;align-items:end;gap:8px;flex-wrap:wrap;margin:12px 0;color:var(--secondary,#bbbcc4);font-size:12px;line-height:1.5}
     .acom-chart-tools label{display:grid;gap:4px;min-width:0;max-width:100%}
     .acom-chart-tools label:has(input[type=checkbox]){display:flex;align-items:center;gap:8px;min-height:32px}
@@ -142,7 +142,8 @@
     details.className='acom-chart-history';
     const status=element('p','Expand to load bounded historical data.','acom-chart-note');status.setAttribute('role','status');
     const plot=element('div'),maintenance=element('div',undefined,'acom-chart-tools');
-    details.append(heading,body);body.append(controls,status,plot,maintenance);host.replaceChildren(details);
+    const manage=element('details'),manageHeading=element('summary','Manage stored history');manage.append(manageHeading,maintenance);
+    details.append(heading,body);body.append(controls,status,plot,manage);host.replaceChildren(details);
     const select=(label,values)=>{const wrapper=element('label',label+' '),input=element('select');input.setAttribute('aria-label',label);for(const [value,text]of values){const option=element('option',text);option.value=value;input.append(option);}wrapper.append(input);controls.append(wrapper);return input;};
     const mode=select('Source',[['project','Project agents'],['projects','Selected projects'],['account','Account usage']]);
     const projects=select('Projects',[]);projects.multiple=true;projects.size=3;
@@ -188,6 +189,7 @@
     }
     function updateContext(nextContext={}){
       if(destroyed)return;const updated={...context,...nextContext},key=JSON.stringify([updated.project??null,updated.agent??null]),changed=key!==contextKey;context=updated;
+      if(context.standalone){details.open=true;heading.hidden=true;}
       if(changed){contextKey=key;generation++;abort?.abort();catalogAbort?.abort();catalogLoading=false;loading=false;rows=[];summaries=[];next=null;lastQuery=null;lastLoad=0;mode.value='project';followInput.checked=false;chart.update({samples:[],summaries:[],range:null,loading:false,follow:false});}
       const signature=JSON.stringify((context.projects??[]).map(item=>[item.id,item.name]));
       if(signature!==projectSignature||changed){projectSignature=signature;const selected=changed&&context.project?[context.project]:selectedProjects();setOptions(projects,(context.projects??[]).map(item=>[item.id,item.name||item.id]),selected.length?selected:context.project?[context.project]:[]);}

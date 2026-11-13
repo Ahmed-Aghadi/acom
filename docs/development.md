@@ -75,7 +75,7 @@ For just the real-server browser setup/settings/filter flow:
 ACOM_BROWSER_TEST=1 ACOM_BROWSER_TEST_ONLY=1 node --test --test-name-pattern='single server' tests/server.cjs
 ```
 
-Keep UI surfaces, text and controls on the shared theme tokens in `src/ui.html`, including the chart and archive modules. Check both themes, empty/populated views and narrow layouts; metadata must stay readable and live updates must preserve selection and reading position. Design review follows [Unslop](https://github.com/heydamir/unslop/blob/main/skills/unslop/SKILL.md) by Damir Sokolovsky, licensed under CC BY 4.0; no external UI code, fonts or assets are bundled from it.
+Use the shared tab component in `src/ui-navigation.js` for section navigation; preserve panel DOM and drafts, reveal invalid hidden fields and scope asynchronous reads to the visible subject. Keep UI surfaces, text and controls on the shared theme tokens in `src/ui.html`, including the chart and archive modules. Check both themes, empty/populated views and narrow layouts; metadata must stay readable and live updates must preserve selection and reading position. Design review follows [Unslop](https://github.com/heydamir/unslop/blob/main/skills/unslop/SKILL.md) by Damir Sokolovsky, licensed under CC BY 4.0; no external UI code, fonts or assets are bundled from it.
 
 `tests/docs.cjs` checks local Markdown links, heading anchors and README images offline using the existing bundled parser. It requires neither a built binary nor Playwright; external URLs are not fetched.
 
@@ -102,13 +102,13 @@ Each model gets an isolated project, a medium-effort turn, then a same-session R
 
 ## Screenshots
 
-The README images show the actual dark-mode server/UI with synthetic sample data: Overview, a conversation and project-wide message search. No model turns run, and subscription usage remains unknown. The script uses a temporary data directory, an empty client PATH and isolated provider configuration; it never reads your acom database. It requires the optional Playwright setup above and a built binary.
+The README images show the actual dark-mode server/UI with synthetic sample data: Overview, agent details, project settings, a conversation and project-wide message search. No model turns run, and subscription usage remains unknown. The script uses a temporary data directory, an empty client PATH and isolated provider configuration; it never reads your acom database. It requires the optional Playwright setup above and a built binary.
 
 ```sh
 node scripts/screenshots.cjs
 ```
 
-Set `ACOM_BINARY` to an isolated binary when developing beside a running server. `PLAYWRIGHT_MODULE` and `PLAYWRIGHT_CHROMIUM` can select an existing Playwright installation/browser. The script replaces only `docs/images/overview.png`, `docs/images/threads.png` and `docs/images/search.png`. Inspect the captures before committing; passing functional checks does not establish readable screenshots.
+Set `ACOM_BINARY` to an isolated binary when developing beside a running server. `PLAYWRIGHT_MODULE` and `PLAYWRIGHT_CHROMIUM` can select an existing Playwright installation/browser. The script writes `overview.png`, `agent.png`, `settings.png`, `threads.png` and `search.png` under `docs/images`; set `ACOM_SCREENSHOT_DIR` for disposable review captures. Inspect the captures before committing; passing functional checks does not establish readable screenshots.
 
 ## Future: real-agent behavior checks
 

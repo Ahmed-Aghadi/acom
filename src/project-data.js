@@ -8,7 +8,7 @@
   function styles(){if(document.getElementById('acom-project-data-style'))return;const style=node('style',`
     .project-data{min-width:0;font-size:14px;line-height:1.6;color:var(--ink,#eeeef0);container-type:inline-size}
     .project-data [hidden]{display:none!important}
-    .project-data summary{cursor:pointer;font-size:14px;font-weight:600;line-height:1.5;padding:12px 0}
+    .project-data summary{width:fit-content;max-width:100%;cursor:pointer;font-size:14px;font-weight:600;line-height:1.5;padding:12px 0}
     .project-data-body{display:grid;grid-template-columns:minmax(0,1fr);gap:16px}
     .project-data fieldset{display:grid;align-content:start;gap:12px;min-width:0;margin:0;padding:16px;border:1px solid var(--line,#34343a);border-radius:4px;background:var(--panel,#1b1b1e)}
     .project-data legend{padding:0 8px;font-size:14px;font-weight:600;color:var(--ink,#eeeef0)}

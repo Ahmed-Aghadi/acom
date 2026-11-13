@@ -119,12 +119,12 @@
     .fill { height: 100%; border-radius: inherit; background: var(--accent); }
     .mark { position: absolute; top: 0; bottom: 0; z-index: 1; width: 1px; background: var(--panel); box-shadow: 0 0 0 1px var(--muted); }
     .fill.warn { background: var(--warn); } .fill.hard { background: var(--danger); }
-    .stats { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); margin-bottom: 24px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); overflow: hidden; }
-    .stat { min-width: 0; padding: 16px 20px; border-right: 1px solid var(--line); }
+    .stats { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); margin-bottom: 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); overflow: hidden; }
+    .stat { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:4px 12px; min-width: 0; padding: 12px 20px; border-right: 1px solid var(--line); }
     .stat:last-child { border-right: 0; }
     .stat-label { color: var(--secondary); font-size: 12px; }
     .stat-value { margin-top: 8px; font-size: 28px; font-weight: 500; line-height: 1.2; }
-    .stat-note { margin-top: 4px; font-size: 12px; color: var(--muted); }
+    .stat-note { grid-column:1/-1; margin-top: 0; font-size: 12px; color: var(--muted); }
     .stat.attention .stat-value { color: var(--warn); }
     .grid { display: grid; grid-template-columns: minmax(0,2.6fr) minmax(280px,1fr); gap: 24px; align-items: start; }
     .stack { display: grid; gap: 24px; min-width: 0; }
@@ -134,7 +134,7 @@
     .panel-head .count { color: var(--muted); font-size: 12px; }
     .panel-head button { margin-left: auto; }
     .panel-head .panel-caption { margin-left: auto; color: var(--muted); font-size: 12px; }
-    .agent-toolbar { padding: 16px 20px; border-bottom: 1px solid var(--line); }
+    .agent-toolbar { position:relative; padding: 16px 20px; border-bottom: 1px solid var(--line); }
     .search-field { position: relative; display: block; }
     .search-field .icon { position: absolute; top: 12px; left: 12px; color: var(--muted); width: 16px; height: 16px; }
     .search-field input { padding-left: 36px; background: var(--surface); }
@@ -152,7 +152,10 @@
     .state-shortcuts > details > summary:hover, .state-shortcuts > details[open] > summary { background: var(--surface); border-color: var(--line); color: var(--ink); }
     .state-shortcuts > details[open] { flex-basis: 100%; }
     .state-shortcuts > details[open] > summary { margin-bottom: 8px; }
-    .agent-filters { margin-top: 12px; }
+    .agent-filters { margin-top:0; }
+    .agent-toolbar > .search-field { margin-right:84px; }
+    .agent-filters > summary { position:absolute; top:16px; right:20px; }
+    .agent-filters[open] { margin-top:12px; padding-top:12px; border-top:1px solid var(--line); }
     .agent-filters summary { width: fit-content; cursor: pointer; color: var(--muted); font-size: 12px; }
     .filter-builder { margin-top: 12px; min-width: 0; max-height: 55vh; overflow: auto; }
     .filter-group { min-width: 0; border-left: 2px solid var(--line); padding-left: 12px; }
@@ -340,7 +343,6 @@
     .dialog-close { flex: none; width: 36px; min-height: 36px; padding: 0; font-size: 24px; line-height: 1; }
     dialog h3 { font-size: 14px; font-weight: 500; margin-top: 24px; }
     .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 24px; padding-top: 16px; border-top: 1px solid var(--line); }
-    #agent-dialog { width: min(800px,calc(100% - 32px)); }
     .details { display: grid; grid-template-columns: 160px minmax(0,1fr); gap: 0 16px; font-size: 13px; }
     .details dt, .details dd { padding: 8px 0; border-bottom: 1px solid var(--line); }
     .details dt { color: var(--muted); }
@@ -365,12 +367,7 @@
     .settings-panel > .panel-head { position: sticky; top: 0; z-index: 3; border-radius: 12px 12px 0 0; background: var(--panel); }
     .settings-save-state { margin-left: auto; font-size: 12px; color: var(--muted); }
     .settings-panel > .panel-head button { margin-left: 0; }
-    .settings-jump { display: flex; flex-wrap: wrap; gap: 8px 20px; padding: 16px 24px; border-bottom: 1px solid var(--line); background: var(--surface); font-size: 12px; }
-    .settings-jump a { color: var(--muted); text-decoration: none; }
-    .settings-jump a:hover { color: var(--accent); }
-    .settings { padding: 0 24px 24px; max-width: 1100px; }
-    .settings-section { padding: 24px 0; border-bottom: 1px solid var(--line); scroll-margin-top: 88px; }
-    .settings-section:last-child { border-bottom: 0; padding-bottom: 0; }
+    .settings { padding: 0 24px 24px; }
     .settings h3 { margin: 0 0 16px; font-size: 16px; font-weight: 500; }
     .settings p { max-width: 800px; font-size: 13px; line-height: 1.5; }
     .settings #config-applied { margin-top: 0; color: var(--ink); font-size: 13px; font-weight: 500; }
@@ -384,7 +381,7 @@
     .custom-model-row { display: flex; align-items: end; gap: 8px; }
     .custom-model-row label { flex: 1; }
     .effort-options { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 4px; }
-    .limit-row { display: grid; max-width: 700px; grid-template-columns: minmax(140px,1fr) 130px 130px; gap: 16px; align-items: center; margin-bottom: 12px; padding: 12px 0; border-bottom: 1px solid var(--line); }
+    .limit-row { display:grid; gap:16px; align-items:center; border-bottom:1px solid var(--line); }
     .limit-row strong { font-size: 13px; font-weight: 500; }
     .limit-row input { background: var(--surface); }
     .folder-list, .member-list { max-height: 300px; overflow: auto; margin: 16px 0; border: 1px solid var(--line); border-radius: 8px; }
@@ -450,7 +447,7 @@
       .message.user { grid-template-columns: 88px minmax(0,1fr); }
       .message-head { grid-template-columns: minmax(0,1fr); text-align: center; }
       .message-head > button { grid-column: 1; grid-row: auto; justify-self: center; }
-      .settings { padding: 0 20px 20px; } .settings-jump { padding: 16px 20px; }
+      .settings { padding: 0 20px 20px; }
     }
     @media (max-width: 480px) {
       :root { --workspace-gutter: 12px; }
@@ -476,11 +473,81 @@
       dialog form { padding: 20px; } .dialog-header { margin: -20px -20px 16px; padding: 12px 20px; } .details { grid-template-columns: 100px minmax(0,1fr); gap: 0 12px; font-size: 12px; }
       #message-search-dialog { --search-gutter: 20px; }
       .composer { padding: 12px; gap: 8px; } .message { grid-template-columns: minmax(0,1fr) 72px; column-gap: 12px; } .message.user { grid-template-columns: 72px minmax(0,1fr); } .message-bubble { padding: 12px; } .message-head { gap: 4px; }
-      .settings-save-state { max-width: 128px; text-align: right; } .settings-jump { gap: 8px 16px; }
+      .settings-save-state { max-width: 128px; text-align: right; }
       .connection-banner { align-items: start; padding: 12px; }
       .history-list .event { grid-template-columns: minmax(0,1fr); gap: 4px; }
     }
     @media (prefers-reduced-motion: reduce) { *, *:before, *:after { transition: none !important; animation: none !important; scroll-behavior: auto !important; } }
+
+    .section-tabs { display:flex; flex-wrap:wrap; gap:4px; padding:8px 0; border-bottom:1px solid var(--line); }
+    .section-tabs > button { min-height:40px; padding:8px 12px; border:1px solid transparent; border-radius:6px; background:transparent; color:var(--secondary); white-space:nowrap; }
+    .section-tabs > button[aria-selected=true] { background:var(--accent-soft); color:var(--accent); border-color:var(--line); }
+    .section-tabs > button:hover { background:var(--surface); color:var(--ink); }
+    .section-tabs > button[aria-selected=true]:hover { background:var(--accent-soft); color:var(--accent); }
+    [role=tabpanel]:focus-visible { outline-offset:-3px; }
+    summary { width:fit-content; max-width:100%; min-height:36px; padding:6px 8px; border-radius:6px; }
+    summary:hover { background:var(--surface); }
+    .utility-navigation { margin-top:4px; padding-top:12px; border-top:1px solid var(--line); }
+    .navigation button:not(:has(svg)) { padding-left:42px; }
+    .settings-jump { margin:0 -24px; padding:8px 24px; background:var(--panel); }
+    .config-selection { padding:20px 0; max-width:900px; }
+    .config-selection #config-applied { margin:0 0 12px; }
+    #config-scope { padding:12px; border-left:3px solid var(--accent); background:var(--surface); }
+    .settings-section { border:0; padding:24px 0 0; max-width:1000px; }
+    .settings-section > h3:first-child { margin-top:0; }
+    .harness-settings { padding:16px; }
+    .settings-panel > .panel-head { border-radius:12px 12px 0 0; }
+    #page-application, #page-storage { max-width:1200px; }
+    #page-application .panel + .panel, #page-storage .panel + .panel { margin-top:24px; }
+    #page-usage .acom-chart-history { padding:20px; border:1px solid var(--line); border-radius:12px; background:var(--panel); }
+    #agent-dialog { width:min(1120px,calc(100% - 32px)); height:min(900px,92dvh); max-height:92dvh; overflow:hidden; }
+    #agent-dialog > form { height:100%; display:flex; flex-direction:column; padding:0; }
+    #agent-dialog .dialog-header { position:static; flex:none; margin:0; padding:16px 24px 8px; border:0; }
+    #agent-identity { flex:none; margin:0; padding:0 24px 4px; overflow-wrap:anywhere; }
+    #agent-detail-status { flex:none; margin:0; padding:0 24px 8px; font-size:12px; }
+    #agent-tabs { flex:none; padding:8px 16px; }
+    .agent-sections { min-height:0; flex:1; padding:24px; overflow:auto; overscroll-behavior:contain; scrollbar-gutter:stable; }
+    .agent-sections > section > h3:first-child, .agent-sections #agent-config > h3:first-child { margin-top:0; font-size:16px; }
+    .agent-sections .details { margin:0 0 20px; grid-template-columns:150px minmax(0,1fr); }
+    .agent-sections dt[data-key=task] { grid-column:1/-1; border:0; padding-bottom:0; }
+    .agent-sections dt[data-key=task] + dd { grid-column:1/-1; padding-bottom:16px; }
+    .agent-sections .agent-log { max-height:52dvh; min-height:180px; font-size:13px; }
+    .agent-sections :is(#agent-threads,#agent-subscriptions,#agent-diagnostics,#agent-permissions,#agent-lifecycle) { margin-top:16px; padding-top:12px; border-top:1px solid var(--line); }
+    .agent-sections summary { font-size:14px; }
+    .agent-sections #agent-section-coordination > details:first-of-type { margin-top:0; }
+    .agent-sections .history-list { max-height:45dvh; }
+    .settings-panel .panel-head h2 { font-size:16px; }
+    .limit-row, .limit-heading { max-width:760px; grid-template-columns:minmax(140px,1fr) 130px 130px; }
+    .limit-heading { display:grid; gap:16px; margin-top:20px; color:var(--muted); font-size:13px; }
+    .limit-row { margin:0; padding:10px 0; }
+    .limit-caption { display:none; }
+    .settings-panel .panel-head { flex-wrap:wrap; gap:8px 12px; }
+    .settings-panel .panel-head button { white-space:normal; }
+    @media(max-width:800px) {
+      .navigation { flex-wrap:wrap; }
+      .navigation button:not(:has(svg)) { padding-left:12px; }
+      .utility-navigation { padding-top:8px; margin-top:0; }
+      .settings-jump { margin:0 -20px; padding:8px 12px; }
+      #agent-dialog { width:calc(100% - 16px); height:94dvh; max-height:94dvh; }
+      #agent-dialog .dialog-header { padding:12px 16px 8px; }
+      #agent-identity, #agent-detail-status { padding-left:16px; padding-right:16px; }
+      #agent-tabs { padding:8px; gap:2px; }
+      #agent-tabs > button { min-height:36px; padding:6px 8px; font-size:13px; }
+      .agent-sections { padding:16px; }
+      .agent-sections .details { grid-template-columns:108px minmax(0,1fr); gap:0 12px; font-size:13px; }
+      #page-usage .acom-chart-history { padding:12px; }
+      .settings-panel > .panel-head { position:static; }
+    }
+    @media(max-width:480px) {
+      .agent-toolbar > .search-field { margin-right:0; }
+      .agent-filters { margin-top:8px; }
+      .agent-filters > summary { position:static; }
+      .stat { gap:4px 8px; padding:12px; }
+      .stat-value { font-size:22px; }
+      .limit-row { grid-template-columns:minmax(0,1fr) minmax(0,1fr); }
+      .limit-heading { display:none; }
+      .limit-caption { display:block; }
+    }
   </style>
 </head>
 <body>
@@ -499,6 +566,11 @@
         <button class="active" data-page="overview" aria-current="page"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>Overview</button>
         <button data-page="threads"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 11.5a8.4 8.4 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.4 8.4 0 0 1-3.8-.9L3 21l1.9-5.7a8.4 8.4 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.4 8.4 0 0 1 3.8-.9H13a8.5 8.5 0 0 1 8 8v.5z"/></svg>Threads <span id="unread-total" class="pill unread" hidden></span></button>
         <button data-page="settings"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m10 3-.6 2.4-2 .9L5 5.7l-2 3.5 1.8 1.7v2.2L3 14.8l2 3.5 2.4-.6 2 .9L10 21h4l.6-2.4 2-.9 2.4.6 2-3.5-1.8-1.7v-2.2L21 9.2l-2-3.5-2.4.6-2-.9L14 3z"/><circle cx="12" cy="12" r="3"/></svg>Settings</button>
+        <button data-page="usage"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4v16h16M7 15l4-5 4 2 5-7"/></svg>Usage history</button>
+      </nav>
+      <nav class="navigation utility-navigation" aria-label="Installation views">
+        <button data-page="application"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 17h16M9 4v6M15 14v6"/></svg>Application settings</button>
+        <button data-page="storage"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16v13H4zM3 3h18v4H3zM9 11h6"/></svg>Storage &amp; archives</button>
       </nav>
       <div class="system-controls">
         <p class="sidebar-label">Current project</p>
@@ -529,10 +601,9 @@
     <p class="launch-project" id="result-notice" role="status" hidden></p>
 
     <section class="page active" id="page-overview" aria-labelledby="overview-title">
-      <div class="page-heading"><div><p class="eyebrow">Overview</p><h1 id="overview-title">Workspace overview</h1><p class="page-description">Agents and shared work in this project</p></div><span class="scope-note"><span id="overview-scope">Current project</span></span></div>
+      <div class="page-heading"><div><h1 id="overview-title">Workspace overview</h1><p class="page-description">Agents and shared work in this project</p></div><span class="scope-note"><span id="overview-scope">Current project</span></span></div>
       <section class="usage-bar" aria-label="Account usage"><div class="usage-heading"><strong>Account usage</strong><span>Shared across projects</span></div><div class="usage" id="usage"></div></section>
       <div class="stats" id="workspace-stats" aria-label="Project summary"></div>
-      <div id="overview-history-host"></div>
       <div class="grid">
         <div class="stack">
           <section class="panel">
@@ -560,7 +631,7 @@
       </div>
     </section>
 
-    <section class="page" id="page-threads" aria-labelledby="threads-title"><div class="page-heading"><div><p class="eyebrow">Conversations</p><h1 id="threads-title">Threads</h1><p class="page-description">Keep people and agents in sync, one conversation at a time.</p></div></div>
+    <section class="page" id="page-threads" aria-labelledby="threads-title"><div class="page-heading"><div><h1 id="threads-title">Threads</h1></div></div>
       <section class="panel thread-layout">
         <div class="thread-list">
           <div class="panel-head"><h2>Threads</h2><span class="count" id="thread-count"></span><button class="small" data-open="thread-dialog">New</button></div>
@@ -572,15 +643,25 @@
       </section>
     </section>
 
-    <section class="page" id="page-settings" aria-labelledby="settings-title"><div class="page-heading"><div><p class="eyebrow">Project configuration</p><h1 id="settings-title">Settings</h1><p class="page-description">Choose how your agents work, coordinate, and recover.</p></div></div>
-      <section class="panel preference-panel" aria-labelledby="preferences-title"><div class="panel-head"><h2 id="preferences-title">Browser preferences</h2></div><div class="preference-body"><label class="inline-check"><input type="checkbox" id="confirm-agent-actions" checked>Confirm agent actions</label><p>Ask before pausing, resuming, retrying, closing or reopening agents, including bulk actions. Applies immediately to all projects in this browser at this server address; not part of saved configurations.</p><p id="preferences-status" role="status"></p></div></section>
-      <section class="panel preference-panel" aria-labelledby="server-settings-title"><div class="panel-head"><h2 id="server-settings-title">Server settings</h2><button type="submit" form="server-settings-form" class="small" disabled>Save server settings</button></div><form class="preference-body" id="server-settings-form"><p>Applies to this installation across all projects, independently of project configurations.</p><div class="form-grid"><label>Provider usage check interval (seconds)<input type="number" name="usage_poll_secs" min="15" max="3600" step="1" required disabled><span>Default 120. Account checks do not run model turns; reported reset times can trigger earlier checks.</span></label><label>Metrics sampling interval (seconds)<input type="number" name="metrics_sample_secs" min="1" max="3600" step="1" required disabled><span>Default 5. Historical samples record changes; this does not delay live accounting or subscriptions.</span></label></div><p id="server-settings-status" role="status">Open Settings to load server settings.</p><button type="button" class="small" id="server-settings-reset" disabled>Reset draft</button></form></section>
-      <section class="panel preference-panel" id="storage-panel" aria-labelledby="storage-title" aria-busy="false"><div class="panel-head"><h2 id="storage-title">Storage</h2><button type="button" class="small" id="storage-calculate">Calculate disk usage</button></div><div class="preference-body"><p>Allocated disk space in acom’s data directory, calculated only on request. Project files and native Claude/Codex histories elsewhere are not scanned. Files may change during or after calculation.</p><p id="storage-scope"></p><p id="storage-status" role="status" aria-label="Disk usage calculation">Not calculated yet.</p><dl class="details" id="storage-report" hidden><dt data-storage-project id="storage-project-label">This project’s total</dt><dd id="storage-project" data-storage-project></dd><dt data-storage-project>Project core data</dt><dd id="storage-project-core" data-storage-project></dd><dt data-storage-project>Project output logs</dt><dd id="storage-project-logs" data-storage-project></dd><dt data-storage-project>Project metric history</dt><dd id="storage-project-metrics" data-storage-project></dd><dt data-storage-project>Project native session copies</dt><dd id="storage-project-native" data-storage-project></dd><dt>All projects’ output logs</dt><dd id="storage-all-projects"></dd><dt>All core databases</dt><dd id="storage-database"></dd><dt>All metric history</dt><dd id="storage-metrics"></dd><dt>All native session copies</dt><dd id="storage-native"></dd><dt>Recoverable trash</dt><dd id="storage-trash"></dd><dt>Other / unassigned data</dt><dd id="storage-other"></dd><dt>Total acom data</dt><dd id="storage-total"></dd><dt>Data directory</dt><dd id="storage-home"></dd><dt>Last calculation</dt><dd id="storage-scanned"></dd></dl></div></section>
-      <section class="panel preference-panel"><div class="preference-body" id="project-data-host"></div></section>
+    <section class="page" id="page-settings" aria-labelledby="settings-title"><div class="page-heading"><div><h1 id="settings-title">Project settings</h1><p class="page-description">Choose the configuration for this project. Shared configuration edits also affect the projects using them.</p></div></div>
       <section class="panel settings-panel">
-        <div class="panel-head"><h2>Configuration</h2><span class="settings-save-state" id="settings-save-state" role="status">All changes saved</span><button class="primary" form="settings-form">Save</button></div><div class="settings-jump" id="settings-jump" aria-label="Settings sections"></div>
+        <div class="panel-head"><h2>Configuration</h2><span class="settings-save-state" id="settings-save-state" role="status">All changes saved</span><button class="primary" form="settings-form">Save</button></div><div class="settings-jump" id="settings-jump" aria-label="Configuration sections"></div>
         <form class="settings" id="settings-form"></form>
       </section>
+    </section>
+    <section class="page" id="page-application" aria-labelledby="application-title">
+      <div class="page-heading"><div><h1 id="application-title">Application settings</h1><p class="page-description">Installation-wide controls and preferences for this browser.</p></div></div>
+      <section class="panel preference-panel" aria-labelledby="preferences-title"><div class="panel-head"><h2 id="preferences-title">Browser preferences</h2></div><div class="preference-body"><label class="inline-check"><input type="checkbox" id="confirm-agent-actions" checked>Confirm agent actions</label><p>Ask before pausing, resuming, retrying, closing or reopening agents, including bulk actions. Applies immediately to all projects in this browser at this server address; not part of saved configurations.</p><p id="preferences-status" role="status"></p></div></section>
+      <section class="panel preference-panel" aria-labelledby="server-settings-title"><div class="panel-head"><h2 id="server-settings-title">Server settings</h2><button type="submit" form="server-settings-form" class="small" disabled>Save server settings</button></div><form class="preference-body" id="server-settings-form"><p>Applies to this installation across all projects, independently of project configurations.</p><div class="form-grid"><label>Provider usage check interval (seconds)<input type="number" name="usage_poll_secs" min="15" max="3600" step="1" required disabled><span>Default 120. Account checks do not run model turns; reported reset times can trigger earlier checks.</span></label><label>Metrics sampling interval (seconds)<input type="number" name="metrics_sample_secs" min="1" max="3600" step="1" required disabled><span>Default 5. Historical samples record changes; this does not delay live accounting or subscriptions.</span></label></div><p id="server-settings-status" role="status">Open Application settings to load server settings.</p><button type="button" class="small" id="server-settings-reset" disabled>Reset draft</button></form></section>
+    </section>
+    <section class="page" id="page-storage" aria-labelledby="storage-page-title">
+      <div class="page-heading"><div><h1 id="storage-page-title">Storage &amp; archives</h1><p class="page-description">Measure disk usage, manage captured files and move project snapshots.</p></div></div>
+      <section class="panel preference-panel" id="storage-panel" aria-labelledby="storage-title" aria-busy="false"><div class="panel-head"><h2 id="storage-title">Storage</h2><button type="button" class="small" id="storage-calculate">Calculate disk usage</button></div><div class="preference-body"><p>Allocated disk space in acom’s data directory, calculated only on request. Project files and native Claude/Codex histories elsewhere are not scanned. Files may change during or after calculation.</p><p id="storage-scope"></p><p id="storage-status" role="status" aria-label="Disk usage calculation">Not calculated yet.</p><dl class="details" id="storage-report" hidden><dt data-storage-project id="storage-project-label">This project’s total</dt><dd id="storage-project" data-storage-project></dd><dt data-storage-project>Project core data</dt><dd id="storage-project-core" data-storage-project></dd><dt data-storage-project>Project output logs</dt><dd id="storage-project-logs" data-storage-project></dd><dt data-storage-project>Project metric history</dt><dd id="storage-project-metrics" data-storage-project></dd><dt data-storage-project>Project native session copies</dt><dd id="storage-project-native" data-storage-project></dd><dt>All projects’ output logs</dt><dd id="storage-all-projects"></dd><dt>All core databases</dt><dd id="storage-database"></dd><dt>All metric history</dt><dd id="storage-metrics"></dd><dt>All native session copies</dt><dd id="storage-native"></dd><dt>Recoverable trash</dt><dd id="storage-trash"></dd><dt>Other / unassigned data</dt><dd id="storage-other"></dd><dt>Total acom data</dt><dd id="storage-total"></dd><dt>Data directory</dt><dd id="storage-home"></dd><dt>Last calculation</dt><dd id="storage-scanned"></dd></dl></div></section>
+      <section class="panel preference-panel"><div class="preference-body" id="project-data-host"></div></section>
+    </section>
+    <section class="page" id="page-usage" aria-labelledby="usage-page-title">
+      <div class="page-heading"><div><h1 id="usage-page-title">Usage history</h1><p class="page-description">Explore project tokens and account observations. Historical data loads on request.</p></div></div>
+      <div id="overview-history-host"></div>
     </section>
   </main>
     </div>
@@ -673,12 +754,23 @@
     </form>
   </dialog>
 
-  <dialog id="agent-dialog" aria-labelledby="agent-title"><form method="dialog"><h2 id="agent-title">Agent</h2><p class="meta" id="agent-detail-status" role="status"></p><dl class="details" id="agent-details"></dl><div class="coordination-warning" id="agent-coordination-warning" hidden></div><details id="agent-subscriptions"><summary>Subscriptions &amp; deferred waits <span class="meta" id="agent-subscription-count"></span></summary><div id="agent-subscription-items" class="activity"></div><p class="inline-error" id="agent-subscriptions-error" role="status" hidden></p><button type="button" class="small" id="subscriptions-more" hidden>Load more subscriptions</button></details><details id="agent-diagnostics"><summary>Coordination warnings</summary><div id="agent-diagnostics-items" class="activity"></div><p class="inline-error" id="agent-diagnostics-error" role="status" hidden></p><button type="button" class="small" id="diagnostics-older" hidden>Load older warnings</button></details><details id="agent-permissions"><summary>Delegated controls</summary><p class="meta">No access is granted by default. Rules authorize acom controls, not OS isolation. Helpers do not inherit rules; replacements do.</p><div id="permission-rules"></div><p id="permission-status" class="meta" role="status"></p><div class="filter-actions"><button type="button" id="permission-add">Add rule</button><button type="button" id="permission-revoke">Revoke all</button><button type="button" id="permission-reset">Reset draft</button><button type="button" id="permission-save">Save permissions</button></div></details><div id="agent-config"></div><details id="agent-lifecycle"><summary>Lifecycle changes</summary><div id="agent-lifecycle-items" class="activity"></div><p class="inline-error" id="agent-lifecycle-error" role="status" hidden></p><button type="button" class="small" id="lifecycle-older" hidden>Load older changes</button></details><div id="agent-history-host"></div><h3>Recent activity</h3><button type="button" class="small" id="log-older" hidden>Load older activity</button><pre class="agent-log" id="agent-log" role="region" aria-label="Agent output log" tabindex="0"></pre><div class="dialog-actions"><button value="cancel" formnovalidate>Close</button></div></form></dialog>
+  <dialog id="agent-dialog" aria-labelledby="agent-title"><form method="dialog">
+    <h2 id="agent-title">Agent</h2><p id="agent-identity" class="meta"></p><p class="meta" id="agent-detail-status" role="status"></p>
+    <div id="agent-tabs" aria-label="Agent sections"></div>
+    <div id="agent-details" class="agent-sections">
+      <section id="agent-section-overview"><h3>Overview</h3><dl class="details" data-agent-fields="overview"></dl><div class="coordination-warning" id="agent-coordination-warning" hidden></div></section>
+      <section id="agent-section-activity" hidden><h3>Recent activity</h3><button type="button" class="small" id="log-older" hidden>Load older activity</button><pre class="agent-log" id="agent-log" role="region" aria-label="Agent output log" tabindex="0"></pre><details id="agent-lifecycle"><summary>Lifecycle changes</summary><div id="agent-lifecycle-items" class="activity"></div><p class="inline-error" id="agent-lifecycle-error" role="status" hidden></p><button type="button" class="small" id="lifecycle-older" hidden>Load older changes</button></details></section>
+      <section id="agent-section-usage" hidden><h3>Token usage</h3><dl class="details" data-agent-fields="usage"></dl><div id="agent-history-host"></div></section>
+      <section id="agent-section-coordination" hidden><h3>Coordination</h3><dl class="details" data-agent-fields="coordination"></dl><details id="agent-subscriptions"><summary>Subscriptions &amp; deferred waits <span class="meta" id="agent-subscription-count"></span></summary><div id="agent-subscription-items" class="activity"></div><p class="inline-error" id="agent-subscriptions-error" role="status" hidden></p><button type="button" class="small" id="subscriptions-more" hidden>Load more subscriptions</button></details><details id="agent-diagnostics"><summary>Coordination warnings</summary><div id="agent-diagnostics-items" class="activity"></div><p class="inline-error" id="agent-diagnostics-error" role="status" hidden></p><button type="button" class="small" id="diagnostics-older" hidden>Load older warnings</button></details></section>
+      <section id="agent-section-configuration" hidden><div id="agent-config"></div><details id="agent-permissions"><summary>Delegated controls</summary><p class="meta">No access is granted by default. Rules authorize acom controls, not OS isolation. Helpers do not inherit rules; replacements do.</p><div id="permission-rules"></div><p id="permission-status" class="meta" role="status"></p><div class="filter-actions"><button type="button" id="permission-add">Add rule</button><button type="button" id="permission-revoke">Revoke all</button><button type="button" id="permission-reset">Reset draft</button><button type="button" id="permission-save">Save permissions</button></div></details><h3>Session details</h3><dl class="details" data-agent-fields="configuration"></dl></section>
+    </div>
+  </form></dialog>
   <dialog id="record-dialog" aria-labelledby="record-title"><form method="dialog"><h2 id="record-title">Full record</h2><pre class="record-text" id="record-content"></pre><div class="dialog-actions"><button>Close</button></div></form></dialog>
   <div class="toast" id="toast" role="status" aria-live="polite" aria-atomic="true"></div>
 
   <dialog id="message-search-dialog" aria-labelledby="message-search-title"><form id="message-search-form"><h2 id="message-search-title">Search messages</h2><div class="form-grid"><label>Find<select name="mode"><option value="text">Text</option><option value="id">Exact message ID</option></select></label><label>Scope<select name="scope"><option value="all">All threads in this project</option><option value="thread">Current thread</option></select></label><label class="wide">Search<input type="search" name="query" required maxlength="4096" placeholder="Literal text, including code"></label></div><details><summary>More search filters</summary><div class="form-grid"><label>Sender ID<input type="number" name="sender" min="0" step="1" placeholder="Any sender (0 is you)"></label><label>Thread IDs<input name="threads" placeholder="All threads, or IDs like 2,7"></label><label>From (local time)<input type="datetime-local" name="from" step="1"></label><label>To (local time)<input type="datetime-local" name="to" step="1"></label></div></details><div class="actions" style="margin-top:12px"><button type="submit" class="primary">Search</button><button type="button" data-close-search>Close</button></div><p class="meta launch-project" id="message-search-status" role="status">Search complete stored history. Previews do not mark messages read.</p></form><div id="message-search-results" role="region" aria-label="Message search results" tabindex="0"></div><div class="actions"><button type="button" id="message-search-previous" hidden>Newer results</button><button type="button" id="message-search-more" hidden>Older results</button></div></dialog>
   <script src="/assets/markdown-it-15.0.3.min.js" integrity="sha384-ARStLecQmtLYjBgfD3+w+irhiSoLTnFk/ne6c0gRWQKQtC9791ZLMQ9D3OaBISt3"></script>
+  <script src="/assets/ui-navigation.js"></script>
   <script src="/assets/charts.js"></script>
   <script src="/assets/project-data.js"></script>
   <script>
@@ -1276,7 +1368,7 @@
       syncSettings(initial);
       await Promise.all([
         state.selectedThread && $('#page-threads').classList.contains('active') ? refreshThread(false) : Promise.resolve(),
-        $('#page-settings').classList.contains('active') ? loadServerSettings() : Promise.resolve(),
+        $('#page-application').classList.contains('active') ? loadServerSettings() : Promise.resolve(),
         details,
       ]);
     }
@@ -1287,7 +1379,7 @@
       if(!window.acomProjectData?.mount)return;
       const project=state.selectedProject,projectInfo=state.projects.find(item=>item.id===project)||null;
       const context={request:api,project,projectInfo,setText,beforeExport:flushProjectDrafts,readReceipt:(path,current)=>record(path,undefined,current),
-        current:()=>project===state.selectedProject&&$('#page-settings').classList.contains('active'),
+        current:()=>project===state.selectedProject&&$('#page-storage').classList.contains('active'),
         onChanged:()=>refresh()};
       if(!projectDataPanel)projectDataPanel=window.acomProjectData.mount($('#project-data-host'),context);
       else projectDataPanel.updateContext(context);
@@ -1297,8 +1389,8 @@
       if(!window.acomCharts?.createPanel)return;
       for(const [hostId,agent] of [['overview-history-host',null],['agent-history-host',selectedAgent]]) {
         const host=document.getElementById(hostId),project=state.selectedProject,request=agentRequest;
-        const context={request:api,project,agent,projects:state.projects.map(({id,name,imported_at})=>({id,name,imported_at})),
-          current:()=>project===state.selectedProject&&(hostId==='overview-history-host'?$('#page-overview').classList.contains('active'):agent!=null&&agent===selectedAgent&&request===agentRequest&&$('#agent-dialog').open),
+        const context={request:api,project,agent,standalone:true,projects:state.projects.map(({id,name,imported_at})=>({id,name,imported_at})),
+          current:()=>project===state.selectedProject&&(hostId==='overview-history-host'?$('#page-usage').classList.contains('active'):agent!=null&&agent===selectedAgent&&request===agentRequest&&$('#agent-dialog').open&&!$('#agent-section-usage').hidden),
           loadProjects:async()=>{await loadCollection('projects',true);return state.projects.map(({id,name,imported_at})=>({id,name,imported_at}));}};
         if(!historyPanels.has(hostId))historyPanels.set(hostId,window.acomCharts.createPanel(host,context));
         else historyPanels.get(hostId).updateContext(context);
@@ -2293,12 +2385,12 @@
     }
 
     async function refreshAgentDetails() {
-      const id = selectedAgent, request = agentRequest, project=state.selectedProject;
+      const id = selectedAgent, request = agentRequest, project=state.selectedProject, section=agentTabs.selected;
       if (id == null || !$('#agent-dialog').open || agentLoading === request) return;
       agentLoading = request;
       try {
         const current = () => request === agentRequest && id === selectedAgent && $('#agent-dialog').open;
-        const [a, log] = await Promise.all([record(projectPath(`/agents/${id}`,project), undefined, current), loadAgentLog(id, request)]);
+        const [a, log] = await Promise.all([record(projectPath(`/agents/${id}`,project), undefined, current), !$('#agent-section-activity').hidden ? loadAgentLog(id, request) : null]);
         if (request !== agentRequest || id !== selectedAgent || !$('#agent-dialog').open) return;
         rememberWaiting(a);
         for (const summary of [state.agents.find(item => item.id === id), state.agentBrowser.find(item => item.id === id)]) if (summary?.truncated && a.project === state.selectedProject) {
@@ -2307,9 +2399,12 @@
             model_unavailable:/model.*(not supported|not available|not found)|not supported.*account/i.test(a.problem || '')});
           delete summary.truncated; renderAgents();
         }
-        setText($('#agent-title'), `${a.name} · #${a.id}`);
+        setText($('#agent-title'), `${a.name || 'Agent'} · #${a.id}`);
+        $('#agent-dialog').dataset.agentState=a.state;
+        setText($('#agent-identity'),[a.state,a.harness,a.running_configuration?.model||a.model].filter(Boolean).join(' · '));
         const display = (key, value) => key === 'launched_by' ? who(value) : key.endsWith('_at') ? when(value) : value ?? '—';
-        const fields = Object.entries(a).filter(([k,v]) => !['retry','continuation','replacement','replacement_request','replacement_start','replacement_pending','replacement_start_pending','running_configuration','stopping','waiting','is_waiting','has_diagnostics','subscriptions','diagnostics','total_tokens','fresh_in','cache_write','cache_read','output','token_usage_state','token_usage_updated_at','token_usage_last_total'].includes(k) && !Array.isArray(v) && (v == null || typeof v !== 'object')).map(([key,value]) => ({key,label:['model','effort'].includes(key) ? `next-turn ${key}` : key.replaceAll('_',' '),content:esc(display(key, value))}));
+        const fieldOrder=['state','status','status_text','task','group','harness','problem','subscription_start_error','failure_kind','pause_reason','launched_by','launched_at','paused_at','ended_at','wake_queued_at','wake_reason','last_output_at','turns','context','context_tokens','context_updated_at','model','effort','limits','id','name','project','project_name','project_path','session','session_id','pid','conversation_history','output_log','raw_log'];
+        const fields = Object.entries(a).filter(([k,v]) => fieldOrder.includes(k) && (!['problem','subscription_start_error','failure_kind','pause_reason','paused_at','ended_at','wake_queued_at','wake_reason'].includes(k) || v!=null&&v!=='') && !Array.isArray(v) && (v == null || typeof v !== 'object')).sort(([a],[b])=>fieldOrder.indexOf(a)-fieldOrder.indexOf(b)).map(([key,value]) => ({key,label:['model','effort'].includes(key) ? `next-turn ${key}` : key.replaceAll('_',' '),content:esc(display(key, value))}));
         fields.push({key:'token_usage',label:'Token usage',content:tokenUsageState(a)}, {key:'total_tokens',label:'Total tokens',content:tokenTotal(a)}, ...[['fresh_in','Fresh input'],['cache_write','Cache writes'],['cache_read','Cache reads'],['output','Output']].map(([key,label]) => ({key,label,content:tokenField(a,key,label)})));
         if (a.waiting) fields.push({key:'waiting',label:'waiting',content:waitingDescription(a)});
         const subscriptions = a.subscriptions || {active:0,pending:0};
@@ -2358,19 +2453,23 @@
         if ($('#save-agent-config')) $('#save-agent-config').disabled = blocked || configRoot.dataset.saving === 'true';
         const el = $('#agent-log'), text = formatAgentLog(log?.text || '') || 'No activity yet';
         const selectingLog = hasSelectedText(el);
-        if (el.textContent !== text && !selectingLog) {
+        if (log && el.textContent !== text && !selectingLog) {
           const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 20;
           const top = el.scrollTop;
           el.textContent = text;
           el.scrollTop = atBottom ? el.scrollHeight : top;
         }
-        setText($('#agent-detail-status'), `Live · refreshed ${new Date().toLocaleTimeString()}`);
-        await Promise.all([$('#agent-lifecycle').open ? loadAgentLifecycle(id, request) : null, $('#agent-diagnostics').open ? loadAgentDiagnostics(id, request) : null, $('#agent-subscriptions').open ? loadAgentSubscriptions(id, request) : null, $('#agent-permissions').open ? loadPermissions(id,request) : null,$('#agent-threads').open?loadAgentThreads():null]);
+        setText($('#agent-detail-status'), 'Live updates');
+        $('#agent-detail-status').title=`Last refreshed ${new Date().toLocaleTimeString()}`;
+        await Promise.all([agentPanelOpen('lifecycle') ? loadAgentLifecycle(id, request) : null, agentPanelOpen('diagnostics') ? loadAgentDiagnostics(id, request) : null, agentPanelOpen('subscriptions') ? loadAgentSubscriptions(id, request) : null, agentPanelOpen('permissions') ? loadPermissions(id,request) : null,agentPanelOpen('threads')?loadAgentThreads():null]);
       } catch (error) {
         if (request === agentRequest && $('#agent-dialog').open) setText($('#agent-detail-status'), `Updates unavailable: ${error.message}. Retrying automatically.`);
-      } finally { if (agentLoading === request) agentLoading = null; }
+      } finally {
+        if(agentLoading===request){agentLoading=null;if(id===selectedAgent&&request===agentRequest&&$('#agent-dialog').open&&section!==agentTabs.selected)refreshAgentDetails();}
+      }
     }
 
+    const agentPanelOpen = id => { const node=$(`#agent-${id}`);return node.open&&!node.closest('[role=tabpanel]').hidden; };
     let logLoading = null;
     async function loadAgentLifecycle(id, request, older = false) {
       return loadAgentHistory(id, request, older, false);
@@ -2381,7 +2480,7 @@
     async function loadAgentHistory(id, request, older, diagnostics) {
       const project=state.selectedProject;
       const key = diagnostics ? 'diagnostics' : 'lifecycle', kind = diagnostics ? 'coordination.suspected-loop' : 'agent.state';
-      const current = () => id === selectedAgent && request === agentRequest && $('#agent-dialog').open && $(`#agent-${key}`).open;
+      const current = () => id === selectedAgent && request === agentRequest && $('#agent-dialog').open && agentPanelOpen(key);
       if (!current() || (diagnostics ? diagnosticsLoading : lifecycleLoading)?.request === request) return;
       const flight = {id,request}; if (diagnostics) diagnosticsLoading=flight; else lifecycleLoading=flight;
       $(`#${key}-older`).disabled = true;
@@ -2425,7 +2524,7 @@
     }
     async function loadAgentSubscriptions(id, request, more = false) {
       const project=state.selectedProject;
-      const current = () => id === selectedAgent && request === agentRequest && $('#agent-dialog').open && $('#agent-subscriptions').open;
+      const current = () => id === selectedAgent && request === agentRequest && $('#agent-dialog').open && agentPanelOpen('subscriptions');
       if (!current() || subscriptionsLoading?.request === request) return;
       const flight = {id,request}; subscriptionsLoading=flight; $('#subscriptions-more').disabled=true;
       try {
@@ -2506,7 +2605,7 @@
     }
     async function loadPermissions(id, request) {
       const project=state.selectedProject, entry=permissionEntry(id,project);
-      const current=()=>project===state.selectedProject&&id===selectedAgent&&request===agentRequest&&$('#agent-dialog').open&&$('#agent-permissions').open;
+      const current=()=>project===state.selectedProject&&id===selectedAgent&&request===agentRequest&&$('#agent-dialog').open&&agentPanelOpen('permissions');
       if (!current()||entry.loading?.request===request||entry.saving) return;
       const flight={request};entry.loading=flight;permissionControls();
       try {
@@ -2610,6 +2709,12 @@
       }
     }
 
+    function agentFieldRoot(key) {
+      const section = ['token_usage','total_tokens','fresh_in','cache_write','cache_read','output','context','context_tokens','context_updated_at','turns'].includes(key) ? 'usage'
+        : ['locks','lost_locks'].includes(key) ? 'coordination'
+        : ['id','name','project','project_name','project_path','model','effort','limits','session','session_id','pid','conversation_history','output_log','raw_output_log','raw_log','log_path'].includes(key) ? 'configuration' : 'overview';
+      return $(`[data-agent-fields="${section}"]`);
+    }
     function updateAgentDetails(fields) {
       const root = $('#agent-details');
       const existing = new Map([...root.querySelectorAll('dt')].map(term => [term.dataset.key, [term, term.nextElementSibling]]));
@@ -2617,7 +2722,7 @@
         let pair = existing.get(key);
         if (!pair) {
           pair = [document.createElement('dt'),document.createElement('dd')];
-          pair[0].dataset.key = key; pair[0].textContent = label; root.append(...pair);
+          pair[0].dataset.key = key; pair[0].textContent = label; agentFieldRoot(key).append(...pair);
         }
         deferredRemovals.delete(pair[0]);
         if (!pair[1].querySelector('.detail-value')) {
@@ -2693,7 +2798,7 @@
       const config = state.configs.find(c => c.id === state.editor.config);
       const usedBy = (config?.projects || []).map(id => {
         const p = state.projects.find(p => p.id === id);
-        return p?.name ? `${p.name} (#${id})` : `#${id}`;
+        return p?.name || id;
       });
       const configControls = `<p class="launch-project" id="config-applied">${esc(appliedConfigText())}</p><div class="form-grid"><label>Select configuration <select id="config-select">${state.configs.map(c => `<option value="${c.id}" ${c.id === state.editor.config ? 'selected' : ''}>${esc(c.name || `Config #${c.id}`)}</option>`).join('')}${state.editor.project == null ? '' : `<option value="custom" ${state.editor.config == null ? 'selected' : ''}>Custom</option>`}</select></label>
         ${config && config.id !== 'default' ? `<label>Config name <input name="config_name" value="${esc(config.name)}" required></label>` : '<span></span>'}</div>
@@ -2709,11 +2814,12 @@
         <div class="wide"><label>Allowed efforts</label><div class="effort-options">${[...new Set([...(name === 'claude' ? ['low', 'medium', 'high', 'xhigh', 'max'] : ['low', 'medium', 'high', 'xhigh', 'max', 'ultra']), ...h.efforts])].map(x => `<label><input type="checkbox" name="allowed_effort" value="${esc(x)}" ${h.efforts.includes(x) ? 'checked' : ''}>${esc(x)}</label>`).join('')}</div></div>
         <label class="wide">Extra launch flags <input name="flags" value="${esc(flagsText(h.flags || []))}"><span>Separate arguments with spaces; double-quote values containing spaces.</span></label>
       </div></div>`).join('');
-      const limit = (label, path, value) => `<div class="limit-row" data-limit="${esc(path)}"><strong>${esc(label)}</strong><label>Soft <input type="number" name="soft" aria-label="${esc(label)} soft limit" value="${value?.soft ?? ''}" min="0" ${path.startsWith('usage.') ? 'max="100" step="any"' : ''} placeholder="no limit"></label><label>Hard <input type="number" name="hard" aria-label="${esc(label)} hard limit" value="${value?.hard ?? ''}" min="0" ${path.startsWith('usage.') ? 'max="100" step="any"' : ''} placeholder="no limit"></label></div>`;
+      const limit = (label, path, value) => `<div class="limit-row" data-limit="${esc(path)}"><strong>${esc(label)}</strong><label><span class="limit-caption">Soft</span><input type="number" name="soft" aria-label="${esc(label)} soft limit" value="${value?.soft ?? ''}" min="0" ${path.startsWith('usage.') ? 'max="100" step="any"' : ''} placeholder="no limit"></label><label><span class="limit-caption">Hard</span><input type="number" name="hard" aria-label="${esc(label)} hard limit" value="${value?.hard ?? ''}" min="0" ${path.startsWith('usage.') ? 'max="100" step="any"' : ''} placeholder="no limit"></label></div>`;
       const capital = name => name.charAt(0).toUpperCase() + name.slice(1);
       const per = Object.entries(s.limits?.active_per_harness || {}).map(([n, v]) => limit(`${capital(n)} active agents`, `active_per_harness.${n}`, v)).join('');
       const usage = [['claude','five_hour','Claude 5-hour'],['claude','seven_day','Claude weekly'],['claude','seven_day_fable','Claude Fable weekly'],['codex',null,'Codex']].map(([p,w,label]) => limit(`${label} subscription %`, `usage.${w ? `claude_${w}` : p}`, usageLimit(s.limits?.usage || {},p,w))).join('');
-      $('#settings-form').innerHTML = `${configControls}<h3>Harnesses</h3>${harnesses}<h3>Limits <span class="meta">· per project, no combined cap</span></h3><p class="meta launch-project">Subscription usage is account-wide; these thresholds only act on this project's agents.</p>${limit('Active agents', 'active', s.limits?.active)}${per}${usage}${limit('Context tokens', 'context', s.limits?.context)}
+      const settingsNavigation=$('#settings-jump'); settingsNavigation.remove();
+      $('#settings-form').innerHTML = `${configControls}<h3>Harnesses</h3>${harnesses}<h3>Limits <span class="meta">· per project, no combined cap</span></h3><p class="meta launch-project">Subscription usage is account-wide; these thresholds only act on this project's agents. Empty fields mean no limit.</p><div class="limit-heading" aria-hidden="true"><span>Limit</span><span>Soft</span><span>Hard</span></div>${limit('Active agents', 'active', s.limits?.active)}${per}${usage}${limit('Context tokens', 'context', s.limits?.context)}
         <h3>Locks</h3><label style="max-width:300px">Maximum lock TTL (seconds) <input type="number" name="max_lock_ttl_secs" min="1" max="4294967295" step="1" required value="${s.max_lock_ttl_secs}"></label><p class="meta launch-project">Every acquisition and renewal has a timed expiry; omitted TTL uses this maximum. Larger TTLs are rejected. Lowering the maximum shortens existing leases. Every pause stops the agent's processes, then releases its locks.</p>
         <h3>Recovery</h3><label class="inline-check"><input type="checkbox" name="auto_resume" ${s.auto_resume ? 'checked' : ''}> Auto-resume after usage is confirmed available (including harness subscription stops)</label>
         <h3>Behavior</h3><label><span><input type="checkbox" name="done_closes" ${s.done_closes ? 'checked' : ''} style="width:auto"> Close agents when they mark done</span><span>Closed agents require explicit Reopen; messages wait in their inbox. Turn this off to let finished agents wake for new messages.</span></label>
@@ -2724,6 +2830,7 @@
         <div id="retry-rules">${Object.entries(s.crash_retries || {}).map(([source,rule]) => retryRule(source,rule)).join('')}</div><button type="button" id="add-retry-rule">Add retry rule</button>
         <details data-prompt-editor><summary>Prompt guidance (advanced)</summary><p class="meta launch-project">These are literal text blocks, not templates. Nothing is substituted, even if you type {task} or {updates}. Identity, task, guide, updates and interruption warnings are always supplied separately by the server.</p>${['launch','wake','resume'].map(name=>`<label style="margin-top:12px">${capital(name)} guidance <textarea rows="3" name="prompt_${name}">${esc(s.prompts?.[name] ?? '')}</textarea></label>`).join('')}</details>
         <p class="meta launch-project">Permission flags apply to new turns. The default bypasses approvals and sandbox restrictions; only launch agents in projects you trust.</p>`;
+      $('#settings-form').prepend(settingsNavigation);
       organizeSettings();
       $('#settings-form').querySelectorAll('[data-harness]').forEach(syncHarnessChoices);
       $('#retry-rules').querySelectorAll('[data-retry-rule]').forEach(root => syncRetryChoices(root));
@@ -2734,23 +2841,33 @@
       updatePaging();
     }
 
+    let settingsTabs;
     function organizeSettings() {
-      const form = $('#settings-form'), nodes = [...form.childNodes];
-      let section = document.createElement('section');
-      section.className = 'settings-section'; section.id = 'settings-configuration';
-      const links = [{id:section.id, title:'Configuration'}];
-      form.append(section);
-      for (const node of nodes) {
-        if (node.nodeName === 'H3') {
-          const title = node.childNodes[0].textContent.trim();
-          section = document.createElement('section'); section.className = 'settings-section';
-          section.id = 'settings-' + title.toLowerCase().replace(/[^a-z0-9]+/g,'-');
-          links.push({id:section.id, title}); form.append(section);
+      const selected=settingsTabs?.selected;
+      const form=$('#settings-form'),nodes=[...form.childNodes].filter(node=>node.id!=='settings-jump');
+      const selection=document.createElement('section');selection.className='config-selection';form.append(selection);
+      const sections=document.createElement('div');sections.className='settings-content';form.append(sections);
+      const groups={Harnesses:['models','Models & providers'],Limits:['limits','Limits'],Locks:['behavior','Locks & behavior'],Behavior:['behavior','Locks & behavior'],Recovery:['recovery','Recovery'],'Crash recovery':['recovery','Recovery'],'Prompt guidance':['prompts','Prompt guidance']};
+      let section=selection;const items=[];
+      for(const node of nodes) {
+        if(node.nodeName==='H3'||node.matches?.('[data-prompt-editor]')) {
+          const title=node.nodeName==='H3'?node.childNodes[0].textContent.trim():'Prompt guidance';
+          const [id,label]=groups[title];
+          section=items.find(item=>item.id===id)?.panel;
+          if(!section){section=document.createElement('section');section.className='settings-section';section.id='settings-'+id;sections.append(section);items.push({id,label,panel:section});}
+          if(title==='Harnesses')node.textContent=label;
         }
-        section.append(node);
+        if(node.matches?.('[data-prompt-editor]')) {
+          const heading=document.createElement('h3');heading.textContent='Prompt guidance';section.append(heading,...[...node.children].filter(child=>child.tagName!=='SUMMARY'));node.remove();
+        } else section.append(node);
       }
-      setHTML($('#settings-jump'), links.map(link => `<a href="#${link.id}">${esc(link.title)}</a>`).join(''));
+      selection.after($('#settings-jump'));
+      settingsTabs=window.acomNavigation.tabs($('#settings-jump'),items,{selected});
     }
+    window.acomNavigation.revealInvalid($('#settings-form'),control=>{
+      const panel=control.closest('.settings-section');
+      if(panel)settingsTabs?.select(panel.id.replace('settings-',''));
+    });
     function splitList(value) { return value.split(',').map(x => x.trim()).filter(Boolean); }
     function flagsText(flags) {
       return flags.map(x => !x || /[\s"\\]/.test(x) ? JSON.stringify(x) : x).join(' ');
@@ -3281,7 +3398,7 @@
       if (saveAgentConfig) {
         const root = $('#agent-config'), model = $('[name=agent_model]', root);
         const session = root._configurationSession,project=state.selectedProject,agent=selectedAgent,agentRevision=agentRequest;
-        if (!$('#agent-dialog form').reportValidity()) return;
+        if (![...root.querySelectorAll('input,select,textarea')].every(control=>control.reportValidity())) return;
         if (root.dataset.configurationBlocked === 'true') return;
         root.dataset.saving = 'true'; saveAgentConfig.disabled = true;
         try {
@@ -3324,15 +3441,19 @@
       }
       const page = event.target.closest('[data-page]');
       if (page) {
+        const previous=$('.page.active');
+        if(previous)previous._scrollTop=window.scrollY;
         document.querySelectorAll('[data-page]').forEach(x => {
           x.classList.toggle('active', x === page);
           if (x === page) x.setAttribute('aria-current', 'page'); else x.removeAttribute('aria-current');
         });
         document.querySelectorAll('.page').forEach(x => x.classList.toggle('active', x.id === `page-${page.dataset.page}`));
-        setText($('#current-view'), page.textContent.trim().split(' ')[0]);
+        setText($('#current-view'), page.dataset.page==='application'?'Application settings':page.dataset.page==='storage'?'Storage & archives':page.dataset.page==='settings'?'Project settings':page.dataset.page==='usage'?'Usage history':page.textContent.trim().split(' ')[0]);
+        window.scrollTo({top:$(`#page-${page.dataset.page}`)._scrollTop||0,behavior:'instant'});
         if (compactNavigation.matches) { applySidebar(true); $('#main-content').focus({preventScroll:true}); }
         if (page.dataset.page === 'threads' && state.selectedThread) { restoreThreadScroll(); await refreshThread(false); }
-        if (page.dataset.page === 'settings') await loadServerSettings();
+        if (page.dataset.page === 'application') await loadServerSettings();
+        syncHistoryPanels(); syncProjectDataPanel();
         return;
       }
       const thread = event.target.closest('[data-thread]');
@@ -3366,15 +3487,16 @@
         } else if (action.dataset.action === 'details') {
           selectedAgent = id; agentRequest++;
           agentThreads=null;$('#agent-threads').open=false;clearContent($('#agent-threads-items'));$('#agent-threads-count').textContent='';$('#agent-threads-more').hidden=true;$('#agent-threads-error').hidden=true;
-          agentLog = null;
+          agentLog = null; $('#agent-log').dataset.viewed='false';
           agentLifecycle = null; $('#agent-lifecycle').open=false; clearContent($('#agent-lifecycle-items')); $('#agent-lifecycle-error').hidden=true; $('#lifecycle-older').hidden=true;
           agentDiagnostics=null; $('#agent-diagnostics').open=false; clearContent($('#agent-diagnostics-items')); $('#agent-diagnostics-error').hidden=true; $('#diagnostics-older').hidden=true;
           agentSubscriptions=null; $('#agent-subscriptions').open=false; clearContent($('#agent-subscription-items')); $('#agent-subscriptions-error').hidden=true; $('#subscriptions-more').hidden=true;
           $('#agent-permissions').open=false;clearContent($('#permission-rules'));$('#permission-status').textContent='';
           $('#agent-subscription-count').textContent=''; clearContent($('#agent-coordination-warning')); $('#agent-coordination-warning').hidden=true;
-          $('#agent-title').textContent = `Agent #${id}`;
-          $('#agent-details').replaceChildren(); $('#agent-config').replaceChildren(); $('#agent-log').textContent = '';
+          $('#agent-title').textContent = `Agent #${id}`;$('#agent-identity').textContent='';
+          document.querySelectorAll('[data-agent-fields]').forEach(root=>clearContent(root)); $('#agent-config').replaceChildren(); $('#agent-log').textContent = '';
           $('#agent-detail-status').textContent = 'Loading…';
+          agentTabs.select('overview',{notify:false});
           openDialog($('#agent-dialog'));
           await refreshAgentDetails();
         } else if (['pause','resume','close','reopen'].includes(action.dataset.action)) {
@@ -3451,7 +3573,7 @@
       state.project = state.projects.find(p => p.id === state.selectedProject);
       clearTimeout(agentSearchTimer); agentSearchTimer = null; state.agentCounts = null;
       for (const key of ['agents', 'agentBrowser', 'threads', 'locks', 'activity']) state[key] = [];
-      resetThread(); $('#settings-form').replaceChildren(); render(); await refresh();
+      resetThread(); const navigation=$('#settings-jump'); navigation.remove(); $('#settings-form').replaceChildren(navigation); render(); await refresh();
     });
     $('#remove-project').addEventListener('click', async () => {
       const p = state.project;
@@ -3906,10 +4028,11 @@
       const busy = state.saving, loading = !!state.configLoading, readOnly = state.editor?.config === 'default';
       setText($('#settings-save-state'), busy ? 'Saving…' : loading ? 'Loading configuration…' : state.editor?.dirty ? 'Unsaved changes' : state.editor?.pending ? 'Selection not applied' : readOnly ? 'Default · read-only' : 'All changes saved');
       $('#settings-form').setAttribute('aria-busy', String(busy || loading));
-      $('#settings-form').querySelectorAll('input, select, textarea, button').forEach(el => el.disabled = busy || (loading && el.id !== 'config-select' && el.dataset.more !== 'configs') || (readOnly && !el.dataset.more && !['config-select','save-config-as'].includes(el.id)));
+      $('#settings-form').querySelectorAll('input, select, textarea, button').forEach(el => el.disabled = el.getAttribute('role')==='tab' ? false : busy || (loading && el.id !== 'config-select' && el.dataset.more !== 'configs') || (readOnly && !el.dataset.more && !['config-select','save-config-as'].includes(el.id)));
       $('[form="settings-form"]').disabled = busy || loading || !(state.editor?.dirty || state.editor?.pending);
       $('#config-form button.primary').disabled = busy || loading;
       const config = state.configs.find(c => c.id === state.editor?.config);
+      setText($('[form="settings-form"]'),state.editor?.pending&&!state.editor?.dirty?'Apply configuration':config&&config.id!=='default'?'Save shared configuration':'Save project settings');
       if ($('#remove-config')) $('#remove-config').disabled = busy || loading || !!config?.projects.length;
     }
     function setSettingsBusy(busy) {
@@ -3976,6 +4099,14 @@
         await saveConfig(new FormData(form).get('name').trim());
         if (submission.current()) { $('#config-dialog').close(); form.reset(); }
       } catch (error) { toast(error.message, true); }
+    });
+
+    const agentTabs=window.acomNavigation.tabs($('#agent-tabs'), ['overview','activity','usage','coordination','configuration'].map(id=>({id,label:id.charAt(0).toUpperCase()+id.slice(1),panel:$(`#agent-section-${id}`)})), {
+      onSelect:id=>{ $('.agent-sections').scrollTop=0; if(id==='activity'&&$('#agent-log').dataset.viewed!=='true'){ $('#agent-log').scrollTop=$('#agent-log').scrollHeight;$('#agent-log').dataset.viewed='true'; } refreshAgentDetails(); syncHistoryPanels(); }
+    });
+    window.acomNavigation.revealInvalid($('#agent-dialog form'),control=>{
+      const panel=control.closest('[role=tabpanel]');
+      if(panel)agentTabs.select(panel.id.replace('agent-section-',''));
     });
 
     resetThread();

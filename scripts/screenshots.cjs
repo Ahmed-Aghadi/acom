@@ -125,11 +125,18 @@ async function main() {
     assert.equal(await page.locator('#agents [data-agent]').count(), 4);
     assert.equal(await page.locator('#usage').innerText().then(text => (text.match(/unknown/g) || []).length), 4);
     assert.doesNotMatch(await page.locator('body').innerText(), /\/home\/|\/tmp\/acom-/);
-    const images = path.resolve(__dirname, '../docs/images');
+    const images = process.env.ACOM_SCREENSHOT_DIR || path.resolve(__dirname, '../docs/images');
     fs.mkdirSync(images, { recursive: true });
     await page.setViewportSize({ width: 1600, height: await page.evaluate(() => document.documentElement.scrollHeight) });
     await page.screenshot({ path: path.join(images, 'overview.png'), fullPage: true, animations: 'disabled' });
     await page.setViewportSize({ width: 1600, height: 1000 });
+    await page.locator('[data-agent="1"] [data-action=details]').click();
+    await page.locator('#agent-field-task').waitFor();
+    await page.locator('#agent-dialog').screenshot({path:path.join(images,'agent.png'),animations:'disabled'});
+    await page.locator('[data-close=agent-dialog]').click();
+    await page.locator('[data-page=settings]').click();
+    await page.locator('#settings-jump-limits').click();
+    await page.screenshot({path:path.join(images,'settings.png'),fullPage:true,animations:'disabled'});
     await page.locator('[data-page="threads"]').click();
     await page.locator('[data-thread-filter="all"]').click();
     await page.locator('[data-thread="1"]').click();
@@ -157,7 +164,7 @@ async function main() {
     for (const dir of [path.join(runtimeHome, 'logs'), env.CODEX_HOME, env.CLAUDE_CONFIG_DIR]) {
       assert.ok(!fs.existsSync(dir) || fs.readdirSync(dir).length === 0, `capture must not create harness logs or native files: ${dir}`);
     }
-    console.log(`Captured dark overview.png, threads.png and search.png in ${images}; sample fixture only, no provider turns.`);
+    console.log(`Captured dark overview.png, agent.png, settings.png, threads.png and search.png in ${images}; sample fixture only, no provider turns.`);
   } finally {
     try { if (browser) await browser.close(); }
     finally {

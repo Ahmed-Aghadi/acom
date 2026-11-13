@@ -26,11 +26,21 @@ acom serve
 Open <http://127.0.0.1:7400/>. Use `acom serve --port 7401` for another port.
 
 1. **Add a project.** Choose the folder where agents should work.
-2. **Review Settings.** New projects use read-only **Default**. Choose **Custom** or **Save as new config** to edit settings. **Save** applies your changes or selected configuration.
+2. **Review Settings.** New projects use read-only **Default**. Choose **Custom** or **Save as new config** to edit settings. **Apply configuration** applies a selection. Saving an edited shared configuration affects every project using it.
 3. **Launch an agent.** Choose an installed provider, a model your account can use, an effort level and a task. Catalog entries are not account-access checks.
-4. **Follow the work.** Overview groups agents and shows their state, status and usage. **Details** opens their task, activity, configuration and current threads.
+4. **Follow the work.** Overview groups agents and shows their state, status and usage. **Details** separates their overview, activity, usage, coordination and configuration.
 
 Agents receive their identity, task, limits and the built-in [agent guide](src/guide.md). One server manages all your projects, each with its own agents, threads, locks and settings.
+
+## Workspace
+
+**Settings** edits the selected project's configuration, with sections for models, limits, locks and behavior, recovery, and prompt guidance. **Application settings** holds installation-wide check intervals and browser preferences. **Storage & archives** handles disk usage and project snapshots separately.
+
+![Project settings with explicit shared configuration scope and section navigation](docs/images/settings.png)
+
+Agent **Details** opens on its overview. Switch sections to inspect output, token history, threads and subscriptions, or edit its next-turn configuration and delegated controls. The header and close button stay accessible while content scrolls. **Usage history** in the sidebar explores project and account metrics; storage maintenance stays under **Manage stored history**.
+
+![Agent details with separate sections for activity, usage, coordination and configuration](docs/images/agent.png)
 
 ## Conversations
 
@@ -78,7 +88,7 @@ Reported tokens and context appear alongside activity. Historical charts support
 
 acom stores state under `~/.acom`; set `ACOM_HOME` for an isolated installation. Projects have stable UUIDs and independent data directories; numeric agent, thread and message IDs may overlap between projects. Shared configurations and account observations live separately. No acom runtime state is written into your project source folder.
 
-**Settings → Storage** calculates disk usage on demand. Optional metric history can be cleared or downsampled separately from core accounting. Project export/import uses uncompressed `.tar` snapshots, including applied settings and server-saved drafts, with optional captured logs and native transcripts. Imports start no agents and do not overwrite existing projects. Archives contain private data; keep them private.
+**Storage & archives** calculates disk usage on demand. Optional metric history can be cleared or downsampled separately from core accounting. Project export/import uses uncompressed `.tar` snapshots, including applied settings and server-saved drafts, with optional captured logs and native transcripts. Imports start no agents and do not overwrite existing projects. Archives contain private data; keep them private.
 
 Ctrl-C or SIGTERM stops owned workers and tools, then releases their locks. Interrupted working turns become **restart-paused**; idle agents and existing pauses retain their state. Restarting the server does not resume interrupted turns automatically. Use **Resume restart-paused** when ready.
 

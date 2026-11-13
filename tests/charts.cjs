@@ -68,7 +68,7 @@ test('panel is lazy and bounded, merges explicit pages once, and does not poll w
     window.requests=[];window.panel=acomCharts.createPanel(document.querySelector('#chart'),{project:'project-a',projects:[{id:'project-a',name:'Sample'}],current:()=>true,request:async(path,options)=>{requests.push({path,options});const paging=new URL(path,'http://fixture').searchParams.has('cursor');return {items:paging?rows:rows.slice(0,1),summaries:[],next:paging?null:{page:1}};}});
   },[sample(1,Math.floor(Date.now()/1000)-30,'10'),sample(2,Math.floor(Date.now()/1000)-10,'20')]);
   assert.equal(await page.evaluate(()=>requests.length),0);
-  await page.locator('#chart summary').click();await page.waitForFunction(()=>document.querySelector('#chart p[role=status]').textContent.includes('1 stored envelopes'));
+  await page.locator('#chart > details > summary').click();await page.waitForFunction(()=>document.querySelector('#chart p[role=status]').textContent.includes('1 stored envelopes'));
   assert.equal(await page.evaluate(()=>requests.length),1);
   await page.getByRole('button',{name:'Load more',exact:true}).click();await page.waitForFunction(()=>document.querySelector('#chart p[role=status]').textContent.includes('2 stored envelopes'));
   await page.evaluate(()=>panel.refresh());assert.equal(await page.evaluate(()=>requests.length),2);
@@ -79,7 +79,7 @@ test('panel is lazy and bounded, merges explicit pages once, and does not poll w
 
 test('panel ignores stale project responses and recovers after becoming inactive during a request',async()=>browserTest(async page=>{
   await page.evaluate(()=>{window.pending=[];window.visible=true;window.panel=acomCharts.createPanel(document.querySelector('#chart'),{project:'project-a',projects:[{id:'project-a',name:'A'},{id:'project-b',name:'B'}],current:()=>visible,request:path=>new Promise(resolve=>pending.push({path,resolve}))});});
-  await page.locator('#chart summary').click();await page.waitForFunction(()=>pending.length===1);
+  await page.locator('#chart > details > summary').click();await page.waitForFunction(()=>pending.length===1);
   await page.evaluate(()=>{panel.updateContext({project:'project-b'});panel.refresh();});await page.waitForFunction(()=>pending.length===2);
   await page.evaluate(row=>pending[1].resolve({items:[row],next:null}),sample(1,Math.floor(Date.now()/1000)-10,'20',{project:'project-b'}));
   await page.waitForFunction(()=>document.querySelector('.acom-chart-legend')?.textContent.includes('project-'));
@@ -95,8 +95,8 @@ test('panel ignores stale project responses and recovers after becoming inactive
 
 test('maintenance previews remain bound to their project when context changes before confirmation',async()=>browserTest(async page=>{
   await page.evaluate(()=>{window.calls=[];window.preview=null;window.panel=acomCharts.createPanel(document.querySelector('#chart'),{project:'project-a',projects:[{id:'project-a',name:'A'},{id:'project-b',name:'B'}],current:()=>true,request:async(path,options)=>{calls.push({path,options});if(options?.method==='POST')return new Promise(resolve=>preview=resolve);return {items:[],next:null};}});});
-  await page.locator('#chart summary').click();
-  await page.getByLabel('Origins', {exact:false}).selectOption('all');await page.getByRole('button',{name:'Preview clear',exact:true}).click();await page.waitForFunction(()=>preview!==null);
+  await page.locator('#chart > details > summary').click();
+  await page.getByLabel('Origins', {exact:false}).selectOption('all');await page.getByText('Manage stored history',{exact:true}).click();await page.getByRole('button',{name:'Preview clear',exact:true}).click();await page.waitForFunction(()=>preview!==null);
   await page.evaluate(()=>{panel.updateContext({project:'project-b'});preview({result:{removed:1,skipped_boundary:0}});});
   await page.waitForTimeout(30);
   const posts=await page.evaluate(()=>calls.filter(call=>call.options?.method==='POST'));
