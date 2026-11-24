@@ -177,6 +177,9 @@ test('user guide, API reference and command help work offline without creating s
     const api=spawnSync(binary,['--json','api'],{env,encoding:'utf8'});
     assert.equal(api.status,0,api.stderr);
     assert.match(JSON.parse(api.stdout).api,/GET \/watch/);
+    for (const route of ['/metrics/projects','/metrics/maintenance','/metrics/reset','/assets/ui-navigation.js']) {
+      assert.ok(JSON.parse(api.stdout).api.includes(route), `Missing API route: ${route}`);
+    }
     assert.match(JSON.parse(api.stdout).api,/user\/developer reference/);
     assert.match(JSON.parse(api.stdout).api,/Agents must use acom CLI commands only, never direct HTTP calls or user commands/);
     for(const args of [['--help'],['usage','--help'],['watch','--help'],['settings','--help'],['config','--help'],['permissions','set','--help'],['metrics','samples','--help']]) {
