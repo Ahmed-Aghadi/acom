@@ -75,6 +75,19 @@ acom read 3 --thread 1
 
 IDs are project-local. User CLI commands resolve the project containing your current directory. Follow printed continuation commands for additional results; see the [user guide](docs/usage.md) for exact filters, quoting and message lookup.
 
+## Command-line workflows
+
+The owner CLI supports setup and monitoring as well as agent commands. Use `--project UUID` to select a project explicitly, `--server http://127.0.0.1:7400` to select an instance, and `--json` for structured responses with paging metadata.
+
+```sh
+acom settings read
+acom settings apply CONFIG_ID
+acom launch --name Coordinator --task "Review the project" --grants-file grants.json
+acom watch --agents all --states crashed,done --timeout 5m
+```
+
+Initial grants are optional and saved before the agent starts. `watch` observes retained events without consuming agent notifications. Configuration management, permission edits, project-scoped bulk controls, usage checks, storage and metrics are also available from the CLI. See [owner workflows](docs/usage.md#owner-cli) for setup, resumable watches and JSON file formats. `acom <command> --help` describes options, and `acom api` prints the compiled HTTP API reference offline.
+
 ## Limits and recovery
 
 - Set project-level concurrency, subscription-usage and context limits. Soft limits warn; configured hard limits act. Account usage is shared, but each project applies its own thresholds.

@@ -269,3 +269,79 @@ test('invalid thread and message search requests reject before project discovery
     assert.deepEqual(requests, []);
   });
 });
+
+test('JSON thread reads preserve read-through acknowledgement after complete output', async () => {
+  const thread = { id: 2, title: 'Review', members: [0], events: [], last_read: 0,
+    messages: { items: [{ id: 4, sender: 1, text: 'Synthetic message', at: 0 }], has_more: false } };
+  await fixture(async ({ cli, requests }) => {
+    const result = await cli(['--json', 'thread', 'read', '2']);
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(JSON.parse(result.stdout), thread);
+    assert.deepEqual(requests.map(r => [r.method, r.path]), [
+      ['GET', `/p/${project}/threads/2`], ['POST', `/p/${project}/threads/2/read`],
+    ]);
+    assert.deepEqual(requests.at(-1).body, { message: 4 });
+  }, { scoped: true, respond: ({ url, result }) => url.pathname.endsWith('/threads/2') ? thread : result });
+});
+
+test('JSON chunked or truncated thread reads never acknowledge omitted messages', async () => {
+  for (const response of [
+    { id: 2, truncated: true, next_offset: 0, version: 'v' },
+    { chunk: '{"id":2}', next_offset: null, version: 'v' },
+  ]) {
+    await fixture(async ({ cli, requests }) => {
+      const options = response.chunk ? ['--offset', '0', '--version', 'v'] : [];
+      const result = await cli(['thread', 'read', '2', '--json', ...options]);
+      assert.equal(result.status, 0, result.stderr);
+      assert.deepEqual(JSON.parse(result.stdout), response);
+      assert.equal(requests.length, 1);
+      assert.equal(requests[0].method, 'GET');
+    }, { scoped: true, respond: () => response });
+  }
+});
+
+test('JSON wait prints the delivery once and acknowledges it afterward', async () => {
+  const delivery = { delivery_id: 12, text: 'Synthetic notice', timed_out: false };
+  await fixture(async ({ cli, requests }) => {
+    const result = await cli(['--json', 'wait', '--timeout', '1s']);
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(JSON.parse(result.stdout), delivery);
+    assert.deepEqual(requests.map(r => r.path), [`/p/${project}/wait/7`, `/p/${project}/wait/7/ack`]);
+    assert.deepEqual(requests.at(-1).body, { delivery_id: 12 });
+  }, { actor: 7, scoped: true, respond: ({ url }) => url.pathname.endsWith('/ack') ? { acknowledged: true } : delivery });
+});
+
+test('JSON multi-agent resume returns one result without skipping later targets', async () => {
+  await fixture(async ({ cli, requests }) => {
+    const result = await cli(['resume', '1,2', '--json']);
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(JSON.parse(result.stdout).results.map(r => r.id), [1, 2]);
+    assert.deepEqual(requests.map(r => r.path), [`/p/${project}/agents/1/resume`, `/p/${project}/agents/2/resume`]);
+  }, { scoped: true });
+});
+
+test('explicit owner project overrides scoped environment while global receipts stay global', async () => {
+  await fixture(async ({ cli, requests }) => {
+    assert.equal((await cli(['--project', other, '--json', 'agent', '1'])).status, 0);
+    assert.equal(requests.at(-1).path, `/p/${other}/agents/1`);
+    assert.equal((await cli(['--project', other, 'pause-all', '--json'])).status, 0);
+    assert.equal(requests.at(-1).path, '/pause-all');
+    assert.deepEqual(requests.at(-1).body, { project: other });
+    assert.equal((await cli(['receipt', '1', '--global', '--json'])).status, 0);
+    assert.equal(requests.at(-1).path, '/global-receipts/1');
+    const before = requests.length;
+    assert.notEqual((await cli(['--project', other, 'metrics', '--global', 'series'])).status, 0);
+    assert.equal(requests.length, before);
+  }, { scoped: true });
+});
+
+test('JSON subscription registration still rejects an invalid receipt', async () => {
+  await fixture(async ({ cli }) => {
+    for (const args of [['subscribe','--agents','all'],['wait','--idle','--timeout','1s']]) {
+      const result=await cli(['--json',...args]);
+      assert.notEqual(result.status,0);
+      assert.match(JSON.parse(result.stderr).error,/invalid subscription/);
+      assert.equal(result.stdout,'');
+    }
+  }, {actor:7,scoped:true,respond:({url,result})=>url.pathname.endsWith('/subscriptions')?{accepted:true}:result});
+});

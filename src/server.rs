@@ -219,10 +219,14 @@ fn error_body(msg: &str) -> String {
     envelope(boundaries[low])
 }
 
-fn parse_body(body: &str) -> R<Value> {
-    let value = serde_json::from_str::<UniqueJson>(body)
+pub(crate) fn parse_json(body: &str) -> R<Value> {
+    serde_json::from_str::<UniqueJson>(body)
         .map(|value| value.0)
-        .map_err(|error| bad(format!("bad JSON: {error}")))?;
+        .map_err(|error| bad(format!("bad JSON: {error}")))
+}
+
+fn parse_body(body: &str) -> R<Value> {
+    let value = parse_json(body)?;
     if !value.is_object() {
         return Err(bad("request body must be a JSON object"));
     }
@@ -566,6 +570,11 @@ fn validate_request(method: &str, p: &[&str], q: &Query, b: &Value) -> R<()> {
             "",
         ),
         ("GET", ["history", _]) => ("", "project viewer", RECORD),
+        ("GET", ["watch"]) => (
+            "",
+            "project viewer agents states lifecycle status_text messages thread after limit max_bytes",
+            "",
+        ),
         ("POST", ["agent-config"]) => ("id agent model effort continuation ack_crashes", "", ""),
         ("POST", ["projects"]) => ("path via", "", ""),
         (
@@ -575,7 +584,7 @@ fn validate_request(method: &str, p: &[&str], q: &Query, b: &Value) -> R<()> {
             | ["agents", _, "pause" | "resume" | "close" | "reopen"],
         ) => ("via", "", ""),
         ("POST", ["pause-all"] | ["resume-all"] | ["resume-restart"]) => ("project via", "", ""),
-        ("POST", ["agents"]) => (LAUNCH, "", "agent via project"),
+        ("POST", ["agents"]) => (LAUNCH, "", "agent via project grants"),
         ("POST", ["agents", _, "replacement"]) => (LAUNCH, "", ""),
         ("POST", ["agents", _, "status"]) => ("text", "", ""),
         ("POST", ["agents", _, "group"]) => ("group", "", ""),
@@ -770,6 +779,7 @@ fn validate_query_value(p: &[&str], key: &str, value: &str) -> R<()> {
         "max_bytes" => (512..=65536).contains(&number()?),
         "before" | "after" if p != ["folders"] => number()? >= 0,
         "hidden" => matches!(value, "0" | "1"),
+        "lifecycle" | "status_text" | "messages" if p == ["watch"] => matches!(value, "0" | "1"),
         "category" if p == ["threads"] => matches!(value, "all" | "mine" | "unread" | "agents"),
         "category" => {
             matches!(value, "all" | "active" | "attention" | "finished")
@@ -938,6 +948,9 @@ fn route(app: &Arc<App>, method: &str, p: &[&str], q: &Query, b: &Value) -> R<Re
             J(record(app, app.permissions(id(a)?, q.int("viewer")?)?, q)?)
         }
         ("PUT", ["agents", a, "permissions"]) => {
+            if opt_int(b, "via").is_some_and(|id| id > 0) {
+                return Err(Fail(403, "only the user can grant permissions".into()));
+            }
             let grants =
                 serde_json::from_value::<Vec<crate::app::PermissionGrant>>(b["grants"].clone())
                     .map_err(|e| bad(format!("invalid grants: {e}")))?;
@@ -980,7 +993,20 @@ fn route(app: &Arc<App>, method: &str, p: &[&str], q: &Query, b: &Value) -> R<Re
                 done: b["done"].as_bool().unwrap_or(false),
                 ack_crashes: b["ack_crashes"].as_bool().unwrap_or(false),
             };
-            let (new, warnings) = app.launch(by, opt_int(b, "via"), opt_int(b, "project"), req)?;
+            let (new, warnings) = if let Some(grants) = b.get("grants") {
+                let grants =
+                    serde_json::from_value::<Vec<crate::app::PermissionGrant>>(grants.clone())
+                        .map_err(|e| bad(format!("invalid grants: {e}")))?;
+                app.launch_with_grants(
+                    by,
+                    opt_int(b, "via"),
+                    opt_int(b, "project"),
+                    req,
+                    Some(grants),
+                )?
+            } else {
+                app.launch(by, opt_int(b, "via"), opt_int(b, "project"), req)?
+            };
             J(json!({ "id": new, "warnings": warnings }))
         }
         ("POST", ["agents", a, "status"]) => {
@@ -1292,6 +1318,29 @@ fn route(app: &Arc<App>, method: &str, p: &[&str], q: &Query, b: &Value) -> R<Re
             app.activity_view(id(a)?, q.int("project")?, q.int("agent")?)?,
             q,
         )?),
+        ("GET", ["watch"]) => {
+            if q.int("viewer")?.unwrap_or(0) != 0 {
+                return Err(Fail(
+                    403,
+                    "watch is an owner read; agents use wait or subscribe".into(),
+                ));
+            }
+            J(app.owner_watch(
+                q.int("project")?
+                    .ok_or_else(|| bad("choose a project to watch"))?,
+                crate::app::OwnerWatch {
+                    after: q.int("after")?,
+                    agents: q.get("agents"),
+                    states: q.get("states"),
+                    lifecycle: q.get("lifecycle").as_deref().unwrap_or("1") == "1",
+                    status_text: q.get("status_text").as_deref().unwrap_or("0") == "1",
+                    messages: q.get("messages").as_deref().unwrap_or("1") == "1",
+                    thread: q.int("thread")?,
+                    limit: q.int("limit")?.unwrap_or(50),
+                    max_bytes: q.int("max_bytes")?.unwrap_or(16000),
+                },
+            )?)
+        }
         ("GET", ["history"]) => J(app.history(
             q.int("project")?,
             q.int("viewer")?,
@@ -1330,7 +1379,14 @@ fn route(app: &Arc<App>, method: &str, p: &[&str], q: &Query, b: &Value) -> R<Re
         }
         ("PUT", ["configs", c]) => {
             let name = opt_text(b, "name");
-            app.put_config(id(c)?, name.as_deref(), settings(b, "settings")?, &user(b))?;
+            app.patch_config(
+                id(c)?,
+                name.as_deref(),
+                b.get("settings")
+                    .map(|_| settings(b, "settings"))
+                    .transpose()?,
+                &user(b),
+            )?;
             J(json!({}))
         }
         ("POST", ["configs", c, "remove"]) => {
@@ -1898,6 +1954,18 @@ mod tests {
                 json!({"task":"must not launch","project":1,"force":"false"}),
             ),
             (
+                vec!["agents"],
+                json!({"task":"must not launch","project":1,"grants":null}),
+            ),
+            (
+                vec!["agents"],
+                json!({"task":"must not launch","project":1,"grants":[{"action":"close","scope":"project","states":["idle"],"typo":true}]}),
+            ),
+            (
+                vec!["agents", "1", "replacement"],
+                json!({"task":"must not launch","grants":[]}),
+            ),
+            (
                 vec!["agent-config"],
                 json!({"id":1,"effort":"high","ack_crashes":"false"}),
             ),
@@ -1906,6 +1974,30 @@ mod tests {
                 .err()
                 .unwrap();
             assert_eq!(error.0, 400, "{error:?}");
+            assert_eq!(app.lock().db.total_changes(), before);
+        }
+        let version = app.permissions(1, None).unwrap()["version"].clone();
+        for via in [1, 999] {
+            let error = super::route(&app, "PUT", &["agents", "1", "permissions"], &super::Query(""),
+                &json!({"version":version,"via":via,"grants":[{"action":"close","scope":"project","states":["idle"]}]}))
+                .err().expect("agents cannot grant themselves owner controls");
+            assert_eq!(error.0, 403);
+            assert_eq!(app.lock().db.total_changes(), before);
+        }
+        for body in [
+            json!({"version":version,"grants":null}),
+            json!({"version":version,"via":null,"grants":[]}),
+        ] {
+            let error = super::route(
+                &app,
+                "PUT",
+                &["agents", "1", "permissions"],
+                &super::Query(""),
+                &body,
+            )
+            .err()
+            .unwrap();
+            assert_eq!(error.0, 400);
             assert_eq!(app.lock().db.total_changes(), before);
         }
         assert_eq!(

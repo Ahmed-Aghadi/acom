@@ -8,11 +8,85 @@ A project is a folder. Agents run in their project's folder, and only see that p
 
 Add a project in the UI, with `acom project add [path]`, or just run `acom launch` inside the folder: it's added the first time. The folder browser starts at Home, shows files and folders, and can create a folder; exact-path entry remains available. Your own `acom` commands act on the project the current folder is in; `acom projects` lists them all.
 
+## Owner CLI
+
+Owner commands run without `ACOM_ID`. They resolve the project containing the current directory, or use `--project UUID`. `--server http://127.0.0.1:7400` overrides the configured server address. Launched agents keep their supplied server/project identity and cannot use these overrides. Shared configurations, application settings and provider checks remain installation-wide.
+
+`--json` emits one JSON response for automation, including page cursors, warnings and truncated-result receipts. New owner workflows already return JSON without the flag. Errors have nonzero exit status and go to stderr (JSON with `--json`); help stays readable text. Commands do not automatically drain pages or retry writes. JSON formatting preserves message-read and wait acknowledgement behavior. Multi-ID resume reports each outcome in one response, with a nonzero exit on partial failure. `serve` and the internal hook do not accept `--json`.
+
+### Settings and delegated controls
+
+```sh
+acom --json projects
+acom --json configs
+acom --json project read PROJECT_UUID
+acom settings read > settings.json
+# Edit settings.json, then choose one:
+acom settings custom --file settings.json
+acom config create "Review settings" --file settings.json
+acom settings apply CONFIG_ID
+```
+
+Settings files contain the complete settings object, not a config record or a partial patch. Large reads can return chunk metadata; assemble the complete versioned record before using it as a settings file. `config update ID --file FILE [--name NAME]` changes every project using that saved config. `config rename ID NAME` changes only its name, preserving concurrent settings edits. `config delete ID` rejects in-use configs; Default is immutable. `settings apply default` selects the binary’s built-in defaults.
+
+A grants file is a JSON array. For example, a coordinator allowed to close its own idle helpers could receive:
+
+```json
+[{"action":"close","scope":"launched","states":["idle"]}]
+```
+
+Actions are `pause`, `resume`, `close`, `reopen`. Scopes are `launched`, `project`, or `selected` with an `agents` array of other local IDs. States must be eligible for the action: pause accepts working/idle/done, resume paused/crashed, close working/idle/paused/done/crashed, reopen closed. Grants are never implied by this example or enabled by default.
+
+```sh
+acom launch --name Coordinator --task "Review the project" --grants-file grants.json
+acom --json permissions 1
+acom permissions set 1 --file grants.json --version VERSION_FROM_READ
+acom permissions revoke 1 --version VERSION_FROM_READ
+```
+
+Set replaces the whole grant list, and revoke removes it. Both reject a stale version. Invalid launch grants roll back the new identity and related events. If worker startup fails after creation, the visible crashed agent retains its grants for recovery. Helpers cannot grant authority to themselves or their children. True replacements follow the existing inheritance rules.
+
+`--file -`, `--grants-file -` and `--selection-file -` read JSON from stdin. Duplicate keys, invalid UTF-8 and input larger than 16 MiB are rejected. Supply `--task` when launch grants use stdin so the task and grants do not compete for the same input.
+
+### Observe events without agent turns
+
+```sh
+acom watch --timeout 0s
+# Save the returned cursor before starting the work you want to observe.
+acom watch --after EVENT_ID --agents all --states crashed,done --timeout 5m
+acom watch --after EVENT_ID --messages --thread 3 --timeout 5m
+```
+
+With no filters, `watch` observes lifecycle changes and messages. `--agents` and `--states` narrow lifecycle events; `--status-text` also includes descriptive status changes. `--messages` or `--thread` select messages. Lifecycle and message selections combine with OR. Events describe transitions, so a crash is visible even if recovery has already changed the current state. Message events contain IDs; use `acom read MESSAGE_ID` for text.
+
+A fresh watch starts now. `--after 0` replays retained history, while a returned `cursor` resumes the same project and filters. The command returns one bounded page on events or timeout, including `has_more`, `cursor` and `timed_out`. Continue with that cursor; a smaller limit does not skip later matches. Oversized events are explicit stubs readable through `acom history ID`. Timeout is 0s–1h, default 60s. The CLI polls once per second while waiting, without changing message read/handled marks or acknowledging agent notifications. It is separate from agents’ `wait`/`subscribe` commands.
+
+### Installation, storage and metrics
+
+`pause-all`, `resume-all` and `resume-restart` default to all projects. Add `--current-project` to use the containing project or `--project UUID` to choose explicitly. Pausing returns before worker cleanup necessarily finishes; locks remain reserved until cleanup completes.
+
+```sh
+acom global-settings read
+acom global-settings set --file intervals.json
+acom usage-check claude
+acom storage read
+acom storage read --all-projects
+acom metrics series
+acom metrics samples --entity agent:1 --metric total_tokens --limit 100
+acom metrics --global samples --entity account:claude:five_hour --metric usage_pct
+```
+
+`intervals.json` is a complete object such as `{"usage_poll_secs":120,"metrics_sample_secs":5}`. Usage checks are requested asynchronously; inspect `limits` for the resulting reading and check state. Storage is calculated only on demand and remains an estimate during concurrent writes. Metric reads expose their bounded cursors and coverage. `metrics samples --projects UUID1,UUID2 --entity all --metric total_tokens` combines explicitly selected projects; `latest` and `summary` provide current evidence and bounded totals. Use `--help` for range, origin, resolution and paging options.
+
+`storage cleanup logs|native` previews captured-file cleanup after agents are paused and worker cleanup finishes. `--confirm` moves files to trash; adding `--permanent` deletes them. Core data and project source files are not cleanup targets.
+
+`metrics maintain clear|downsample --selection-file FILE` previews history changes. Add `--confirm` to apply, and `--resolution-secs N` for downsampling. Selection files contain `{series:[{entity,metric,kind}],from,to}`, with `kind` from `metrics series` and Unix seconds for the inclusive/exclusive range. No automatic cleanup is enabled. `metrics reset --confirm` is only for an unavailable store and preserves its files in history-trash. Add `metrics --global ...` for account history; it cannot be combined with `--project`.
+
 ## Dashboard and controls
 
 The web workspace has project navigation and counted agent shortcuts for **All**, **Active**, **Working**, **Idle**, **Paused** and **Crashed**, plus finished states. Agent search covers the full project and task text, not just loaded previews. **Filters** builds the same structured query as the search box. Counts reflect that query before the selected category; the header separates loaded matches, matching total and project total. Categories can overlap: a queued replacement can be both Finished and Needs attention. Held-lock counts identify a partial loaded window. Account usage stays separate from project work.
 
-**Pause project**, **Resume project** and **Resume restart-paused** affect only the selected project. Global equivalents are under **All projects**. Counts show eligible agents, not search results: Pause includes working, idle and done agents; Resume includes all paused agents; restart-resume includes only restart-paused agents. Controls disable at zero, while checking counts or during a bulk action. Confirmations name the scope; switching projects does not retarget an action already started. CLI `pause-all`, `resume-all` and `resume-restart` remain global.
+**Pause project**, **Resume project** and **Resume restart-paused** affect only the selected project. Global equivalents are under **All projects**. Counts show eligible agents, not search results: Pause includes working, idle and done agents; Resume includes all paused agents; restart-resume includes only restart-paused agents. Controls disable at zero, while checking counts or during a bulk action. Confirmations name the scope; switching projects does not retarget an action already started. CLI `pause-all`, `resume-all` and `resume-restart` default to all projects; use `--current-project` or the global `--project UUID` option to restrict them.
 
 Manual Pause, Resume/Retry, Close, Reopen and project/global lifecycle actions ask for confirmation by default, naming the agent or scope and the consequence. **Application settings → Browser preferences → Confirm agent actions** changes this immediately across projects in this browser at the same server address, independently of saved project configurations. Existing explicit review dialogs count once; disabling this preference does not remove unrelated destructive-action or hard-limit warnings. CLI commands and automatic recovery remain noninteractive.
 
@@ -199,7 +273,7 @@ Attempt counts and visited models survive restarts; successful turns and manual 
 
 Agents run unattended, so nobody can answer a permission prompt. By default they run with full permissions: Claude with `--dangerously-skip-permissions`, Codex with `--dangerously-bypass-approvals-and-sandbox`. They can do anything your user account can, so only run acom where that's acceptable. To restrict them, change the extra launch flags in Settings, e.g. `--permission-mode acceptEdits` for Claude or `--sandbox workspace-write` for Codex; anything the harness would then ask about is denied.
 
-Details → **Configuration → Delegated controls** grants acom lifecycle actions independently: pause, resume, close and reopen. No grants or presets are enabled by default. Choose allowed target states and either directly launched workers, selected IDs or the whole project. Helpers do not inherit authority; true replacements inherit it and the predecessor loses it. Direct-worker and selected-worker scopes follow replacements, but do not include arbitrary descendants.
+The launch dialog’s optional **Delegated controls** section assigns grants before the first worker starts. Details → **Configuration → Delegated controls** edits them later. These grants control acom lifecycle actions independently: pause, resume, close and reopen. No grants or presets are enabled by default. Choose allowed target states and either directly launched workers, selected IDs or the whole project. Helpers do not inherit authority; true replacements inherit it and the predecessor loses it. Direct-worker and selected-worker scopes follow replacements, but do not include arbitrary descendants.
 
 Agents inspect grants with `acom permissions` and act with `acom control close --agents launched --if-state idle`. Each target has an outcome; permission, caller-turn and target-state checks run at mutation time, including after cleanup waits. This can close idle workers without spending their model turns. Saving a stale permission draft gives a conflict rather than restoring revoked authority. These are trusted-local application rules, not authentication or protection against an agent impersonating the owner or modifying files.
 

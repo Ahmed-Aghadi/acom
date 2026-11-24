@@ -1,0 +1,174 @@
+// Owner CLI/API parity, using disposable data and no provider credentials or turns.
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const net = require('node:net');
+const { spawn } = require('node:child_process');
+const { DatabaseSync } = require('node:sqlite');
+const { projectHome } = require('./fixture-workspace.cjs');
+const binary = fs.realpathSync(process.env.ACOM_BINARY || path.resolve(__dirname, '../target/debug/acom'));
+
+async function fixture(run) {
+  for (const client of ['claude','codex']) assert.ok(!fs.existsSync(path.join(path.dirname(binary),client)));
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'acom-owner-cli-'));
+  for (const name of ['data','project','second','user','bin','codex','claude']) fs.mkdirSync(path.join(root,name));
+  const home=path.join(root,'data');
+  const env={...process.env,ACOM_HOME:home,HOME:path.join(root,'user'),PATH:path.join(root,'bin'),CODEX_HOME:path.join(root,'codex'),CLAUDE_CONFIG_DIR:path.join(root,'claude')};
+  for (const key of ['ACOM_ID','ACOM_URL','CLAUDE_CODE_OAUTH_TOKEN','ANTHROPIC_API_KEY','OPENAI_API_KEY','CODEX_API_KEY']) delete env[key];
+  const probe=net.createServer();
+  await new Promise(resolve=>probe.listen(0,'127.0.0.1',resolve));
+  const port=probe.address().port;
+  await new Promise(resolve=>probe.close(resolve));
+  const base=`http://127.0.0.1:${port}`;
+  const server=spawn(binary,['serve','--port',String(port)],{cwd:root,env,stdio:['ignore','ignore','pipe']});
+  let errors='', db;
+  server.stderr.on('data',chunk=>errors+=chunk);
+  const api=async(route,body,method=body===undefined?'GET':'POST')=>{
+    const r=await fetch(base+route,{method,headers:{'Content-Type':'application/json'},body:body===undefined?undefined:JSON.stringify(body),signal:AbortSignal.timeout(10000)});
+    return {status:r.status,value:await r.json()};
+  };
+  const cli=(args,{input='',extraEnv={},cwd=root}={})=>new Promise((resolve,reject)=>{
+    const child=spawn(binary,['--server',base,...args],{cwd,env:{...env,...extraEnv},stdio:['pipe','pipe','pipe']});
+    let stdout='',stderr='';
+    child.stdout.on('data',chunk=>stdout+=chunk);child.stderr.on('data',chunk=>stderr+=chunk);
+    const timeout=setTimeout(()=>{child.kill('SIGKILL');reject(Error(`CLI timed out: ${args.join(' ')}`));},15000);
+    child.once('error',e=>{clearTimeout(timeout);reject(e);});
+    child.once('close',code=>{clearTimeout(timeout);resolve({code,stdout,stderr});});
+    child.stdin.on('error',()=>{}); child.stdin.end(input);
+  });
+  const ok=async(args,options)=>{
+    const r=await cli(args,options);assert.equal(r.code,0,`${args.join(' ')}: ${r.stderr}`);
+    try { return JSON.parse(r.stdout); } catch { throw Error(`Not one JSON response: ${r.stdout}`); }
+  };
+  try {
+    const deadline=Date.now()+10000;
+    for (;;) {
+      try {if ((await api('/catalog')).status===200) break;} catch {}
+      assert.equal(server.exitCode,null,errors);assert.ok(Date.now()<deadline,errors);
+      await new Promise(r=>setTimeout(r,25));
+    }
+    const project=(await api('/projects',{path:path.join(root,'project')})).value;
+    const second=(await api('/projects',{path:path.join(root,'second')})).value;
+    db=new DatabaseSync(path.join(projectHome(home,project.id),'acom.db'));
+    db.exec('PRAGMA busy_timeout=5000');
+    db.exec(`INSERT INTO agents(id,project,name,task,harness,model,effort,state,launched_by,launched_at)
+      VALUES(1,1,'Coordinator','Synthetic task','claude','synthetic','high','idle',0,0),
+            (2,1,'Helper','Synthetic task','claude','synthetic','high','paused',1,0)`);
+    const file=(name,value)=>{const p=path.join(root,name);fs.writeFileSync(p,typeof value==='string'?value:JSON.stringify(value));return p;};
+    await run({api,cli,ok,file,project,second,db,base,root,env});
+  } finally {
+    db?.close();
+    if(server.exitCode===null){server.kill('SIGTERM');await new Promise(resolve=>server.once('exit',resolve));}
+    fs.rmSync(root,{recursive:true,force:true});
+  }
+}
+
+test('owner configuration, permissions, scoped controls and structured output cross the real server boundary',()=>fixture(async({ok,cli,api,file,project,second,db})=>{
+  const scoped=args=>['--project',project.id,...args];
+  const settings=await ok(scoped(['settings','read']));
+  assert.ok(settings.harnesses);
+  const config=await ok(['config','create','Sample','--file',file('settings.json',settings)]);
+  assert.equal(typeof config.id,'string');
+  await ok(scoped(['settings','apply',config.id]));
+  await ok(['config','rename',config.id,'Renamed']);
+  assert.equal((await ok(['--json','config',config.id])).name,'Renamed');
+  await ok(['config','update',config.id,'--file','-'],{input:JSON.stringify(settings)});
+  const inUse=await cli(['--json','config','delete',config.id]);
+  assert.notEqual(inUse.code,0);assert.match(JSON.parse(inUse.stderr).error,/used by/);
+  await ok(scoped(['settings','custom','--file',file('custom.json',settings)]));
+  await ok(['config','delete',config.id]);
+  await ok(scoped(['settings','apply','default']));
+  for(const args of [['config','rename','default','Different'],['config','update','default','--file','-'],['config','delete','default']]) {
+    const r=await cli(['--json',...args],{input:JSON.stringify(settings)});assert.notEqual(r.code,0);assert.ok(JSON.parse(r.stderr).error);
+  }
+  const global=await ok(['global-settings','read']);
+  await ok(['global-settings','set','--file','-'],{input:JSON.stringify(global)});
+  const badJson=await cli(['--json','global-settings','set','--file','-'],{input:'{"usage_poll_secs":120,"usage_poll_secs":15,"metrics_sample_secs":5}'});
+  assert.notEqual(badJson.code,0);assert.match(JSON.parse(badJson.stderr).error,/duplicate/);
+  assert.deepEqual(await ok(['global-settings','read']),global);
+  const permissions=await ok(scoped(['--json','permissions','1']));
+  const grants=[{action:'close',scope:'launched',states:['idle','paused']}];
+  const saved=await ok(scoped(['permissions','set','1','--version',permissions.version,'--file','-']),{input:JSON.stringify(grants)});
+  assert.deepEqual(saved.grants,grants);
+  const stale=await cli(scoped(['--json','permissions','revoke','1','--version',permissions.version]));
+  assert.notEqual(stale.code,0);assert.match(JSON.parse(stale.stderr).error,/changed/);
+  await ok(scoped(['permissions','revoke','1','--version',saved.version]));
+  assert.deepEqual((await ok(scoped(['--json','permissions','1']))).grants,[]);
+  for (const args of [['agents'],['agent','1'],['projects'],['configs'],['limits'],['threads'],['locks'],['activity'],['history'],['subscriptions','--agent','1']]) {
+    const result=await ok(scoped(['--json',...args]));assert.equal(typeof result,'object');
+  }
+  const thread=await ok(scoped(['--json','thread','new','--title','Sample thread','--members','1']));
+  const sent=await ok(scoped(['--json','send','--thread',String(thread.id),'Sample text']));
+  assert.ok(sent.id>0);
+  assert.equal((await ok(scoped(['--json','read',String(sent.id)]))).text,'Sample text');
+  const read=await ok(scoped(['--json','thread','read',String(thread.id)]));
+  assert.equal(read.messages.items[0].id,sent.id);
+  const search=await ok(scoped(['--json','messages','--id',String(sent.id)]));assert.equal(search.items[0].id,sent.id);
+  const pause=await ok(scoped(['--json','pause-all']));
+  assert.ok(pause.results.every(row=>row.project===project.id));
+  assert.equal(db.prepare('SELECT state FROM agents WHERE id=1').get().state,'paused');
+  const empty=await ok(['--project',second.id,'--json','agents']);assert.equal(empty.total,0);
+  const rootReceipt=await cli(['--json','receipt','999999','--global']);assert.notEqual(rootReceipt.code,0);assert.doesNotMatch(rootReceipt.stderr,/isn't in an acom project/);
+}));
+
+test('new owner workflows reject invalid inputs without changing state, maintenance previews do not delete',()=>fixture(async({ok,cli,api,file,project,db})=>{
+  const scoped=args=>['--project',project.id,...args];
+  const initial=db.prepare('SELECT count(*) AS n FROM agents').get().n;
+  const invalid=await cli(scoped(['--json','launch','--task','Synthetic task','--grants-file','-']),{input:JSON.stringify([{action:'delete',scope:'project',states:['idle']}])});
+  assert.notEqual(invalid.code,0);assert.equal(db.prepare('SELECT count(*) AS n FROM agents').get().n,initial);
+  const duplicate=await cli(scoped(['--json','launch','--task','Synthetic task','--grants-file','-']),{input:'[{"action":"close","action":"pause","scope":"project","states":["idle"]}]'});
+  assert.notEqual(duplicate.code,0);assert.match(JSON.parse(duplicate.stderr).error,/duplicate/);
+  const noTask=await cli(scoped(['launch','--grants-file','-']),{input:'[]'});assert.notEqual(noTask.code,0);assert.match(noTask.stderr,/--task/);
+  const grants=[{action:'close',scope:'launched',states:['idle']}];
+  // Missing provider binary intentionally fails startup, leaving the committed identity/grants visible.
+  const launch=await cli(scoped(['--json','launch','--task','Synthetic task','--grants-file','-']),{input:JSON.stringify(grants)});
+  assert.notEqual(launch.code,0);
+  const launched=db.prepare('SELECT id,state FROM agents ORDER BY id DESC LIMIT 1').get();
+  assert.ok(launched.id>2,launch.stderr);assert.equal(launched.state,'crashed');
+  assert.deepEqual((await ok(scoped(['--json','permissions',String(launched.id)]))).grants,grants);
+  const disk=await ok(scoped(['storage','read']));assert.ok(disk.bytes);
+  const allDisk=await ok(['storage','read','--all-projects']);assert.ok(allDisk.bytes);
+  await ok(scoped(['--json','pause-all']));
+  const cleanupDeadline=Date.now()+10000;
+  for (;;) {
+    const agents=await Promise.all([1,2,launched.id].map(async id=>(await api(`/p/${project.id}/agents/${id}`)).value));
+    if(agents.every(agent=>agent.stopping===false))break;
+    assert.ok(Date.now()<cleanupDeadline,'paused workers did not finish cleanup');
+    await new Promise(resolve=>setTimeout(resolve,25));
+  }
+  await ok(scoped(['storage','cleanup','logs']));
+  const selection={series:[{entity:'agent:1',metric:'total_tokens',kind:'counter'}],from:0,to:2000000000};
+  const selectionFile=file('selection.json',selection);
+  await ok(scoped(['metrics','maintain','clear','--selection-file',selectionFile]));
+  await ok(scoped(['metrics','maintain','downsample','--selection-file',selectionFile,'--resolution-secs','60']));
+  await ok(scoped(['metrics','series']));
+  await ok(scoped(['metrics','summary']));
+  await ok(scoped(['metrics','samples','--entity','all','--metric','total_tokens']));
+  await ok(['metrics','--global','series']);
+  const invalidMetric=await cli(scoped(['--json','metrics','samples','--entity','all','--metric','made_up']));
+  assert.notEqual(invalidMetric.code,0);assert.match(JSON.parse(invalidMetric.stderr).error,/unknown metric/);
+  const wrongScope=await cli(scoped(['storage','read','--all-projects']));assert.notEqual(wrongScope.code,0);
+  const unauthorized=await cli(['global-settings','set','--file','-'],{input:'{}',extraEnv:{ACOM_ID:'1'}});
+  assert.notEqual(unauthorized.code,0);
+}));
+
+test('API reference and command help work offline without creating state',()=>{
+  const {spawnSync}=require('node:child_process');
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'acom-owner-offline-'));
+  const env={...process.env,ACOM_HOME:path.join(root,'absent'),PATH:''};
+  delete env.ACOM_ID;delete env.ACOM_URL;
+  try {
+    const api=spawnSync(binary,['--json','api'],{env,encoding:'utf8'});
+    assert.equal(api.status,0,api.stderr);
+    assert.match(JSON.parse(api.stdout).api,/GET \/watch/);
+    for(const args of [['--help'],['watch','--help'],['settings','--help'],['config','--help'],['permissions','set','--help'],['metrics','samples','--help']]) {
+      const help=spawnSync(binary,args,{env,encoding:'utf8'});
+      assert.equal(help.status,0,help.stderr);assert.ok(help.stdout.length>0);
+    }
+    const invalid=spawnSync(binary,['--json','settings','made-up'],{env,encoding:'utf8'});
+    assert.equal(invalid.status,2);assert.ok(JSON.parse(invalid.stderr).error);
+    assert.equal(fs.existsSync(env.ACOM_HOME),false);
+  } finally {fs.rmSync(root,{recursive:true,force:true});}
+});

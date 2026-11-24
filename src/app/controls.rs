@@ -193,6 +193,30 @@ fn grants(st: &St, agent: i64) -> R<Vec<PermissionGrant>> {
         .map(Option::unwrap_or_default)
 }
 
+pub(super) fn initial_grants(st: &St, id: i64, rules: Vec<PermissionGrant>) -> R<()> {
+    let project = st.agent(id)?.project;
+    let rules = normalize_rules(&st.db, id, project, rules)?;
+    if !rules.is_empty() {
+        st.db.execute(
+            "INSERT INTO control_grants(agent,grants) VALUES(?1,?2)",
+            params![id, json!(rules).to_string()],
+        )?;
+        st.event(
+            project,
+            Some(id),
+            None,
+            "agent.permissions",
+            "user",
+            json!({"grants":rules}),
+        )?;
+        st.notice(
+            id,
+            "The user granted delegated controls at launch; read acom permissions.",
+        )?;
+    }
+    Ok(())
+}
+
 // A committed replacement represents the same logical worker, not a helper.
 fn launched(st: &St, manager: i64, target: i64) -> R<bool> {
     Ok(st.db.query_row(

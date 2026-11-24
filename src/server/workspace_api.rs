@@ -58,6 +58,7 @@ fn local_input(
                 | ["locks", _]
                 | ["activity", ..]
                 | ["history", ..]
+                | ["watch"]
                 | ["settings"]
                 | ["limits"]
         )
@@ -500,10 +501,12 @@ fn route_inner(ws: &Arc<Workspace>, method: &str, p: &[&str], q: &Query, b: &Val
         }
         ("PUT", ["configs", key]) => {
             validate_request(method, &["configs", "1"], q, b)?;
-            ws.global.put_config(
+            ws.global.patch_config(
                 ws.global.config_rowid(key)?,
                 opt_text(b, "name").as_deref(),
-                settings(b, "settings")?,
+                b.get("settings")
+                    .map(|_| settings(b, "settings"))
+                    .transpose()?,
                 &user(b),
             )?;
             Ok(J(json!({"saved":true})))
@@ -641,6 +644,77 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.root);
         }
+    }
+
+    #[test]
+    fn config_name_only_update_preserves_settings_and_rejects_invalid_patches() {
+        let f = Fixture::new();
+        let settings = json!(Settings::default());
+        let id = f
+            .request(
+                "POST",
+                "/configs",
+                "",
+                json!({"name":"Example", "settings":settings}),
+            )
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let path = format!("/configs/{id}");
+        let mut changed = settings.clone();
+        changed["auto_resume"] = json!(!settings["auto_resume"].as_bool().unwrap());
+        f.request("PUT", &path, "", json!({"settings":changed}))
+            .unwrap();
+        f.request("PUT", &path, "", json!({"name":"Renamed"}))
+            .unwrap();
+        let saved = f.request("GET", &path, "", json!({})).unwrap();
+        assert_eq!(saved["name"], "Renamed");
+        assert_eq!(saved["settings"], changed);
+        for body in [
+            json!({}),
+            json!({"name":null}),
+            json!({"settings":null}),
+            json!({"name":" "}),
+            json!({"name":"Other", "settings":{}}),
+            json!({"name":"Other", "unknown":true}),
+        ] {
+            let before = f.ws.global.lock().db.total_changes();
+            assert_eq!(f.request("PUT", &path, "", body).unwrap_err().0, 400);
+            assert_eq!(f.ws.global.lock().db.total_changes(), before);
+            assert_eq!(f.request("GET", &path, "", json!({})).unwrap(), saved);
+        }
+        assert_eq!(
+            f.request("PUT", "/configs/default", "", json!({"name":"Other"}))
+                .unwrap_err()
+                .0,
+            409
+        );
+        let numeric_id = f.ws.global.config_rowid(&id).unwrap().to_string();
+        route(
+            &f.ws.global,
+            "PUT",
+            &["configs", &numeric_id],
+            &Query(""),
+            &json!({"name":"Internal rename"}),
+        )
+        .unwrap();
+        let renamed = f.request("GET", &path, "", json!({})).unwrap();
+        assert_eq!(renamed["name"], "Internal rename");
+        assert_eq!(renamed["settings"], changed);
+        assert_eq!(
+            route(
+                &f.ws.global,
+                "PUT",
+                &["configs", &numeric_id],
+                &Query(""),
+                &json!({})
+            )
+            .err()
+            .unwrap()
+            .0,
+            400
+        );
     }
 
     #[test]

@@ -2,6 +2,8 @@ mod app;
 mod archive;
 mod harness;
 mod metrics;
+mod owner_cli;
+mod owner_watch;
 mod paging;
 mod run;
 mod server;
@@ -54,6 +56,44 @@ fn write_stdout_status(args: std::fmt::Arguments<'_>, exit_status: i32) {
     );
 }
 
+#[derive(Default)]
+struct CliOptions {
+    json: bool,
+    server: Option<String>,
+    project: Option<String>,
+}
+static CLI_OPTIONS: std::sync::OnceLock<CliOptions> = std::sync::OnceLock::new();
+fn cli_options() -> &'static CliOptions {
+    CLI_OPTIONS.get_or_init(CliOptions::default)
+}
+fn explicit_project() -> Option<&'static str> {
+    cli_options().project.as_deref()
+}
+fn output_json(value: &Value) -> bool {
+    if !cli_options().json {
+        return false;
+    }
+    write_stdout(format_args!("{value}\n"));
+    true
+}
+fn bulk_body(current_project: bool) -> Value {
+    let mut body = json!({});
+    if current_project || explicit_project().is_some() {
+        body["project"] = json!(owner_cli::project());
+    }
+    user_body(body)
+}
+fn call_root(method: &str, path: &str, body: Option<Value>) -> Value {
+    request_at(&root_base(), method, path, body, None).unwrap_or_else(|(status, message)| {
+        if method != "GET" && status == 0 {
+            die(&format!(
+                "{message}. The action may have completed. Inspect state before retrying."
+            ));
+        }
+        die(&message)
+    })
+}
+
 const HELP: &str = "\
 acom: launch coding agents and let them talk and share locks.
 
@@ -63,6 +103,9 @@ Numeric agent/thread/message IDs are project-local. Owner commands use the curre
 project; launched agents receive a project-scoped ACOM_URL. Project/config IDs are strings.
 
 Owner controls may require delegated permission when used by agents.
+Global options: --json (one response with cursors), --server http://host:port,
+  --project UUID (owner project override). Each command also accepts --help.
+  `acom api` prints the compiled HTTP API reference without contacting a server.
 
 Offline command (no server or project needed):
   licenses                                Print the project and third-party license notices
@@ -128,6 +171,21 @@ User commands (they act on the project the current folder is in):
   projects                                List projects
   project read <ID>                       One project's details
   configs / config <ID|default>          Config summaries / one config's details
+  config create NAME --file FILE         Save settings JSON (- reads stdin)
+  config update ID --file FILE [--name NAME] / config rename ID NAME / config delete ID
+                                          Edits affect every project using that config; Default is read-only
+  settings read / settings apply ID / settings custom --file FILE
+                                          Inspect effective settings or select saved/Custom settings
+  permissions set ID --file FILE --version V / permissions revoke ID --version V
+                                          Replace/revoke grants using the version from permissions ID
+  global-settings read / global-settings set --file FILE
+                                          Installation usage_poll_secs and metrics_sample_secs
+  usage-check claude|codex                Request a provider refresh (does not wait for new usage)
+  storage read [--all-projects] / storage cleanup logs|native [--confirm] [--permanent]
+  metrics [--global] samples|series|latest|summary|maintain|reset ...
+                                          Bounded history; maintenance previews until --confirm
+  watch [--after ID] [--agents IDs --states STATES] [--messages --thread TID] [--timeout 60s]
+                                          Owner event watch; always JSON, no read/notification ACKs
   project add [path]                      Add a folder as a project (default: this folder)
   project remove <ID>                     Remove a project that has no agents
   project export <UUID> <destination> [--logs] [--native]
@@ -135,12 +193,12 @@ User commands (they act on the project the current folder is in):
   project inspect-archive <source>        Inspect a project archive without importing it
   project import <source> --path <folder> [--accept-default-change]
                                           Restore an archived project into a folder, workers stopped
-  launch ... [--force]                    Launch an agent in this folder's project (added if
+  launch ... [--force] [--grants-file FILE] Launch an agent in this folder's project (added if
                                           needed); --force confirms past a hard limit
   send --thread <TID> [text]              Post as user
   pause <ID>                              Stop the worker, then release its locks
-  pause-all / resume-all
-  resume-restart                          Resume restart-paused agents across all projects
+  pause-all / resume-all / resume-restart [--current-project]
+                                          Across all projects unless --project or --current-project is given
   resume <ID,...>
   close <ID> / reopen <ID>
   lock free <name>                        Release a lock whoever holds it
@@ -172,6 +230,15 @@ Limits: 1–200 items (log lines), 512–65536 JSON bytes; no automatic all-page
 #[derive(Parser)]
 #[command(name = "acom", override_help = HELP, disable_help_subcommand = true)]
 struct Cli {
+    /// Emit one JSON response, preserving pagination and outcome metadata.
+    #[arg(long, global = true)]
+    json: bool,
+    /// Server root URL, overriding ACOM_URL and the saved port.
+    #[arg(long, global = true)]
+    server: Option<String>,
+    /// Project UUID, instead of resolving the current directory (owner only).
+    #[arg(long, global = true, value_parser = project_uuid)]
+    project: Option<String>,
     #[command(subcommand)]
     cmd: Cmd,
 }
@@ -418,6 +485,9 @@ mod cli_tests {
     #[test]
     fn watch_body_preserves_combined_filters_and_usage_boundaries() {
         let Cli {
+            json: _,
+            server: _,
+            project: _,
             cmd: Cmd::Subscribe { watch },
         } = Cli::try_parse_from([
             "acom",
@@ -449,6 +519,9 @@ mod cli_tests {
         );
         for ids in ["", "1,", "0", "all,2", "1.5"] {
             let Cli {
+                json: _,
+                server: _,
+                project: _,
                 cmd: Cmd::Subscribe { watch },
             } = Cli::try_parse_from(["acom", "subscribe", "--agents", ids]).unwrap()
             else {
@@ -715,6 +788,9 @@ mod cli_tests {
     #[test]
     fn thread_lists_use_sorted_opaque_cursors_not_numeric_id_ranges() {
         let Cli {
+            json: _,
+            server: _,
+            project: _,
             cmd: Cmd::Threads { page, .. },
         } = Cli::try_parse_from(["acom", "threads"]).unwrap()
         else {
@@ -723,6 +799,9 @@ mod cli_tests {
         assert_eq!(page.sort, "latest_message");
         for sort in ["latest_message", "newest", "oldest", "title"] {
             let Cli {
+                json: _,
+                server: _,
+                project: _,
                 cmd: Cmd::Threads { page, .. },
             } = Cli::try_parse_from([
                 "acom",
@@ -763,6 +842,9 @@ mod cli_tests {
     #[test]
     fn thread_search_flags_validate_and_survive_continuation_commands() {
         let Cli {
+            json: _,
+            server: _,
+            project: _,
             cmd: Cmd::Threads { search, .. },
         } = Cli::try_parse_from([
             "acom",
@@ -811,6 +893,9 @@ mod cli_tests {
     #[test]
     fn message_search_is_explicit_bounded_and_preserves_literal_filters() {
         let Cli {
+            json: _,
+            server: _,
+            project: _,
             cmd: Cmd::Messages { search, page },
         } = Cli::try_parse_from([
             "acom",
@@ -860,6 +945,9 @@ mod cli_tests {
             assert!(Cli::try_parse_from(args).is_err());
         }
         let Cli {
+            json: _,
+            server: _,
+            project: _,
             cmd: Cmd::Messages { search, .. },
         } = Cli::try_parse_from([
             "acom", "messages", "--search", "x", "--from", "2", "--to", "1",
@@ -1343,6 +1431,41 @@ fn percentage(value: &str) -> Result<f64, String> {
 
 #[derive(Subcommand)]
 enum Cmd {
+    /// Print the compiled HTTP API reference (offline).
+    Api,
+    /// Read/apply project settings. Saved configurations are managed with config.
+    Settings {
+        #[command(subcommand)]
+        cmd: owner_cli::SettingsCommand,
+    },
+    /// Read or save installation-wide sampling/check intervals.
+    GlobalSettings {
+        #[command(subcommand)]
+        cmd: owner_cli::GlobalCommand,
+    },
+    /// Request a provider usage refresh; returns queued/check state, not a fresh reading.
+    UsageCheck {
+        #[arg(value_parser = ["claude", "codex"])]
+        provider: String,
+    },
+    /// On-demand disk usage and optional logs/native cleanup.
+    Storage {
+        #[command(subcommand)]
+        cmd: owner_cli::StorageCommand,
+    },
+    /// Query or explicitly maintain optional metrics history.
+    Metrics {
+        /// Use installation account metrics instead of project agent metrics.
+        #[arg(long)]
+        global: bool,
+        #[command(subcommand)]
+        cmd: owner_cli::MetricsCommand,
+    },
+    /// Owner-only bounded wait for lifecycle/status changes or messages, without ACKs.
+    Watch {
+        #[command(flatten)]
+        args: owner_watch::Args,
+    },
     /// Print the project and third-party license notices without contacting a server.
     Licenses,
     Guide,
@@ -1392,7 +1515,10 @@ enum Cmd {
         through: Option<i64>,
     },
     /// Inspect the owner-assigned lifecycle grants for an agent.
+    #[command(args_conflicts_with_subcommands = true)]
     Permissions {
+        #[command(subcommand)]
+        cmd: Option<owner_cli::PermissionCommand>,
         #[arg(value_parser = clap::value_parser!(i64).range(1..))]
         id: Option<i64>,
         #[command(flatten)]
@@ -1480,6 +1606,9 @@ enum Cmd {
         replace: bool,
         #[arg(long)]
         ack_crashes: bool,
+        /// Owner-only JSON grant array, committed before the worker starts. - reads stdin.
+        #[arg(long, conflicts_with = "replace")]
+        grants_file: Option<String>,
     },
     Threads {
         #[command(flatten)]
@@ -1564,9 +1693,12 @@ enum Cmd {
         #[command(flatten)]
         page: CursorPageArgs,
     },
+    #[command(args_conflicts_with_subcommands = true)]
     Config {
+        #[command(subcommand)]
+        cmd: Option<owner_cli::ConfigCommand>,
         #[arg(value_parser = config_key)]
-        id: String,
+        id: Option<String>,
         #[command(flatten)]
         record: RecordArgs,
     },
@@ -1615,9 +1747,19 @@ enum Cmd {
     Pause {
         id: i64,
     },
-    PauseAll,
-    ResumeAll,
-    ResumeRestart,
+    PauseAll {
+        /// Restrict to the current directory's project. Otherwise all projects, unless --project is supplied.
+        #[arg(long)]
+        current_project: bool,
+    },
+    ResumeAll {
+        #[arg(long)]
+        current_project: bool,
+    },
+    ResumeRestart {
+        #[arg(long)]
+        current_project: bool,
+    },
     Resume {
         ids: String,
     },
@@ -1750,7 +1892,11 @@ enum LockCmd {
 }
 
 fn die(msg: &str) -> ! {
-    eprintln!("{msg}");
+    if cli_options().json {
+        eprintln!("{}", json!({"error":msg}));
+    } else {
+        eprintln!("{msg}");
+    }
     exit(1)
 }
 
@@ -1787,6 +1933,7 @@ fn global_route(path: &str) -> bool {
     matches!(
         route.split('/').nth(1).unwrap_or(""),
         "projects"
+            | "global-receipts"
             | "configs"
             | "global-settings"
             | "catalog"
@@ -1815,6 +1962,9 @@ fn request_base(path: &str) -> String {
     if global_route(path) {
         return root.to_string();
     }
+    if let Some(project) = explicit_project() {
+        return format!("{root}/p/{project}");
+    }
     if project.is_some() {
         return base;
     }
@@ -1832,6 +1982,9 @@ fn request_base(path: &str) -> String {
 
 /// The server's address: ACOM_URL, or the port the running server wrote to ~/.acom/port.
 fn base_url() -> String {
+    if let Some(server) = &cli_options().server {
+        return server.trim_end_matches('/').to_string();
+    }
     if let Ok(u) = std::env::var("ACOM_URL") {
         return u.trim_end_matches('/').to_string();
     }
@@ -1961,6 +2114,13 @@ fn cwd() -> String {
 
 /// The project the current folder is in, if any.
 fn project_here() -> Option<String> {
+    project_here_with_timeout(Some(std::time::Duration::from_secs(10)))
+}
+
+fn project_here_with_timeout(timeout: Option<std::time::Duration>) -> Option<String> {
+    if let Some(project) = explicit_project() {
+        return Some(project.to_string());
+    }
     let base = base_url();
     if let Some(project) = project_url_parts(&base)
         .unwrap_or_else(|error| die(&error))
@@ -1976,7 +2136,7 @@ fn project_here() -> Option<String> {
         "GET",
         &format!("/projects?path={}", encode(&cwd())),
         None,
-        None,
+        timeout,
     ) {
         Ok(project) => {
             if project["truncated"] == true {
@@ -2087,10 +2247,10 @@ fn subscription_registration_output(v: &Value, deferred: bool) -> Result<String,
 }
 
 fn print_subscription_registration(v: &Value, deferred: bool) {
-    print!(
-        "{}",
-        subscription_registration_output(v, deferred).unwrap_or_else(|error| die(error))
-    );
+    let text = subscription_registration_output(v, deferred).unwrap_or_else(|error| die(error));
+    if !output_json(v) {
+        print!("{text}");
+    }
 }
 
 fn encode(s: &str) -> String {
@@ -2202,6 +2362,9 @@ fn print_bulk_messages(value: &Value, project: Option<&str>) {
 }
 
 fn page_hint(v: &Value, args: &PageArgs, command: &str) {
+    if cli_options().json {
+        return;
+    }
     if v["unchanged"] == true {
         println!("unchanged");
     }
@@ -2229,6 +2392,9 @@ fn page_hint(v: &Value, args: &PageArgs, command: &str) {
 }
 
 fn cursor_page_hint(v: &Value, args: &CursorPageArgs, command: &str) {
+    if cli_options().json {
+        return;
+    }
     if v["unchanged"] == true {
         println!("unchanged");
     }
@@ -2248,6 +2414,9 @@ fn cursor_page_hint(v: &Value, args: &CursorPageArgs, command: &str) {
 }
 
 fn record_output(v: &Value, args: &RecordArgs, command: &str) -> bool {
+    if output_json(v) {
+        return true;
+    }
     if args.offset.is_some() || v["truncated"] == true {
         println!("{v}");
         if args.offset.is_none()
@@ -2506,13 +2675,90 @@ fn hook() {
 }
 
 fn main() {
-    let cli = Cli::parse();
+    let cli = Cli::try_parse().unwrap_or_else(|error| {
+        if error.use_stderr() && std::env::args_os().any(|arg| arg == "--json") {
+            eprintln!("{}", json!({"error":error.to_string()}));
+            exit(2);
+        }
+        error.exit()
+    });
+    let _ = CLI_OPTIONS.set(CliOptions {
+        json: cli.json,
+        server: cli.server,
+        project: cli.project,
+    });
+    if (explicit_project().is_some() || cli_options().server.is_some()) && my_id().is_some() {
+        die("agents must use their supplied server and project context");
+    }
+    if let Some(server) = &cli_options().server {
+        let parsed = ureq::http::Uri::try_from(server.as_str())
+            .unwrap_or_else(|_| die("--server must be an http://host:port root URL"));
+        if parsed.scheme_str() != Some("http")
+            || parsed.authority().is_none()
+            || parsed.path_and_query().is_some_and(|p| p.as_str() != "/")
+            || parsed.authority().is_some_and(|a| a.as_str().contains('@'))
+        {
+            die("--server must be an http://host:port root URL without credentials, path or query");
+        }
+    }
     match cli.cmd {
-        Cmd::Serve { port } => server::serve(port),
-        Cmd::Hook => hook(),
-        Cmd::Guide => print!("{GUIDE}"),
-        Cmd::Licenses => print!("{LICENSES}"),
+        Cmd::Api => {
+            let spec = include_str!("../SPEC.md");
+            let reference = spec
+                .split_once("## HTTP API\n")
+                .map(|(_, text)| text.split("\n## ").next().unwrap_or(text))
+                .unwrap();
+            if !output_json(&json!({"api":reference})) {
+                print!("{reference}");
+            }
+        }
+        Cmd::Settings { cmd } => owner_cli::settings(cmd),
+        Cmd::GlobalSettings { cmd } => owner_cli::global(cmd),
+        Cmd::UsageCheck { provider } => {
+            owner_cli::require_owner();
+            owner_cli::emit(post("/usage/check", json!({"provider":provider})));
+        }
+        Cmd::Storage { cmd } => owner_cli::storage(cmd),
+        Cmd::Metrics { cmd, global } => owner_cli::metrics(cmd, global),
+        Cmd::Watch { args } => owner_watch::run(args),
+        Cmd::Serve { port } => {
+            if cli_options().json || cli_options().server.is_some() || explicit_project().is_some()
+            {
+                die("serve does not accept --json, --server or --project");
+            }
+            server::serve(port);
+        }
+        Cmd::Hook => {
+            if cli_options().json {
+                die("hook does not accept --json");
+            }
+            hook();
+        }
+        Cmd::Guide => {
+            if !output_json(&json!({"guide":GUIDE})) {
+                print!("{GUIDE}");
+            }
+        }
+        Cmd::Licenses => {
+            if !output_json(&json!({"licenses":LICENSES})) {
+                print!("{LICENSES}");
+            }
+        }
         Cmd::Models { catalog } => {
+            if cli_options().json {
+                let value = if catalog {
+                    json!(
+                        harness::KNOWN
+                            .iter()
+                            .map(|h| (*h, harness::catalog(h)))
+                            .collect::<std::collections::BTreeMap<_, _>>()
+                    )
+                } else {
+                    json!({"models":MODELS})
+                };
+                output_json(&value);
+                return;
+            }
             if catalog {
                 for h in harness::KNOWN {
                     for m in harness::catalog(h) {
@@ -2540,10 +2786,13 @@ fn main() {
             if by > 0 && id != by {
                 die("agents may only configure themselves");
             }
-            post(
+            let result = post(
                 "/agent-config",
                 json!({ "id": id, "agent": by, "model": model, "effort": effort, "continuation":continuation,"ack_crashes":ack_crashes }),
             );
+            if output_json(&result) {
+                return;
+            }
             if continuation.is_some() {
                 println!(
                     "Configuration saved; one continuation queued. End this turn without acom done. Current tools are unchanged."
@@ -2589,17 +2838,27 @@ fn main() {
             }
         }
         Cmd::Status { text } => {
-            post(
+            let result = post(
                 &format!("/agents/{}/status", me()),
                 json!({ "text": text.join(" ") }),
             );
+            if output_json(&result) {
+                return;
+            }
             println!("status set");
         }
         Cmd::Group { name } => {
-            post(&format!("/agents/{}/group", me()), json!({ "group": name }));
+            let result = post(&format!("/agents/{}/group", me()), json!({ "group": name }));
+            if output_json(&result) {
+                return;
+            }
             println!("group set to {}", short_label(&name));
         }
-        Cmd::Permissions { id, record } => {
+        Cmd::Permissions { id, cmd, record } => {
+            if let Some(cmd) = cmd {
+                owner_cli::permissions(cmd);
+                return;
+            }
             let id = id.or_else(my_id).unwrap_or_else(|| die("give an agent ID"));
             let result = get(&format!(
                 "/agents/{id}/permissions?{}{}",
@@ -2650,7 +2909,10 @@ fn main() {
             }
         }
         Cmd::Done => {
-            post(&format!("/agents/{}/done", me()), json!({}));
+            let result = post(&format!("/agents/{}/done", me()), json!({}));
+            if output_json(&result) {
+                return;
+            }
             println!("marked done; end your turn now");
         }
         Cmd::Wait {
@@ -2679,7 +2941,10 @@ fn main() {
                 value
             };
             if let Some(delivery) = ack {
-                acknowledge(delivery);
+                let value = acknowledge(delivery);
+                if output_json(&value) {
+                    return;
+                }
                 println!("acknowledged delivery #{delivery}");
                 return;
             }
@@ -2698,6 +2963,11 @@ fn main() {
             let v = request_with_timeout("POST", &format!("/wait/{id}"), Some(body), Some(std::time::Duration::from_secs(secs+5)))
                 .unwrap_or_else(|(_, error)| die(&format!("{error}. No delivery was acknowledged. Retry `acom wait` to retrieve any pending delivery.")));
             let (output, delivery) = wait_output(&v).unwrap_or_else(|e| die(e));
+            let output = if cli_options().json {
+                format!("{v}\n")
+            } else {
+                output
+            };
             let mut stdout = std::io::stdout().lock();
             check_stdout(
                 stdout
@@ -2726,6 +2996,9 @@ fn main() {
                 viewer_query("viewer"),
                 page.query()
             ));
+            if output_json(&value) {
+                return;
+            }
             for item in page_items(&value) {
                 if !item_truncated(item, &format!("acom subscription {}", item["id"])) {
                     println!("{item}");
@@ -2805,6 +3078,9 @@ fn main() {
                 command += " --event-cursor";
             }
             let result = get(&path);
+            if output_json(&result) {
+                return;
+            }
             for a in page_items(&result) {
                 if !item_truncated(a, &format!("acom agent {}", a["id"])) {
                     print_agent_line(a);
@@ -2839,12 +3115,26 @@ fn main() {
             done,
             replace,
             ack_crashes,
+            grants_file,
         } => {
+            let grants = grants_file.as_deref().map(|file| {
+                owner_cli::require_owner();
+                if file == "-" && task.is_none() {
+                    die("--task is required when --grants-file reads stdin");
+                }
+                owner_cli::grants_file(file)
+            });
             let task = task.unwrap_or_else(|| text_or_stdin(vec![]));
             let mut b = json!({ "task": task, "harness": harness, "model": model, "effort": effort, "name": name, "group": group, "force": force, "done": done, "ack_crashes":ack_crashes });
+            if let Some(grants) = grants {
+                b["grants"] = grants;
+            }
             if replace {
                 let id = me();
                 let v = post(&format!("/agents/{id}/replacement"), b);
+                if output_json(&v) {
+                    return;
+                }
                 println!(
                     "Replacement queued; end this turn without acom done. After your successful exit, ownership transfers permanently to the successor, even if its startup waits or fails."
                 );
@@ -2861,12 +3151,17 @@ fn main() {
                         let id=p["id"].as_str().unwrap_or_else(||die("project may have been added, but its UUID was not returned; inspect acom projects before retrying"));
                         project_uuid(id).unwrap_or_else(|_|die("project may have been added, but its UUID was invalid; inspect acom projects before retrying"));
                         let _ = PROJECT_CONTEXT.set(id.to_string());
-                        println!("added project {}", p["path"].as_str().unwrap_or(""));
+                        if !cli_options().json {
+                            println!("added project {}", p["path"].as_str().unwrap_or(""));
+                        }
                     }
                     b = user_body(b);
                 }
             }
             let v = post("/agents", b);
+            if output_json(&v) {
+                return;
+            }
             println!("launched agent {}", v["id"]);
             if done {
                 println!("marked you done; end your turn now");
@@ -2885,6 +3180,9 @@ fn main() {
                 page.query(),
                 viewer_query("viewer")
             ));
+            if output_json(&result) {
+                return;
+            }
             for th in page_items(&result) {
                 if item_truncated(th, &format!("acom thread read {}", th["id"])) {
                     continue;
@@ -2939,6 +3237,9 @@ fn main() {
                     }
                 }
                 let v = post("/threads", b);
+                if output_json(&v) {
+                    return;
+                }
                 let m: Vec<String> = v["members"]
                     .as_array()
                     .into_iter()
@@ -2987,65 +3288,76 @@ fn main() {
                     query += &format!("&version={}", encode(version));
                 }
                 let th = get(&format!("/threads/{id}?{context}{query}"));
-                if record_output(
-                    &th,
-                    &RecordArgs {
-                        offset,
-                        version,
-                        max_bytes: page.max_bytes,
-                    },
-                    &format!("acom thread read {id}{}", page.selection_flags()),
-                ) {
+                let json_mode = cli_options().json;
+                if json_mode {
+                    output_json(&th);
+                    if th["truncated"] == true || offset.is_some() {
+                        return;
+                    }
+                }
+                if !json_mode
+                    && record_output(
+                        &th,
+                        &RecordArgs {
+                            offset,
+                            version,
+                            max_bytes: page.max_bytes,
+                        },
+                        &format!("acom thread read {id}{}", page.selection_flags()),
+                    )
+                {
                     return;
-                }
-                let m: Vec<String> = th["members"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .map(|x| {
-                        if x.as_i64() == Some(0) {
-                            "user".into()
-                        } else {
-                            x.to_string()
-                        }
-                    })
-                    .collect();
-                println!(
-                    "Thread {} \"{}\" · {} · members {}\n",
-                    th["id"],
-                    th["title"].as_str().unwrap_or(""),
-                    thread_access(&th),
-                    m.join(", ")
-                );
-                for event in th["events"].as_array().into_iter().flatten() {
-                    println!(
-                        "event #{} · {} · {} · {} · {}",
-                        event["id"],
-                        t(&event["at"]),
-                        event["kind"].as_str().unwrap_or(""),
-                        sender(&event["agent"]),
-                        event["details"]["reason"].as_str().unwrap_or("")
-                    );
-                }
-                if th["events_more"].as_bool() == Some(true) {
-                    println!("Older membership events: acom history --thread {id}");
                 }
                 let mut messages = page_items(&th["messages"]).to_vec();
                 messages.sort_by_key(|m| m["id"].as_i64());
-                for msg in &messages {
-                    if item_truncated(msg, &format!("acom read {}", msg["id"])) {
-                        continue;
-                    }
+                if !json_mode {
+                    let m: Vec<String> = th["members"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .map(|x| {
+                            if x.as_i64() == Some(0) {
+                                "user".into()
+                            } else {
+                                x.to_string()
+                            }
+                        })
+                        .collect();
                     println!(
-                        "#{} · {} · {}{}\n{}\n",
-                        msg["id"],
-                        sender(&msg["sender"]),
-                        t(&msg["at"]),
-                        message_context(msg),
-                        msg["text"].as_str().unwrap_or("")
+                        "Thread {} \"{}\" · {} · members {}\n",
+                        th["id"],
+                        th["title"].as_str().unwrap_or(""),
+                        thread_access(&th),
+                        m.join(", ")
                     );
+                    for event in th["events"].as_array().into_iter().flatten() {
+                        println!(
+                            "event #{} · {} · {} · {} · {}",
+                            event["id"],
+                            t(&event["at"]),
+                            event["kind"].as_str().unwrap_or(""),
+                            sender(&event["agent"]),
+                            event["details"]["reason"].as_str().unwrap_or("")
+                        );
+                    }
+                    if th["events_more"].as_bool() == Some(true) {
+                        println!("Older membership events: acom history --thread {id}");
+                    }
+                    for msg in &messages {
+                        if item_truncated(msg, &format!("acom read {}", msg["id"])) {
+                            continue;
+                        }
+                        println!(
+                            "#{} · {} · {}{}\n{}\n",
+                            msg["id"],
+                            sender(&msg["sender"]),
+                            t(&msg["at"]),
+                            message_context(msg),
+                            msg["text"].as_str().unwrap_or("")
+                        );
+                    }
+                    page_hint(&th["messages"], &page, &format!("acom thread read {id}"));
                 }
-                page_hint(&th["messages"], &page, &format!("acom thread read {id}"));
                 if my_id().unwrap_or(0) == 0
                     && page.before.is_none()
                     && page.after.is_none_or(|after| {
@@ -3069,6 +3381,9 @@ fn main() {
                     &format!("/threads/{id}/members"),
                     json!({ "agent": my_id().unwrap_or(0), "members": members }),
                 );
+                if output_json(&v) {
+                    return;
+                }
                 let m: Vec<String> = v["members"]
                     .as_array()
                     .into_iter()
@@ -3098,6 +3413,9 @@ fn main() {
                     &format!("/threads/{id}/members/remove"),
                     json!({ "agent": my_id().unwrap_or(0), "members": members }),
                 );
+                if output_json(&v) {
+                    return;
+                }
                 if v["result_truncated"] == true {
                     println!(
                         "removed {} members from thread {id}; sample {}",
@@ -3113,6 +3431,9 @@ fn main() {
                     &format!("/threads/{id}/owner"),
                     json!({"agent":my_id().unwrap_or(0), "owner":owner}),
                 );
+                if output_json(&response) {
+                    return;
+                }
                 let saved_owner = response["owner"].as_i64().filter(|id| *id > 0).unwrap_or_else(|| {
                     die("invalid ownership response; inspect the thread before retrying the transfer")
                 });
@@ -3127,6 +3448,9 @@ fn main() {
                 None => b = user_body(b),
             }
             let v = post("/messages", b);
+            if output_json(&v) {
+                return;
+            }
             println!("sent #{} to thread {thread}", v["id"]);
             for n in v["not_woken"].as_array().into_iter().flatten() {
                 println!(
@@ -3143,6 +3467,9 @@ fn main() {
                 encode(&mark),
                 page.query()
             ));
+            if output_json(&result) {
+                return;
+            }
             let msgs = page_items(&result);
             if msgs.is_empty() && result["unchanged"] != true {
                 println!("no {mark} messages");
@@ -3171,6 +3498,9 @@ fn main() {
                 page.query(),
                 viewer_query("viewer")
             ));
+            if output_json(&result) {
+                return;
+            }
             for message in page_items(&result) {
                 if item_truncated(message, &format!("acom read {}", message["id"])) {
                     continue;
@@ -3279,14 +3609,20 @@ fn main() {
         }
         Cmd::Mark { ids: list, mark } => {
             let selected = ids(&list).unwrap_or_else(|error| die(&error));
-            post(
+            let result = post(
                 "/marks",
                 json!({ "agent": me(), "ids": selected, "mark": mark }),
             );
+            if output_json(&result) {
+                return;
+            }
             println!("marked {} message(s) {mark}", selected.len());
         }
         Cmd::Locks { page } => {
             let result = get(&format!("/locks?{}", page.query()));
+            if output_json(&result) {
+                return;
+            }
             for l in page_items(&result) {
                 if item_truncated(l, &format!("acom lock read {}", l["id"])) {
                     continue;
@@ -3360,7 +3696,13 @@ fn main() {
             println!("{result}");
             cursor_page_hint(&result, &page, "acom configs");
         }
-        Cmd::Config { id, record } => {
+        Cmd::Config { id, cmd, record } => {
+            if let Some(cmd) = cmd {
+                owner_cli::config(cmd);
+                return;
+            }
+            let id = id
+                .unwrap_or_else(|| die("give a config ID or a subcommand; see acom config --help"));
             let result = get(&format!("/configs/{id}?{}", record.query()));
             if !record_output(&result, &record, &format!("acom config {id}")) {
                 println!("{result}");
@@ -3445,7 +3787,10 @@ fn main() {
                 if let Some(id) = my_id() {
                     b["agent"] = json!(id);
                 }
-                post("/locks", b);
+                let result = post("/locks", b);
+                if output_json(&result) {
+                    return;
+                }
                 println!("created lock {}", short_label(&name));
             }
             LockCmd::Acquire { name, wait, ttl } => {
@@ -3455,6 +3800,9 @@ fn main() {
                     "ttl": ttl.as_deref().map(duration),
                 });
                 let result = post("/locks/acquire", b);
+                if output_json(&result) {
+                    return;
+                }
                 println!(
                     "{}",
                     result["result"]
@@ -3463,20 +3811,32 @@ fn main() {
                 );
             }
             LockCmd::Release { name } => {
-                post("/locks/release", json!({ "agent": me(), "name": name }));
+                let result = post("/locks/release", json!({ "agent": me(), "name": name }));
+                if output_json(&result) {
+                    return;
+                }
                 println!("released {}", short_label(&name));
             }
             LockCmd::Free { name } => {
-                post("/locks/free", user_body(json!({ "name": name })));
+                let result = post("/locks/free", user_body(json!({ "name": name })));
+                if output_json(&result) {
+                    return;
+                }
                 println!("freed {}", short_label(&name));
             }
         },
         Cmd::Pause { id } => {
-            post(&format!("/agents/{id}/pause"), user_body(json!({})));
+            let result = post(&format!("/agents/{id}/pause"), user_body(json!({})));
+            if output_json(&result) {
+                return;
+            }
             println!("paused agent {id}; locks release after its old worker stops");
         }
-        Cmd::PauseAll => {
-            let v = post("/pause-all", user_body(json!({})));
+        Cmd::PauseAll { current_project } => {
+            let v = post("/pause-all", bulk_body(current_project));
+            if output_json(&v) {
+                exit(i32::from(result_count(&v, "errors") > 0));
+            }
             print_bulk_messages(&v, None);
             println!(
                 "paused {} agent(s); locks release after their old workers stop",
@@ -3486,21 +3846,27 @@ fn main() {
                 exit(1);
             }
         }
-        Cmd::ResumeAll => {
-            let v = post("/resume-all", user_body(json!({})));
+        Cmd::ResumeAll { current_project } => {
+            let v = post("/resume-all", bulk_body(current_project));
+            if output_json(&v) {
+                exit(i32::from(result_count(&v, "errors") > 0));
+            }
             print_bulk_messages(&v, None);
             println!("resumed {} agent(s)", result_count(&v, "ids"));
             if result_count(&v, "errors") > 0 {
                 exit(1);
             }
         }
-        Cmd::ResumeRestart => {
-            let v = post("/resume-restart", user_body(json!({})));
+        Cmd::ResumeRestart { current_project } => {
+            let v = post("/resume-restart", bulk_body(current_project));
+            if output_json(&v) {
+                exit(i32::from(result_count(&v, "errors") > 0));
+            }
             let failed = result_count(&v, "errors") > 0;
             print_bulk_messages(&v, None);
             write_stdout_status(
                 format_args!(
-                    "resumed {} restart-paused agent(s) across all projects\n",
+                    "resumed {} restart-paused agent(s) \n",
                     result_count(&v, "ids")
                 ),
                 i32::from(failed),
@@ -3510,24 +3876,64 @@ fn main() {
             }
         }
         Cmd::Resume { ids: list } => {
-            for id in ids(&list).unwrap_or_else(|error| die(&error)) {
-                let v = post(&format!("/agents/{id}/resume"), user_body(json!({})));
-                println!("resumed agent {id}");
-                for w in v["warnings"].as_array().into_iter().flatten() {
-                    println!("warning: {}", w.as_str().unwrap_or(""));
+            let selected = ids(&list).unwrap_or_else(|error| die(&error));
+            let mut results = Vec::new();
+            let mut failed = false;
+            for id in selected {
+                match request(
+                    "POST",
+                    &format!("/agents/{id}/resume"),
+                    Some(user_body(json!({}))),
+                ) {
+                    Ok(value) => {
+                        if !cli_options().json {
+                            println!("resumed agent {id}");
+                            for warning in value["warnings"].as_array().into_iter().flatten() {
+                                println!("warning: {}", warning.as_str().unwrap_or(""));
+                            }
+                        }
+                        results.push(json!({"id":id,"result":value}));
+                    }
+                    Err((status, error)) => {
+                        failed = true;
+                        let error = if status == 0 {
+                            format!(
+                                "{error}. The action may have completed; inspect state before retrying."
+                            )
+                        } else {
+                            error
+                        };
+                        if !cli_options().json {
+                            eprintln!("agent {id}: {error}");
+                        }
+                        results.push(json!({"id":id,"error":error,"status":status}));
+                    }
                 }
+            }
+            output_json(&json!({"results":results}));
+            if failed {
+                exit(1);
             }
         }
         Cmd::Close { id } => {
-            post(&format!("/agents/{id}/close"), user_body(json!({})));
+            let result = post(&format!("/agents/{id}/close"), user_body(json!({})));
+            if output_json(&result) {
+                return;
+            }
             println!("closed agent {id}");
         }
         Cmd::Reopen { id } => {
-            post(&format!("/agents/{id}/reopen"), user_body(json!({})));
+            let result = post(&format!("/agents/{id}/reopen"), user_body(json!({})));
+            if output_json(&result) {
+                return;
+            }
             println!("reopened agent {id}");
         }
         Cmd::Projects { page } => {
             let result = get(&format!("/projects?{}", page.query()));
+            if output_json(&result) {
+                return;
+            }
             for p in page_items(&result) {
                 if item_truncated(p, &format!("acom project read {}", p["id"])) {
                     continue;
@@ -3604,6 +4010,9 @@ fn main() {
                     path.to_path_buf()
                 };
                 let p = post("/projects", user_body(json!({ "path": path })));
+                if output_json(&p) {
+                    return;
+                }
                 let (id, path) = (&p["id"], p["path"].as_str().unwrap_or(""));
                 if p["added"] == true {
                     println!("added project {id} ({path})");
@@ -3612,7 +4021,10 @@ fn main() {
                 }
             }
             ProjectCmd::Remove { id } => {
-                post(&format!("/projects/{id}/remove"), user_body(json!({})));
+                let result = post(&format!("/projects/{id}/remove"), user_body(json!({})));
+                if output_json(&result) {
+                    return;
+                }
                 println!("removed project {id}");
             }
         },

@@ -2009,6 +2009,7 @@ test('thread filters distinguish participation; joining, leaving and adding memb
   await reloadPage(page); await page.locator('[data-page=threads]').click();
   assert.equal(await page.locator('[data-thread]').count(),1);
   await page.locator('[data-thread-filter=all]').click();
+  await page.waitForFunction(()=>document.querySelector('#thread-list').getAttribute('aria-busy')==='false');
   assert.equal(await page.locator('[data-thread]').count(),2);
   await page.locator('[data-thread="2"]').click();
   await openThreadDetails(page); await page.locator('#thread-membership').waitFor();
@@ -2025,6 +2026,7 @@ test('thread filters distinguish participation; joining, leaving and adding memb
   await openThreadDetails(page); await page.locator('#thread-membership').click();
   await page.waitForFunction(()=>document.querySelector('#thread-membership').textContent==='Join thread');
   await page.locator('[data-thread-filter=agents]').click();
+  await page.waitForFunction(()=>document.querySelector('#thread-list').getAttribute('aria-busy')==='false');
   assert.equal(await page.locator('[data-thread]').count(),1);
 }));
 
@@ -2356,9 +2358,12 @@ test('a previously rejected model has an explicit warning and no silent replacem
 test('model errors offer an explicit alternative launch while retaining the original agent',async()=>fixture(async(page,data)=> {
   data.agents=[{id:1,project:projectId(1),name:'Unavailable',state:'crashed',harness:'codex',model:'gpt-6.1-sol',task:'Original task',problem:'Model not supported with this account'}];
   await reloadPage(page);
+  await openLaunch(page);await addLaunchGrant(page);
+  await page.locator('[data-close=launch-dialog]:not(.dialog-close)').click();
   assert.equal(await page.locator('[data-action=resume]').textContent(),'Retry same model');
   await page.locator('[data-action=another-model]').click();
   await page.waitForFunction(() => document.querySelector('#launch-form [name=task]').value === 'Original task');
+  assert.equal(await page.locator('#launch-permission-rules [data-permission-rule]').count(),0,'another task must not reuse a prior permission draft');
   assert.equal(await page.locator('#launch-form [name=task]').inputValue(),'Original task');
   assert.equal(await page.locator('#launch-harness').inputValue(),'codex');
   await page.locator('#launch-model').selectOption('gpt-6-luna');
@@ -7733,4 +7738,75 @@ test('validation reveals the first invalid settings section when several section
   assert.equal(await page.locator('#settings-jump-limits').getAttribute('aria-selected'),'true');
   assert.equal(await page.locator('[data-limit=active] [name=soft]').evaluate(node=>document.activeElement===node),true);
   assert.equal(data.requests.length,0);
+}));
+
+async function addLaunchGrant(page,scope='launched') {
+  if(!await page.locator('#launch-permissions').evaluate(node=>node.open))await page.locator('#launch-permissions > summary').click();
+  await page.locator('#launch-permission-add').click();
+  await page.locator('#launch-permission-action-0').selectOption('close');
+  await page.locator('#launch-permission-scope-0').selectOption(scope);
+  await page.locator('#launch-permission-state-0-idle').check();
+}
+
+test('launch permissions are optional, validated, sent atomically and cleared after success',async()=>fixture(async(page,data)=>{
+  await openLaunch(page);
+  assert.equal(await page.locator('#launch-permissions').evaluate(node=>node.open),false);
+  await page.locator('#launch-form [name=task]').fill('Coordinate review');
+  await page.locator('#launch-permissions > summary').click();
+  await page.locator('#launch-permission-add').click();
+  await page.locator('#launch-form button.primary').click();
+  assert.equal(data.requests.filter(row=>row.url==='/agents').length,0);
+  assert.match(await page.locator('#launch-permission-status').textContent(),/choose an action/);
+  await page.locator('#launch-permission-action-0').selectOption('close');
+  await page.locator('#launch-permission-scope-0').selectOption('launched');
+  await page.locator('#launch-permission-state-0-idle').check();
+  await page.locator('#launch-form button.primary').click();
+  await page.waitForFunction(()=>!document.querySelector('#launch-dialog').open);
+  const launch=data.requests.filter(row=>row.url==='/agents');
+  assert.equal(launch.length,1);
+  assert.deepEqual(launch[0].body.grants,[{action:'close',scope:'launched',states:['idle']}]);
+  assert.equal(data.requests.some(row=>row.url.endsWith('/permissions')),false);
+  await openLaunch(page);
+  assert.equal(await page.locator('#launch-permission-rules [data-permission-rule]').count(),0);
+  assert.equal(await page.locator('#launch-permissions').evaluate(node=>node.open),false);
+}));
+
+test('launch permission selections never cross project boundaries',async()=>fixture(async(page,data)=>{
+  await openLaunch(page);await addLaunchGrant(page,'selected');
+  await page.locator('#launch-permission-targets-0').fill('1');
+  await page.evaluate(project=>{
+    const selection=getSelection(),range=document.createRange();range.selectNodeContents(document.querySelector('#launch-permission-rules legend'));
+    selection.removeAllRanges();selection.addRange(range);
+    const select=document.querySelector('#launch-project-select');select.value=project;select.dispatchEvent(new Event('change',{bubbles:true}));
+  },projectId(2));
+  assert.equal(await page.locator('#launch-permission-rules [data-permission-rule]').count(),0);
+  await page.locator('#launch-form [name=task]').fill('Another project');
+  await page.locator('#launch-form button.primary').click();
+  await page.waitForFunction(()=>!document.querySelector('#launch-dialog').open);
+  assert.equal(data.requests.filter(row=>row.url==='/agents').at(-1).body.grants,undefined);
+}));
+
+test('late launch completion preserves newly edited permission rules',async()=>fixture(async(page,data)=>{
+  const held=await holdRequest(page,'**/agents');
+  try {
+    await openLaunch(page);await addLaunchGrant(page);
+    await page.locator('#launch-form [name=task]').fill('Coordinate review');
+    await page.locator('#launch-form button.primary').click();await held.started;
+    await page.locator('#launch-permission-state-0-done').check();
+    held.release();await held.remove();
+    await page.waitForFunction(()=>document.querySelector('#toast').textContent==='Agent launched');
+    assert.equal(await page.locator('#launch-dialog').isVisible(),true);
+    assert.equal(await page.locator('#launch-permission-state-0-done').isChecked(),true);
+    assert.deepEqual(data.requests.filter(row=>row.url==='/agents')[0].body.grants,[{action:'close',scope:'launched',states:['idle']}]);
+  } finally {held.release();await held.remove();}
+}));
+
+for(const width of [1440,390])test(`launch permissions remain readable at ${width}px`,async()=>fixture(async(page)=>{
+  await page.setViewportSize({width,height:1000});
+  await page.evaluate(()=>applyTheme('dark'));await openLaunch(page);
+  if(process.env.ACOM_UI_SCREENSHOT_DIR){fs.mkdirSync(process.env.ACOM_UI_SCREENSHOT_DIR,{recursive:true});await page.screenshot({path:path.join(process.env.ACOM_UI_SCREENSHOT_DIR,`launch-empty-${width}.png`)});}
+  await addLaunchGrant(page,'selected');await page.locator('#launch-permission-targets-0').fill('1, 2');
+  await page.locator('#launch-permissions').scrollIntoViewIfNeeded();
+  assert.equal(await page.locator('#launch-dialog').evaluate(node=>node.scrollWidth<=node.clientWidth),true);
+  if(process.env.ACOM_UI_SCREENSHOT_DIR)await page.screenshot({path:path.join(process.env.ACOM_UI_SCREENSHOT_DIR,`launch-grants-${width}.png`)});
 }));

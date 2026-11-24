@@ -1,0 +1,479 @@
+//! Owner workflows share the same HTTP validation and receipts as the browser.
+use crate::*;
+
+#[derive(Subcommand)]
+pub enum SettingsCommand {
+    /// Read the effective project settings as an editable JSON object.
+    Read {
+        #[command(flatten)]
+        record: RecordArgs,
+    },
+    /// Apply Default or a saved configuration to this project.
+    Apply {
+        #[arg(value_parser = config_key)]
+        config: String,
+    },
+    /// Save a complete settings object as this project's Custom settings.
+    Custom {
+        /// JSON settings object, or - for stdin.
+        #[arg(long)]
+        file: String,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum ConfigCommand {
+    /// Create a named configuration from a complete JSON settings object.
+    Create {
+        name: String,
+        #[arg(long)]
+        file: String,
+    },
+    /// Update a saved configuration. Applies to every project using it.
+    Update {
+        #[arg(value_parser = config_key)]
+        id: String,
+        #[arg(long)]
+        file: String,
+        #[arg(long)]
+        name: Option<String>,
+    },
+    /// Rename without overwriting the configuration's settings.
+    Rename {
+        #[arg(value_parser = config_key)]
+        id: String,
+        name: String,
+    },
+    /// Delete an unused saved configuration. Default cannot be deleted.
+    Delete {
+        #[arg(value_parser = config_key)]
+        id: String,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum PermissionCommand {
+    /// Replace the complete grant list. Read `permissions ID` first for its version.
+    Set {
+        #[arg(value_parser = clap::value_parser!(i64).range(1..))]
+        id: i64,
+        /// JSON array of {action,scope,states,agents?}; - reads stdin.
+        #[arg(long)]
+        file: String,
+        #[arg(long)]
+        version: String,
+    },
+    /// Revoke all grants, rejecting a stale version instead of overwriting a newer edit.
+    Revoke {
+        #[arg(value_parser = clap::value_parser!(i64).range(1..))]
+        id: i64,
+        #[arg(long)]
+        version: String,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum GlobalCommand {
+    /// Read installation-wide usage polling and local metrics sampling intervals.
+    Read,
+    /// Save both intervals from a complete JSON object. This affects every project.
+    Set {
+        /// {"usage_poll_secs":120,"metrics_sample_secs":5}, or - for stdin.
+        #[arg(long)]
+        file: String,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum StorageCommand {
+    /// Calculate allocated disk usage now. Concurrent writes can affect the estimate.
+    Read {
+        /// Report installation totals without selecting a project.
+        #[arg(long)]
+        all_projects: bool,
+    },
+    /// Preview logs/native cleanup; --confirm moves files to trash, --permanent deletes them.
+    Cleanup {
+        #[arg(value_parser = ["logs", "native"])]
+        category: String,
+        #[arg(long)]
+        confirm: bool,
+        #[arg(long, requires = "confirm")]
+        permanent: bool,
+    },
+}
+
+#[derive(Args)]
+pub struct MetricPage {
+    #[arg(long, default_value_t = 100, value_parser = clap::value_parser!(i64).range(1..=2000))]
+    limit: i64,
+    #[arg(long, default_value_t = 16000, value_parser = clap::value_parser!(i64).range(2048..=65536))]
+    max_bytes: i64,
+}
+impl MetricPage {
+    fn query(&self) -> String {
+        format!("limit={}&max_bytes={}", self.limit, self.max_bytes)
+    }
+}
+
+#[derive(Subcommand)]
+pub enum MetricsCommand {
+    /// Read time-series samples. Keep filters and returned cursor while paging.
+    Samples {
+        /// agent:N, all, account:provider:window, or check:provider.
+        #[arg(long)]
+        entity: String,
+        /// Comma-separated canonical metric IDs (discover with metrics series).
+        #[arg(long)]
+        metric: String,
+        #[arg(long)]
+        from: Option<i64>,
+        #[arg(long)]
+        to: Option<i64>,
+        #[arg(long, default_value = "recorded_here", value_parser = ["all", "recorded_here", "since_import"])]
+        scope: String,
+        #[arg(long)]
+        resolution_secs: Option<u32>,
+        #[arg(long, default_value = "asc", value_parser = ["asc", "desc"])]
+        order: String,
+        /// JSON cursor returned in next. Pass as one quoted argument.
+        #[arg(long)]
+        cursor: Option<String>,
+        /// Combine 1–16 explicit project UUIDs. Entities must be project agents.
+        #[arg(long)]
+        projects: Option<String>,
+        #[command(flatten)]
+        page: MetricPage,
+    },
+    /// Discover stored series and metric IDs (at most 200 per page).
+    Series {
+        #[arg(long)]
+        entity: Option<String>,
+        #[arg(long)]
+        after: Option<i64>,
+        #[command(flatten)]
+        page: MetricPage,
+    },
+    /// Read bounded project totals with coverage and uncertainty.
+    Summary {
+        #[arg(long)]
+        agent: Option<i64>,
+        #[arg(long, default_value = "recorded_here", value_parser = ["all", "recorded_here", "since_import"])]
+        scope: String,
+        #[arg(long)]
+        after: Option<i64>,
+        #[command(flatten)]
+        page: MetricPage,
+    },
+    /// Latest evidence for one entity/metric, including archived recording origins.
+    Latest {
+        #[arg(long)]
+        entity: String,
+        #[arg(long)]
+        metric: String,
+        #[arg(long)]
+        after: Option<String>,
+        #[command(flatten)]
+        page: MetricPage,
+    },
+    /// Preview selected history maintenance. Only --confirm applies it.
+    Maintain {
+        #[arg(value_parser = ["clear", "downsample"])]
+        action: String,
+        /// JSON {series:[{entity,metric,kind}],from,to}. kind is counter or gauge.
+        #[arg(long)]
+        selection_file: String,
+        #[arg(long)]
+        resolution_secs: Option<u32>,
+        #[arg(long)]
+        confirm: bool,
+    },
+    /// Preserve an unavailable metrics store in history-trash and create a fresh recorder.
+    Reset {
+        #[arg(long, required = true)]
+        confirm: bool,
+    },
+}
+
+pub fn require_owner() {
+    if my_id().is_some() {
+        die("this command is for the user; launched agents must use their delegated commands");
+    }
+}
+
+pub fn project() -> String {
+    project_here().unwrap_or_else(|| die("choose --project UUID or run inside an acom project"))
+}
+
+pub fn read_json(file: &str) -> Value {
+    const MAX: u64 = 16 * 1024 * 1024;
+    let mut input: Box<dyn Read> = if file == "-" {
+        Box::new(std::io::stdin())
+    } else {
+        Box::new(
+            std::fs::File::open(file)
+                .unwrap_or_else(|e| die(&format!("can't read JSON file: {e}"))),
+        )
+    };
+    let mut bytes = Vec::new();
+    input
+        .by_ref()
+        .take(MAX + 1)
+        .read_to_end(&mut bytes)
+        .unwrap_or_else(|e| die(&format!("can't read JSON: {e}")));
+    if bytes.len() as u64 > MAX {
+        die("JSON input exceeds 16 MiB");
+    }
+    let text = std::str::from_utf8(&bytes).unwrap_or_else(|_| die("JSON input must be UTF-8"));
+    server::parse_json(text).unwrap_or_else(|e| die(&e.1))
+}
+
+pub fn grants_file(file: &str) -> Value {
+    let value = read_json(file);
+    serde_json::from_value::<Vec<app::PermissionGrant>>(value.clone())
+        .unwrap_or_else(|e| die(&format!("invalid grants: {e}")));
+    value
+}
+
+pub fn emit(value: Value) {
+    write_stdout(format_args!(
+        "{}\n",
+        serde_json::to_string_pretty(&value).unwrap()
+    ));
+}
+
+pub fn settings(cmd: SettingsCommand) {
+    match cmd {
+        SettingsCommand::Read { record } => {
+            let value = get(&format!("/settings?{}", record.query()));
+            emit(value);
+        }
+        SettingsCommand::Apply { config } => {
+            require_owner();
+            emit(call(
+                "PUT",
+                &format!("/projects/{}/config", project()),
+                Some(json!({"config":config})),
+            ));
+        }
+        SettingsCommand::Custom { file } => {
+            require_owner();
+            let settings = read_json(&file);
+            emit(call(
+                "PUT",
+                &format!("/projects/{}/config", project()),
+                Some(json!({"custom":settings})),
+            ));
+        }
+    }
+}
+
+pub fn config(cmd: ConfigCommand) {
+    require_owner();
+    let (method, path, body) = match cmd {
+        ConfigCommand::Create { name, file } => (
+            "POST",
+            "/configs".into(),
+            json!({"name":name,"settings":read_json(&file)}),
+        ),
+        ConfigCommand::Update { id, file, name } => {
+            let mut body = json!({"settings":read_json(&file)});
+            if let Some(name) = name {
+                body["name"] = json!(name);
+            }
+            ("PUT", format!("/configs/{id}"), body)
+        }
+        ConfigCommand::Rename { id, name } => {
+            ("PUT", format!("/configs/{id}"), json!({"name":name}))
+        }
+        ConfigCommand::Delete { id } => ("POST", format!("/configs/{id}/remove"), json!({})),
+    };
+    emit(call(method, &path, Some(body)));
+}
+
+pub fn permissions(cmd: PermissionCommand) {
+    require_owner();
+    let (id, version, grants) = match cmd {
+        PermissionCommand::Set { id, file, version } => (id, version, grants_file(&file)),
+        PermissionCommand::Revoke { id, version } => (id, version, json!([])),
+    };
+    emit(call(
+        "PUT",
+        &format!("/agents/{id}/permissions"),
+        Some(json!({"grants":grants,"version":version})),
+    ));
+}
+
+pub fn global(cmd: GlobalCommand) {
+    match cmd {
+        GlobalCommand::Read => emit(get("/global-settings")),
+        GlobalCommand::Set { file } => {
+            require_owner();
+            emit(call(
+                "PUT",
+                "/global-settings",
+                Some(json!({"settings":read_json(&file)})),
+            ));
+        }
+    }
+}
+
+pub fn storage(cmd: StorageCommand) {
+    require_owner();
+    match cmd {
+        StorageCommand::Read { all_projects } => {
+            if all_projects && explicit_project().is_some() {
+                die("--all-projects conflicts with --project");
+            }
+            let query = if all_projects {
+                String::new()
+            } else {
+                format!("?project={}", project())
+            };
+            emit(call_root("GET", &format!("/storage{query}"), None));
+        }
+        StorageCommand::Cleanup {
+            category,
+            confirm,
+            permanent,
+        } => {
+            emit(post(
+                &format!("/projects/{}/cleanup", project()),
+                json!({"category":category,"confirm":confirm,"permanent":permanent}),
+            ));
+        }
+    }
+}
+
+fn add(query: &mut String, key: &str, value: impl ToString) {
+    query.push_str(&format!("&{key}={}", encode(&value.to_string())));
+}
+
+pub fn metrics(cmd: MetricsCommand, global: bool) {
+    if global && explicit_project().is_some() {
+        die("--global conflicts with --project");
+    }
+    let (method, path, body, combined) = match cmd {
+        MetricsCommand::Samples {
+            entity,
+            metric,
+            from,
+            to,
+            scope,
+            resolution_secs,
+            order,
+            cursor,
+            projects,
+            page,
+        } => {
+            let mut q = page.query();
+            for (k, v) in [
+                ("entity", Some(entity)),
+                ("metric", Some(metric)),
+                ("scope", Some(scope)),
+                ("order", Some(order)),
+                ("cursor", cursor),
+                ("projects", projects.clone()),
+            ] {
+                if let Some(v) = v {
+                    add(&mut q, k, v);
+                }
+            }
+            for (k, v) in [
+                ("from", from),
+                ("to", to),
+                ("resolution_secs", resolution_secs.map(i64::from)),
+            ] {
+                if let Some(v) = v {
+                    add(&mut q, k, v);
+                }
+            }
+            if projects.is_some() {
+                require_owner();
+            }
+            if projects.is_some() && (global || explicit_project().is_some()) {
+                die("--projects conflicts with --global and --project");
+            }
+            (
+                "GET",
+                format!(
+                    "/metrics{}?{q}",
+                    if projects.is_some() { "/projects" } else { "" }
+                ),
+                None,
+                projects.is_some(),
+            )
+        }
+        MetricsCommand::Series {
+            entity,
+            after,
+            page,
+        } => {
+            let mut q = page.query();
+            if let Some(v) = entity {
+                add(&mut q, "entity", v);
+            }
+            if let Some(v) = after {
+                add(&mut q, "after", v);
+            }
+            ("GET", format!("/metrics/series?{q}"), None, false)
+        }
+        MetricsCommand::Summary {
+            agent,
+            scope,
+            after,
+            page,
+        } => {
+            let mut q = page.query();
+            add(&mut q, "scope", scope);
+            if let Some(v) = agent {
+                add(&mut q, "agent", v);
+            }
+            if let Some(v) = after {
+                add(&mut q, "after", v);
+            }
+            ("GET", format!("/metrics/summary?{q}"), None, false)
+        }
+        MetricsCommand::Latest {
+            entity,
+            metric,
+            after,
+            page,
+        } => {
+            let mut q = page.query();
+            add(&mut q, "entity", entity);
+            add(&mut q, "metric", metric);
+            if let Some(v) = after {
+                add(&mut q, "after", v);
+            }
+            ("GET", format!("/metrics/latest?{q}"), None, false)
+        }
+        MetricsCommand::Maintain {
+            action,
+            selection_file,
+            resolution_secs,
+            confirm,
+        } => {
+            require_owner();
+            let mut b = json!({"action":if confirm {action.clone()}else{format!("preview_{action}")},"selection":read_json(&selection_file),"confirm":confirm});
+            if let Some(v) = resolution_secs {
+                b["resolution_secs"] = json!(v);
+            }
+            ("POST", "/metrics/maintenance".into(), Some(b), false)
+        }
+        MetricsCommand::Reset { confirm } => {
+            require_owner();
+            (
+                "POST",
+                "/metrics/reset".into(),
+                Some(json!({"confirm":confirm})),
+                false,
+            )
+        }
+    };
+    emit(if global || combined {
+        call_root(method, &path, body)
+    } else {
+        call(method, &path, body)
+    });
+}

@@ -171,6 +171,6 @@ Working and idle count as active; finished agents do not. Messages waking done a
 
 ## Command boundaries
 
-Run `acom --help` for the command index, bounded-read options and syntax. Agent commands include the operations above, `guide`, `models`, `notices`, `receipt` and project-scoped `activity`; `log` is limited to your own agent.
+Run `acom --help` for the command index, bounded-read options and syntax. `--json` returns structured results with cursors; read/wait acknowledgement behavior is unchanged. Agent commands include the operations above, `guide`, `models`, `notices`, `receipt` and project-scoped `activity`; `log` is limited to your own agent.
 
 User controls are not agent commands: never run `serve`, project management/import/export, `pause`, `pause-all`, `resume`, `resume-all`, `resume-restart`, `close`, `reopen`, `lock free` or `launch --force`, or edit settings to bypass limits/permissions. Granted peer actions use `acom control`, not owner commands.

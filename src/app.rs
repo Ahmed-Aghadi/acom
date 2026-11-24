@@ -20,6 +20,7 @@ mod drafts;
 mod globals;
 mod message_search;
 pub(crate) mod metric_history;
+mod owner_watch;
 pub(crate) mod portable;
 mod subscriptions;
 mod thread_sort;
@@ -28,6 +29,7 @@ pub use agent_query::ParsedAgentQuery;
 pub use controls::{ControlRequest, ControlTargets, PermissionGrant};
 pub use globals::GlobalSettings;
 pub use message_search::MessageSearch;
+pub use owner_watch::OwnerWatch;
 pub use subscriptions::UsageWatch;
 pub use thread_sort::ThreadFilter;
 
@@ -2076,6 +2078,23 @@ impl App {
         project: Option<i64>,
         req: LaunchReq,
     ) -> R<(i64, Vec<String>)> {
+        self.launch_with_grants(by, via, project, req, None)
+    }
+
+    pub fn launch_with_grants(
+        self: &Arc<Self>,
+        by: i64,
+        via: Option<i64>,
+        project: Option<i64>,
+        req: LaunchReq,
+        grants: Option<Vec<PermissionGrant>>,
+    ) -> R<(i64, Vec<String>)> {
+        if grants.is_some() && (by != 0 || via.is_some_and(|id| id > 0)) {
+            return Err(Fail(
+                403,
+                "only the user can grant launch permissions".into(),
+            ));
+        }
         let mut st = self.lock();
         let handoff = req.done;
         let was_done = if by > 0 {
@@ -2083,8 +2102,13 @@ impl App {
         } else {
             false
         };
-        let (id, warnings) =
-            st.atomic(|st| self.prepare_launch(st, by, via, project, req, false))?;
+        let (id, warnings) = st.atomic(|st| {
+            let result = self.prepare_launch(st, by, via, project, req, false)?;
+            if let Some(grants) = grants {
+                controls::initial_grants(st, result.0, grants)?;
+            }
+            Ok(result)
+        })?;
         let started = self.briefing(&st, id).and_then(|prompt| {
             st.atomic(|st| {
                 let turn = run::prepare_turn(self, st, id, &prompt, None)?;
@@ -5513,39 +5537,55 @@ impl App {
     }
 
     /// Change a saved config (and every project using it).
+    #[cfg(test)]
     pub fn put_config(&self, id: i64, name: Option<&str>, settings: Settings, by: &str) -> R<()> {
+        self.patch_config(id, name, Some(settings), by)
+    }
+
+    pub fn patch_config(
+        &self,
+        id: i64,
+        name: Option<&str>,
+        settings: Option<Settings>,
+        by: &str,
+    ) -> R<()> {
         if id == 1 {
             return Err(conflict(
                 "Default is read-only; save a new config or use Custom",
             ));
         }
-        settings.check()?;
+        if name.is_none() && settings.is_none() {
+            return Err(bad("provide a name or settings to update"));
+        }
+        if let Some(settings) = &settings {
+            settings.check()?;
+        }
         let name = name.map(str::trim);
         if name == Some("") {
             return Err(bad("give the config a name"));
         }
         let mut st = self.lock();
-        let old_name: String = st
-            .db
-            .query_row("SELECT name FROM global.configs WHERE id=?1", [id], |r| {
-                r.get(0)
-            })
-            .optional()?
-            .ok_or_else(|| not_found(format!("no config {id}")))?;
-        let previous: String = st.db.query_row(
-            "SELECT settings FROM global.configs WHERE id=?1",
-            [id],
-            |r| r.get(0),
-        )?;
-        let name = name.unwrap_or(&old_name);
-        if name == "Default" {
-            return Err(conflict("Default is reserved for the built-in config"));
-        }
         st.atomic(|st| {
+            let old_name: String = st
+                .db
+                .query_row("SELECT name FROM global.configs WHERE id=?1", [id], |r| {
+                    r.get(0)
+                })
+                .optional()?
+                .ok_or_else(|| not_found(format!("no config {id}")))?;
+            let previous: String = st.db.query_row(
+                "SELECT settings FROM global.configs WHERE id=?1",
+                [id],
+                |r| r.get(0),
+            )?;
+            let name = name.unwrap_or(&old_name);
+            if name == "Default" {
+                return Err(conflict("Default is reserved for the built-in config"));
+            }
             st.db
                 .execute(
-                    "UPDATE global.configs SET name=?2, settings=?3 WHERE id=?1",
-                    params![id, name, serde_json::to_string(&settings).unwrap()],
+                    "UPDATE global.configs SET name=?2, settings=COALESCE(?3,settings) WHERE id=?1",
+                    params![id, name, settings.as_ref().map(|s| serde_json::to_string(s).unwrap())],
                 )
                 .map_err(|error| match error {
                     rusqlite::Error::SqliteFailure(code, _)
@@ -13574,6 +13614,74 @@ mod tests {
         assert!(app.lock().procs.is_empty());
         assert!(!app.home.join("prompt-delivered").exists());
         assert_eq!(app.agent_view(3).unwrap()["state"], "crashed");
+    }
+
+    #[test]
+    fn launch_grants_are_committed_before_starting_and_invalid_rules_roll_back() {
+        let app = waiting_client_app();
+        let rule = PermissionGrant {
+            action: "close".into(),
+            scope: "launched".into(),
+            agents: None,
+            states: vec!["idle".into()],
+        };
+        let snapshot = || {
+            let st = app.lock();
+            ["agents", "events", "notices", "activity", "control_grants"].map(|table| {
+                rows(&st.db, &format!("SELECT * FROM {table} ORDER BY rowid"), []).unwrap()
+            })
+        };
+        let before = snapshot();
+        for (by, via) in [(1, None), (0, Some(1))] {
+            let error = app
+                .launch_with_grants(by, via, Some(1), replacement_request(), Some(vec![]))
+                .unwrap_err();
+            assert_eq!(error.0, 403);
+            assert_eq!(snapshot(), before);
+        }
+        let mut invalid_state = rule.clone();
+        invalid_state.states = vec!["replaced".into()];
+        let invalid_targets = [2, 3, 999].map(|target| PermissionGrant {
+            scope: "selected".into(),
+            agents: Some(vec![target]),
+            ..rule.clone()
+        });
+        for invalid in std::iter::once(invalid_state).chain(invalid_targets) {
+            assert!(
+                app.launch_with_grants(
+                    0,
+                    None,
+                    Some(1),
+                    replacement_request(),
+                    Some(vec![invalid])
+                )
+                .is_err()
+            );
+            assert_eq!(snapshot(), before);
+        }
+        assert!(!app.home.join("prompt-delivered").exists());
+        // Preparation writes the PID before the worker can receive its task.
+        app.lock().db.execute_batch("CREATE TRIGGER require_launch_grants BEFORE UPDATE OF pid ON agents
+          WHEN NEW.id > 2 AND NEW.pid IS NOT NULL AND NOT EXISTS(SELECT 1 FROM control_grants WHERE agent=NEW.id)
+          BEGIN SELECT RAISE(ABORT,'permissions missing before worker start'); END;").unwrap();
+        let (id, _) = app
+            .launch_with_grants(
+                0,
+                None,
+                Some(1),
+                replacement_request(),
+                Some(vec![rule.clone()]),
+            )
+            .unwrap();
+        assert_eq!(app.permissions(id, None).unwrap()["grants"], json!([rule]));
+        assert_eq!(rows(&app.lock().db,
+            "SELECT shown FROM notices WHERE agent_id=?1 AND text LIKE '%delegated controls at launch%'", [id]
+        ).unwrap(), vec![json!({"shown":1})]);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !app.home.join("prompt-delivered").exists() {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
     }
 
     fn defer_commit_failure(st: &St) {
