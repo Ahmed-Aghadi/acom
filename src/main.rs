@@ -107,7 +107,9 @@ Global options: --json (one response with cursors), --server http://host:port,
   --project UUID (owner project override). Each command also accepts --help.
   `acom api` prints the compiled HTTP API reference without contacting a server.
 
-Offline command (no server or project needed):
+Offline documentation (no server or project needed):
+  usage                                   Print the user guide; subscription usage is in limits
+  api                                     Print the HTTP API reference
   licenses                                Print the project and third-party license notices
 
 Agent commands (your ID comes from ACOM_ID; they act on your project):
@@ -1431,6 +1433,8 @@ fn percentage(value: &str) -> Result<f64, String> {
 
 #[derive(Subcommand)]
 enum Cmd {
+    /// Print the user guide offline. For subscription usage, use limits.
+    Usage,
     /// Print the compiled HTTP API reference (offline).
     Api,
     /// Read/apply project settings. Saved configurations are managed with config.
@@ -2702,6 +2706,12 @@ fn main() {
         }
     }
     match cli.cmd {
+        Cmd::Usage => {
+            let usage = include_str!("../docs/usage.md");
+            if !output_json(&json!({"usage":usage})) {
+                print!("{usage}");
+            }
+        }
         Cmd::Api => {
             let spec = include_str!("../SPEC.md");
             let reference = spec

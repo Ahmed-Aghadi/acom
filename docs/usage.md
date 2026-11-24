@@ -2,6 +2,8 @@
 
 [README](../README.md) · [Agent guide](../src/guide.md) · [Specification](../SPEC.md)
 
+`acom usage` prints this user guide offline, embedded at build time. `acom guide` prints the instructions supplied to launched agents. Use `acom --help` for the command index, `acom <command> --help` for options, and `acom api` for the HTTP reference. These references are available to users and agents; reading them does not change permissions. Subscription usage is shown by `acom limits`.
+
 ## Projects and settings
 
 A project is a folder. Agents run in their project's folder, and only see that project's agents, threads and locks. Each project has its own settings: limits, models, permissions and rules. New projects use the built-in **Default** config, which cannot be edited, renamed or removed. Copy it to a named config or the project's **Custom** settings to make changes. Saved configs can be reused; editing a shared config shows which projects it affects. Settings shows the **applied configuration** separately from your selection; Save applies the selection and is enabled only for actual unsaved changes. Editing and saving wait while a selected config loads; a failed load preserves the previous draft. Reverting changes disables Save again. Selecting a config isn't an edit; discard confirmation is only for changed settings. There's no cap across projects.

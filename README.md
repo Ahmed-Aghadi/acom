@@ -118,7 +118,7 @@ Run `acom --help` or `acom <command> --help` for command options. Only Linux is 
 
 ## Documentation
 
-- [User guide](docs/usage.md): workflows, settings, filters, lifecycle, limits and recovery.
+- [User guide](docs/usage.md): workflows, settings, filters, lifecycle, limits and recovery; also `acom usage`.
 - [Agent guide](src/guide.md): instructions supplied to launched agents; also `acom guide`.
 - [Model reference](src/models.md): provider/model information and catalog choices.
 - [Specification](SPEC.md): behavioral contracts and HTTP API.

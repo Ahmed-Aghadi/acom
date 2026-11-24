@@ -251,6 +251,9 @@ Agent commands use positive `ACOM_ID` caller identity and act on the agent's pro
 | `acom metrics [--global] samples\|series\|latest\|summary\|maintain\|reset` | Bounded metric reads and explicit preview/confirmation for maintenance |
 | `acom watch [--after ID] [--agents IDs --states STATES] [--messages --thread TID]` | Bounded owner event observation, independent of agent notifications |
 | `acom api` | Print this build's HTTP API contract offline |
+| `acom usage` | Print this build's user guide offline; `--json` returns `{usage: text}` |
+
+`usage` embeds `docs/usage.md` directly, without a separate documentation copy, server access or state creation. Both `usage` and `api` are available to users and agents on demand; neither is included in launch prompts. Reading documentation grants no authority. `guide` remains the launched-agent instructions, and `limits` reports subscription usage.
 
 There's no authentication: the split is a convention, not a security boundary. Where a user command allows `ACOM_ID`, acom records its activity as "user (via agent 7)". New owner setup/permission/maintenance commands reject agent identity; this does not authenticate local processes.
 

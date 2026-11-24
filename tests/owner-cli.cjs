@@ -154,16 +154,26 @@ test('new owner workflows reject invalid inputs without changing state, maintena
   assert.notEqual(unauthorized.code,0);
 }));
 
-test('API reference and command help work offline without creating state',()=>{
+test('user guide, API reference and command help work offline without creating state',()=>{
   const {spawnSync}=require('node:child_process');
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'acom-owner-offline-'));
   const env={...process.env,ACOM_HOME:path.join(root,'absent'),PATH:''};
   delete env.ACOM_ID;delete env.ACOM_URL;
   try {
+    const expected=fs.readFileSync(path.join(__dirname,'../docs/usage.md'),'utf8');
+    for(const agent of [false,true]) {
+      const guideEnv=agent?{...env,ACOM_ID:'7',ACOM_URL:'http://127.0.0.1:1/p/11111111-1111-4111-8111-111111111111'}:env;
+      const usage=spawnSync(binary,['usage'],{env:guideEnv,encoding:'utf8',timeout:5000});
+      assert.equal(usage.status,0,usage.stderr);
+      assert.equal(usage.stdout,expected);
+      const json=spawnSync(binary,['--json','usage'],{env:guideEnv,encoding:'utf8',timeout:5000});
+      assert.equal(json.status,0,json.stderr);
+      assert.deepEqual(JSON.parse(json.stdout),{usage:expected});
+    }
     const api=spawnSync(binary,['--json','api'],{env,encoding:'utf8'});
     assert.equal(api.status,0,api.stderr);
     assert.match(JSON.parse(api.stdout).api,/GET \/watch/);
-    for(const args of [['--help'],['watch','--help'],['settings','--help'],['config','--help'],['permissions','set','--help'],['metrics','samples','--help']]) {
+    for(const args of [['--help'],['usage','--help'],['watch','--help'],['settings','--help'],['config','--help'],['permissions','set','--help'],['metrics','samples','--help']]) {
       const help=spawnSync(binary,args,{env,encoding:'utf8'});
       assert.equal(help.status,0,help.stderr);assert.ok(help.stdout.length>0);
     }
