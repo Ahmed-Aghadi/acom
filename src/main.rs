@@ -102,7 +102,8 @@ agents run in their project's folder and only see that project's agents, threads
 Numeric agent/thread/message IDs are project-local. Owner commands use the current folder's
 project; launched agents receive a project-scoped ACOM_URL. Project/config IDs are strings.
 
-Owner controls may require delegated permission when used by agents.
+Agents must never run user commands or call owner-only API operations.
+Granted peer actions use `acom control`; preserve your supplied identity and project.
 Global options: --json (one response with cursors), --server http://host:port,
   --project UUID (owner project override). Each command also accepts --help.
   `acom api` prints the compiled HTTP API reference without contacting a server.

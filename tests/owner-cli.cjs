@@ -173,9 +173,14 @@ test('user guide, API reference and command help work offline without creating s
     const api=spawnSync(binary,['--json','api'],{env,encoding:'utf8'});
     assert.equal(api.status,0,api.stderr);
     assert.match(JSON.parse(api.stdout).api,/GET \/watch/);
+    assert.match(JSON.parse(api.stdout).api,/Agents must never run user commands or call owner-only API operations/);
     for(const args of [['--help'],['usage','--help'],['watch','--help'],['settings','--help'],['config','--help'],['permissions','set','--help'],['metrics','samples','--help']]) {
       const help=spawnSync(binary,args,{env,encoding:'utf8'});
       assert.equal(help.status,0,help.stderr);assert.ok(help.stdout.length>0);
+      if(args.length===1) {
+        assert.match(help.stdout,/Agents must never run user commands or call owner-only API operations/);
+        assert.doesNotMatch(help.stdout,/Owner controls may require delegated permission when used by agents/);
+      }
     }
     const invalid=spawnSync(binary,['--json','settings','made-up'],{env,encoding:'utf8'});
     assert.equal(invalid.status,2);assert.ok(JSON.parse(invalid.stderr).error);

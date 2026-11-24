@@ -255,7 +255,7 @@ Agent commands use positive `ACOM_ID` caller identity and act on the agent's pro
 
 `usage` embeds `docs/usage.md` directly, without a separate documentation copy, server access or state creation. Both `usage` and `api` are available to users and agents on demand; neither is included in launch prompts. Reading documentation grants no authority. `guide` remains the launched-agent instructions, and `limits` reports subscription usage.
 
-There's no authentication: the split is a convention, not a security boundary. Where a user command allows `ACOM_ID`, acom records its activity as "user (via agent 7)". New owner setup/permission/maintenance commands reject agent identity; this does not authenticate local processes.
+There's no authentication: the split is a convention, not a security boundary. Agents must never run user commands, including through direct owner API calls or changes to their supplied identity/project. New owner setup/permission/maintenance commands reject agent identity; this does not authenticate local processes.
 
 ## Agent guide
 
@@ -372,9 +372,11 @@ Import retains project/local IDs and original recording evidence, never overwrit
 
 ## HTTP API
 
+This reference includes both agent and user operations. Agents must never run user commands or call owner-only API operations. Granted peer actions use `acom control`; agents must preserve their supplied identity and project rather than impersonating the user.
+
 Public project/configuration IDs are strings. All project-owned routes below require `/p/<UUID>` before the shown path; global projects/configs/overview/settings-management/usage-check/folder/storage/assets routes do not. Scoped requests reject mismatched project fields. Agent callers omit project fields and use their scoped environment. Root numeric entity routes are not aliases. `GET /settings` and `/limits` without a project expose Default/account information only.
 
-Used by the CLI and UI. Bodies/results are JSON except `GET /` (HTML), `GET /models` (plain text), and fixed JavaScript assets (`GET /assets/markdown-it-15.0.3.min.js`, `/assets/charts.js`, `/assets/project-data.js`) and `GET /assets/markdown-NOTICES.txt` (plain text). Static assets are compiled into the binary, accept no body/query parameters, and use `nosniff`; there is no general filesystem asset route. Errors have a non-2xx status and `{"error":"..."}` (oversized errors are explicitly shortened). Times in JSON are Unix seconds. User identity is `0`; caller/viewer identity is carried by `agent` or `viewer`, or the agent ID in a route such as `/wait/{id}`. Missing caller/viewer defaults to the user where supported. `via` records a user control run through an agent; none of these fields authenticate a process.
+Used by the CLI and UI. Bodies/results are JSON except `GET /` (HTML), `GET /models` (plain text), and fixed JavaScript assets (`GET /assets/markdown-it-15.0.3.min.js`, `/assets/charts.js`, `/assets/project-data.js`) and `GET /assets/markdown-NOTICES.txt` (plain text). Static assets are compiled into the binary, accept no body/query parameters, and use `nosniff`; there is no general filesystem asset route. Errors have a non-2xx status and `{"error":"..."}` (oversized errors are explicitly shortened). Times in JSON are Unix seconds. User identity is `0`; caller/viewer identity is carried by `agent` or `viewer`, or the agent ID in a route such as `/wait/{id}`. Missing caller/viewer defaults to the user where supported. `via` records audit attribution; none of these fields authenticate a process.
 
 The server only answers requests whose `Host` (and `Origin`, if any) is this server, and writes must be `Content-Type: application/json`. There's no auth, but a web page elsewhere can't drive it.
 
