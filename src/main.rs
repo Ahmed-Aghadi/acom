@@ -102,15 +102,15 @@ agents run in their project's folder and only see that project's agents, threads
 Numeric agent/thread/message IDs are project-local. Owner commands use the current folder's
 project; launched agents receive a project-scoped ACOM_URL. Project/config IDs are strings.
 
-Agents must never run user commands or call owner-only API operations.
+Agents must use acom CLI commands only, never direct HTTP calls or user commands.
 Granted peer actions use `acom control`; preserve your supplied identity and project.
+If an agent command is missing, report the gap rather than bypassing the CLI.
 Global options: --json (one response with cursors), --server http://host:port,
   --project UUID (owner project override). Each command also accepts --help.
-  `acom api` prints the compiled HTTP API reference without contacting a server.
 
 Offline documentation (no server or project needed):
   usage                                   Print the user guide; subscription usage is in limits
-  api                                     Print the HTTP API reference
+  api                                     Print the HTTP API reference for users/developers
   licenses                                Print the project and third-party license notices
 
 Agent commands (your ID comes from ACOM_ID; they act on your project):
@@ -1436,7 +1436,7 @@ fn percentage(value: &str) -> Result<f64, String> {
 enum Cmd {
     /// Print the user guide offline. For subscription usage, use limits.
     Usage,
-    /// Print the compiled HTTP API reference (offline).
+    /// Print the compiled HTTP API reference for users/developers (offline).
     Api,
     /// Read/apply project settings. Saved configurations are managed with config.
     Settings {

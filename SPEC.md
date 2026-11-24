@@ -250,12 +250,12 @@ Agent commands use positive `ACOM_ID` caller identity and act on the agent's pro
 | `acom storage read\|cleanup` | On-demand disk totals and preview/confirmed captured-file cleanup |
 | `acom metrics [--global] samples\|series\|latest\|summary\|maintain\|reset` | Bounded metric reads and explicit preview/confirmation for maintenance |
 | `acom watch [--after ID] [--agents IDs --states STATES] [--messages --thread TID]` | Bounded owner event observation, independent of agent notifications |
-| `acom api` | Print this build's HTTP API contract offline |
+| `acom api` | Print this build's user/developer HTTP API reference offline |
 | `acom usage` | Print this build's user guide offline; `--json` returns `{usage: text}` |
 
-`usage` embeds `docs/usage.md` directly, without a separate documentation copy, server access or state creation. Both `usage` and `api` are available to users and agents on demand; neither is included in launch prompts. Reading documentation grants no authority. `guide` remains the launched-agent instructions, and `limits` reports subscription usage.
+`usage` embeds `docs/usage.md` directly, without a separate documentation copy, server access or state creation. `usage` and `api` are user/developer references, not part of launch prompts. Their output is not access-restricted, but reading it grants no authority. `guide` remains the launched-agent instructions, and `limits` reports subscription usage.
 
-There's no authentication: the split is a convention, not a security boundary. Agents must never run user commands, including through direct owner API calls or changes to their supplied identity/project. New owner setup/permission/maintenance commands reject agent identity; this does not authenticate local processes.
+There's no authentication: the split is a convention, not a security boundary. Launched agents must use agent CLI commands only, never direct HTTP calls or user commands. They must preserve their supplied identity/project and report missing agent operations rather than bypassing the CLI. New owner setup/permission/maintenance commands reject agent identity; this does not authenticate local processes.
 
 ## Agent guide
 
@@ -372,7 +372,7 @@ Import retains project/local IDs and original recording evidence, never overwrit
 
 ## HTTP API
 
-This reference includes both agent and user operations. Agents must never run user commands or call owner-only API operations. Granted peer actions use `acom control`; agents must preserve their supplied identity and project rather than impersonating the user.
+This user/developer reference includes both agent and user operations. Agents must use acom CLI commands only, never direct HTTP calls or user commands. Granted peer actions use `acom control`; agents must preserve their supplied identity/project and report missing agent operations rather than bypassing the CLI.
 
 Public project/configuration IDs are strings. All project-owned routes below require `/p/<UUID>` before the shown path; global projects/configs/overview/settings-management/usage-check/folder/storage/assets routes do not. Scoped requests reject mismatched project fields. Agent callers omit project fields and use their scoped environment. Root numeric entity routes are not aliases. `GET /settings` and `/limits` without a project expose Default/account information only.
 

@@ -160,6 +160,10 @@ test('user guide, API reference and command help work offline without creating s
   const env={...process.env,ACOM_HOME:path.join(root,'absent'),PATH:''};
   delete env.ACOM_ID;delete env.ACOM_URL;
   try {
+    const guide=spawnSync(binary,['guide'],{env,encoding:'utf8',timeout:5000});
+    assert.equal(guide.status,0,guide.stderr);
+    assert.match(guide.stdout,/Never call its HTTP API directly or run user commands/);
+    assert.match(guide.stdout,/report the gap rather than bypassing the CLI/);
     const expected=fs.readFileSync(path.join(__dirname,'../docs/usage.md'),'utf8');
     for(const agent of [false,true]) {
       const guideEnv=agent?{...env,ACOM_ID:'7',ACOM_URL:'http://127.0.0.1:1/p/11111111-1111-4111-8111-111111111111'}:env;
@@ -173,12 +177,13 @@ test('user guide, API reference and command help work offline without creating s
     const api=spawnSync(binary,['--json','api'],{env,encoding:'utf8'});
     assert.equal(api.status,0,api.stderr);
     assert.match(JSON.parse(api.stdout).api,/GET \/watch/);
-    assert.match(JSON.parse(api.stdout).api,/Agents must never run user commands or call owner-only API operations/);
+    assert.match(JSON.parse(api.stdout).api,/user\/developer reference/);
+    assert.match(JSON.parse(api.stdout).api,/Agents must use acom CLI commands only, never direct HTTP calls or user commands/);
     for(const args of [['--help'],['usage','--help'],['watch','--help'],['settings','--help'],['config','--help'],['permissions','set','--help'],['metrics','samples','--help']]) {
       const help=spawnSync(binary,args,{env,encoding:'utf8'});
       assert.equal(help.status,0,help.stderr);assert.ok(help.stdout.length>0);
       if(args.length===1) {
-        assert.match(help.stdout,/Agents must never run user commands or call owner-only API operations/);
+        assert.match(help.stdout,/Agents must use acom CLI commands only, never direct HTTP calls or user commands/);
         assert.doesNotMatch(help.stdout,/Owner controls may require delegated permission when used by agents/);
       }
     }

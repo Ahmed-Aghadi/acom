@@ -2,7 +2,7 @@
 
 [README](../README.md) · [Agent guide](../src/guide.md) · [Specification](../SPEC.md)
 
-`acom usage` prints this user guide offline, embedded at build time. `acom guide` prints the instructions supplied to launched agents. Use `acom --help` for the command index, `acom <command> --help` for options, and `acom api` for the HTTP reference. Help and the API reference include both agent and user operations. Agents must never run user commands or call owner-only API operations; granted peer actions use `acom control`. Subscription usage is shown by `acom limits`.
+`acom usage` prints this user guide offline, embedded at build time. `acom guide` prints the instructions supplied to launched agents. Use `acom --help` for the command index, `acom <command> --help` for options, and `acom api` for the user/developer HTTP reference. Help and the API reference include both agent and user operations. Launched agents use agent CLI commands only, never direct HTTP calls or user commands; granted peer actions use `acom control`. Missing agent operations should be reported rather than bypassing the CLI. Subscription usage is shown by `acom limits`.
 
 ## Projects and settings
 

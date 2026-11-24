@@ -86,7 +86,7 @@ acom launch --name Coordinator --task "Review the project" --grants-file grants.
 acom watch --agents all --states crashed,done --timeout 5m
 ```
 
-Initial grants are optional and saved before the agent starts. `watch` observes retained events without consuming agent notifications. Configuration management, permission edits, project-scoped bulk controls, usage checks, storage and metrics are also available from the CLI. See [owner workflows](docs/usage.md#owner-cli) for setup, resumable watches and JSON file formats. `acom <command> --help` describes options, and `acom api` prints the compiled HTTP API reference offline.
+Initial grants are optional and saved before the agent starts. `watch` observes retained events without consuming agent notifications. Configuration management, permission edits, project-scoped bulk controls, usage checks, storage and metrics are also available from the CLI. See [owner workflows](docs/usage.md#owner-cli) for setup, resumable watches and JSON file formats. `acom <command> --help` describes options, and `acom api` prints the HTTP API reference for users/developers offline. Launched agents use agent CLI commands only, never direct HTTP calls or user commands.
 
 ## Limits and recovery
 
