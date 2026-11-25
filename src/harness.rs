@@ -344,6 +344,8 @@ fn codex_tokens(u: &Value, finalized: bool) -> Option<Event> {
 pub fn claude_catalog() -> Vec<Model> {
     let efforts: &[&str] = &["low", "medium", "high", "xhigh", "max"];
     [
+        ("claude-fable-5-2", "Fable 5.2"),
+        ("claude-mythos-5-2", "Mythos 5.2"),
         ("claude-opus-5-5", "Opus 5.5"),
         ("claude-fable-5-1", "Fable 5.1"),
         ("claude-sonnet-5-5", "Sonnet 5.5"),
@@ -361,10 +363,10 @@ pub fn claude_catalog() -> Vec<Model> {
     .map(|(id, name)| Model {
         id,
         name,
-        efforts: if id == "claude-haiku-4-5" {
-            &["medium"]
-        } else {
-            efforts
+        efforts: match id {
+            "claude-haiku-4-5" => &["medium"],
+            "claude-sonnet-4-6" => &["low", "medium", "high", "max"],
+            _ => efforts,
         },
     })
     .collect()
@@ -647,6 +649,9 @@ pub fn codex_catalog() -> Vec<Model> {
     let full: &[&str] = &["low", "medium", "high", "xhigh", "max", "ultra"];
     let luna: &[&str] = &["low", "medium", "high", "xhigh", "max"];
     [
+        ("gpt-6.2-sol", "GPT-6.2 Sol", full),
+        ("gpt-6.2-astra", "GPT-6.2 Astra", full),
+        ("gpt-6.1-terra", "GPT-6.1 Terra", full),
         ("gpt-6.1-sol", "GPT-6.1 Sol", full),
         ("gpt-6-astra", "GPT-6 Astra", full),
         ("gpt-6-sol", "GPT-6 Sol", full),
@@ -1068,13 +1073,20 @@ mod tests {
     }
 
     #[test]
-    fn haiku_55_catalog_has_the_supported_effort_levels() {
+    fn claude_catalog_has_model_specific_effort_levels() {
         let models = claude_catalog();
-        let haiku = models.iter().find(|m| m.id == "claude-haiku-5-5").unwrap();
-        assert_eq!(haiku.efforts, &["low", "medium", "high", "xhigh", "max"]);
+        for id in ["claude-fable-5-2", "claude-mythos-5-2", "claude-haiku-5-5"] {
+            let model = models.iter().find(|m| m.id == id).unwrap();
+            assert_eq!(model.efforts, &["low", "medium", "high", "xhigh", "max"]);
+            assert_eq!(models.iter().filter(|m| m.id == id).count(), 1);
+        }
         assert_eq!(
-            models.iter().filter(|m| m.id == "claude-haiku-5-5").count(),
-            1
+            models
+                .iter()
+                .find(|m| m.id == "claude-sonnet-4-6")
+                .unwrap()
+                .efforts,
+            &["low", "medium", "high", "max"]
         );
     }
 
@@ -1715,7 +1727,15 @@ mod tests {
     #[test]
     fn codex_catalog_has_full_ids_and_model_specific_efforts() {
         let models = codex_catalog();
-        assert_eq!(models.len(), 7);
+        assert_eq!(models.len(), 10);
+        for id in ["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra"] {
+            let model = models.iter().find(|m| m.id == id).unwrap();
+            assert_eq!(
+                model.efforts,
+                &["low", "medium", "high", "xhigh", "max", "ultra"]
+            );
+            assert_eq!(models.iter().filter(|m| m.id == id).count(), 1);
+        }
         for model in models {
             assert!(model.id.starts_with("gpt-"));
             assert!(model.efforts.contains(&"medium"));

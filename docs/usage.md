@@ -223,6 +223,8 @@ Claude's five-hour, weekly and weekly Fable limits are separate, with all readin
 
 A newer model can be typed in as a custom ID. The allowed-model list in Settings limits what agents may launch; your own launches can use any ID.
 
+Catalog updates appear in the model pickers and built-in Default allowlists. Saved and Custom configurations retain their explicit allowed-model lists; enable new entries in Settings when wanted. Adding catalog entries does not change the configured default model or existing agents.
+
 `acom models` prints the dated, sourced [model and provider reference](../src/models.md), including capability orderings and uncertain comparisons; `acom models --catalog` lists IDs and effort choices. The guide points agents to both. Haiku 4.5 has fixed effort: its `medium` catalog value is a placeholder and acom omits the effort flag for it.
 
 Catalog entries do not guarantee account or installed-client support. acom uses the client on the server's `PATH`, not necessarily the one bundled with an editor, and inherits its login/configuration (`CODEX_HOME` if set). For Codex, compare `command -v codex`, `codex --version` and `codex login status` in the server's shell. See the official [Codex non-interactive mode](https://learn.chatgpt.com/docs/non-interactive-mode) documentation.

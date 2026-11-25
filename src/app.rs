@@ -11159,6 +11159,14 @@ mod tests {
         assert_eq!(claude.flags, ["--dangerously-skip-permissions"]);
         assert_eq!(claude.model, "claude-opus-5-5");
         assert!(claude.models.contains(&"claude-mythos-5-1".to_string()));
+        for harness in crate::harness::KNOWN {
+            for model in crate::harness::catalog(harness) {
+                assert!(s.harnesses[harness].models.contains(&model.id.to_string()));
+                for effort in model.efforts {
+                    assert!(check_choice(harness, model.id, effort).is_ok());
+                }
+            }
+        }
         assert!(s.check().is_ok());
         let st = st();
         assert!(st.limits_text(Some(1)).unwrap().ends_with(
@@ -11194,6 +11202,22 @@ mod tests {
             },
         );
         assert!(s.check().is_err());
+    }
+
+    #[test]
+    fn recent_catalog_choices_reject_wrong_providers_and_unsupported_efforts() {
+        for model in ["claude-fable-5-2", "claude-mythos-5-2"] {
+            assert!(check_choice("claude", model, "max").is_ok());
+            assert!(check_choice("claude", model, "ultra").is_err());
+            assert!(check_choice("codex", model, "medium").is_err());
+        }
+        for model in ["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra"] {
+            assert!(check_choice("codex", model, "ultra").is_ok());
+            assert!(check_choice("codex", model, "none").is_err());
+            assert!(check_choice("claude", model, "medium").is_err());
+        }
+        assert!(check_choice("claude", "claude-sonnet-4-6", "xhigh").is_err());
+        assert!(check_choice("claude", "claude-sonnet-4-6", "max").is_ok());
     }
 
     #[test]
@@ -12727,10 +12751,15 @@ mod tests {
             ("codex", "gpt-6-luna", "ultra", "max"),
             ("codex", "gpt-5.6-luna", "ultra", "max"),
             ("claude", "claude-opus-5-5", "ultra", "max"),
+            ("claude", "claude-fable-5-2", "ultra", "max"),
+            ("claude", "claude-mythos-5-2", "ultra", "max"),
             ("claude", "claude-haiku-4-5", "ultra", "medium"),
             ("claude", "claude-haiku-4-5", "high", "medium"),
             ("claude", "claude-sonnet-5-5", "high", "high"),
             ("codex", "gpt-6-sol", "ultra", "ultra"),
+            ("codex", "gpt-6.2-sol", "ultra", "ultra"),
+            ("codex", "gpt-6.2-astra", "ultra", "ultra"),
+            ("codex", "gpt-6.1-terra", "ultra", "ultra"),
             ("codex", "custom-model", "ultra", "ultra"),
             ("codex", "gpt-6-luna", "unknown", "unknown"),
         ] {

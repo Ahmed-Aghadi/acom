@@ -1,6 +1,6 @@
 # Models and providers
 
-Capability guidance for choosing acom agents, checked 2026-10-09. These are broad reasoning/coding comparisons, not an intelligence score or a guarantee of account access. `>` means generally stronger; `≳` means a less certain advantage. Effort, tools, task and harness can change the result. Compare on representative tasks before relying on a ranking.
+Capability guidance for choosing acom agents. November additions checked 2026-11-25; earlier comparisons below retain their 2026-10-09 snapshot. These are broad reasoning/coding comparisons, not an intelligence score or a guarantee of account access. `>` means generally stronger; `≳` means a less certain advantage. Effort, tools, task and harness can change the result. Compare on representative tasks before relying on a ranking.
 
 ## Providers and sessions
 
@@ -9,13 +9,17 @@ Capability guidance for choosing acom agents, checked 2026-10-09. These are broa
 | Anthropic | `claude` (Claude Code) | `claude-opus-*`, `claude-fable-*`, `claude-mythos-*`, `claude-sonnet-*`, `claude-haiku-*` |
 | OpenAI | `codex` | `gpt-*-astra`, `gpt-*-sol`, `gpt-*-terra`, `gpt-*-luna` |
 
-A harness is the installed client, not a model. Its version, login and account determine which models actually work. acom's catalog and allowed lists do not grant access. Custom IDs are supported; consult current provider documentation for models outside this snapshot. Haiku 4.5 has fixed effort: its `medium` catalog entry is a placeholder, not adjustable reasoning.
+A harness is the installed client, not a model. Its version, login and account determine which models actually work. acom's catalog and allowed lists do not grant access. Custom IDs are supported; consult current provider documentation for models outside this snapshot. Haiku 4.5 has fixed effort: its `medium` catalog entry is a placeholder, not adjustable reasoning. Sonnet 4.6 supports low, medium, high and max, but not xhigh. [Claude effort levels](https://code.claude.com/docs/en/model-config#adjust-effort-level).
 
 Changing model within the same provider keeps the native session when the harness supports it. Another provider cannot resume that session. Launch it with a task summary and the predecessor's `conversation_history` and `output_log` paths from `acom agent <ID>`; these are reference files, not imported context. Check the files and current project state before continuing. `acom models --catalog` prints current IDs and supported effort choices; `acom limits` prints permitted models/efforts and self-change permissions.
 
 ## OpenAI ordering
 
-- Current family: `gpt-6-astra > gpt-6.1-sol ≳ gpt-6-sol > gpt-6-luna`.
+Current additions are `gpt-6.2-astra` for demanding reasoning and coding, `gpt-6.2-sol` for everyday coding and writing, and `gpt-6.1-terra` for efficient visual understanding, computer use and writing. This is task guidance, not a measured total order against every older model. Terra requires Codex CLI 0.159.0 or later. [Current Codex models](https://learn.chatgpt.com/docs/models), [GPT-6.2 release](https://learn.chatgpt.com/docs/whats-new/gpt-62-astra-sol).
+
+All three expose low, medium, high, xhigh, max and ultra in the Codex CLI catalog (verified with CLI 0.167.1). These are client choices, not an API effort list. acom keeps native subagents disabled, including at ultra; use acom peers for delegation.
+
+- Earlier GPT-6 comparison: `gpt-6-astra > gpt-6.1-sol ≳ gpt-6-sol > gpt-6-luna`.
 - Previous family: `gpt-5.6-sol > gpt-5.6-terra > gpt-5.6-luna`.
 
 Astra targets the hardest reasoning and coding; 6.1 Sol balances near-Astra capability with cost; Luna targets focused, high-volume work. The 6.1-over-6 Sol comparison is a successor-based inference, not a universal measured win. [Current family guidance](https://developers.openai.com/api/docs/guides/latest-model?model=gpt-6.1-sol), [GPT-6 Sol](https://developers.openai.com/api/docs/models/gpt-6-sol), [previous family roles](https://developers.openai.com/api/docs/models).
@@ -24,11 +28,13 @@ Unresolved cross-generation comparisons include 6 Sol versus 5.6 Sol, and 6 Luna
 
 ## Claude ordering
 
-Approximate working bands, not an official total order. Models sharing a band are not necessarily tied, and neighboring bands can overlap by task.
+The new `claude-fable-5-2` targets demanding reasoning and long-running agent work. `claude-mythos-5-2` is its verified-organization variant; catalog inclusion does not grant access. Both support low, medium, high, xhigh and max. Evaluate effort for the task rather than assuming the previous model's setting is optimal. [Fable 5.2](https://platform.claude.com/docs/en/models/fable-5-2/overview), [Mythos 5.2](https://platform.claude.com/docs/en/models/mythos-5-2/overview), [effort support](https://platform.claude.com/docs/en/build-with-claude/effort).
+
+Earlier approximate working bands, not an official total order. Models sharing a band are not necessarily tied, and neighboring bands can overlap by task.
 
 | Band | Models |
 |---|---|
-| Current frontier | `claude-opus-5-5`, `claude-fable-5-1`, `claude-mythos-5-1` |
+| Earlier frontier | `claude-opus-5-5`, `claude-fable-5-1`, `claude-mythos-5-1` |
 | Strong newer models | `claude-sonnet-5-5`, `claude-opus-5`, `claude-fable-5` |
 | Older high-capability models | `claude-opus-4-8`, `claude-sonnet-5`, `claude-opus-4-7` |
 | Older balanced model | `claude-sonnet-4-6` |
