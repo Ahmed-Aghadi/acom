@@ -8166,6 +8166,26 @@ mod tests {
     }
 
     #[test]
+    fn usage_schedule_rolls_back_reservations_if_a_later_provider_fails() {
+        let app = app_with_two_projects();
+        app.lock().db.execute_batch(
+            "INSERT INTO global.usage_checks(provider,next_check) VALUES('claude',0),('codex',0);
+             CREATE TEMP TRIGGER reject_usage_reservation BEFORE UPDATE ON global.usage_checks
+             WHEN NEW.provider='codex' BEGIN SELECT RAISE(ABORT,'reservation rejected'); END;",
+        ).unwrap();
+        // Both providers are due. Failure must occur before any external check starts.
+        assert!(crate::usage::schedule(&app).is_err());
+        let st = app.lock();
+        let checks = rows(&st.db,
+            "SELECT provider,in_flight,attempted_at,next_check FROM global.usage_checks ORDER BY provider", []).unwrap();
+        for check in checks {
+            assert_eq!(check["in_flight"], 0, "{check}");
+            assert!(check["attempted_at"].is_null(), "{check}");
+            assert_eq!(check["next_check"], 0, "{check}");
+        }
+    }
+
+    #[test]
     fn overview_invalidates_when_only_token_reporting_state_changes() {
         let app = app_with_two_projects();
         {

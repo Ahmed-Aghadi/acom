@@ -317,6 +317,12 @@ pub fn schedule(app: &Arc<App>) -> R<()> {
     let mut due = Vec::new();
     {
         let st = app.lock();
+        if st.shutting_down {
+            return Ok(());
+        }
+        // No worker starts until every reservation in this batch commits.
+        let tx =
+            rusqlite::Transaction::new_unchecked(&st.db, rusqlite::TransactionBehavior::Immediate)?;
         let interval = st.global_settings()?.usage_poll_secs;
         for provider in crate::harness::KNOWN {
             st.db.execute(
@@ -343,25 +349,41 @@ pub fn schedule(app: &Arc<App>) -> R<()> {
                 due.push(provider.to_string());
             }
         }
+        tx.commit()?;
     }
     for provider in due {
         let app = app.clone();
         std::thread::spawn(move || {
             let result = read(&provider);
-            if let Err(e) = finish(&app, &provider, result) {
-                let st = app.lock();
-                let _ = st.db.execute(
+            complete(&app, &provider, result);
+        });
+    }
+    Ok(())
+}
+
+fn complete(app: &Arc<App>, provider: &str, result: Result<Vec<Window>, String>) {
+    if let Err(e) = finish(app, provider, result) {
+        eprintln!("usage check: {}", e.1);
+        let mut st = app.lock();
+        // Retain ownership until storage recovers. Retry cleanup, not the provider
+        // request or its old reading, which must not acquire a fresh timestamp.
+        while !st.shutting_down {
+            if st
+                .db
+                .execute(
                     "UPDATE global.usage_checks SET in_flight=0,error=?2 WHERE provider=?1",
                     params![
                         provider,
                         "Could not save usage status; keeping the last reading."
                     ],
-                );
-                eprintln!("usage check: {}", e.1);
+                )
+                .is_ok()
+            {
+                break;
             }
-        });
+            st = app.cv.wait_timeout(st, Duration::from_secs(1)).unwrap().0;
+        }
     }
-    Ok(())
 }
 
 pub fn finish(app: &Arc<App>, provider: &str, result: Result<Vec<Window>, String>) -> R<()> {
@@ -422,6 +444,113 @@ pub fn finish(app: &Arc<App>, provider: &str, result: Result<Vec<Window>, String
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn failed_completion_releases_its_reservation_when_storage_recovers() {
+        let home =
+            std::env::temp_dir().join(format!("acom-usage-test-{}", crate::harness::new_uuid()));
+        let app = App::open(home.clone(), "http://127.0.0.1:0".into()).unwrap();
+        let (attempted, attempts) = mpsc::channel();
+        app.lock()
+            .db
+            .create_scalar_function(
+                "usage_write_attempt",
+                0,
+                rusqlite::functions::FunctionFlags::SQLITE_UTF8,
+                move |_| {
+                    let _ = attempted.send(());
+                    Ok(0)
+                },
+            )
+            .unwrap();
+        app.lock().db.execute_batch(
+            "INSERT INTO global.usage_checks(provider,checked_at,next_check,in_flight) VALUES('claude',10,20,1);
+             INSERT INTO global.usage(provider,win,used_pct,at) VALUES('claude','five_hour',42,10);
+             CREATE TEMP TRIGGER reject_usage_completion BEFORE UPDATE ON global.usage_checks
+             BEGIN SELECT usage_write_attempt(); SELECT RAISE(ABORT,'completion rejected'); END;",
+        ).unwrap();
+        let (done, completed) = mpsc::channel();
+        let worker = {
+            let app = app.clone();
+            std::thread::spawn(move || {
+                complete(
+                    &app,
+                    "claude",
+                    Ok(vec![Window {
+                        name: "five_hour".into(),
+                        used: 60.0,
+                        reset: None,
+                    }]),
+                );
+                done.send(()).unwrap();
+            })
+        };
+        // Observe both failed writes before allowing storage to recover.
+        attempts.recv_timeout(Duration::from_secs(5)).unwrap();
+        attempts.recv_timeout(Duration::from_secs(5)).unwrap();
+        app.lock()
+            .db
+            .execute_batch("DROP TRIGGER reject_usage_completion")
+            .unwrap();
+        app.cv.notify_all();
+        let recovered = completed.recv_timeout(Duration::from_secs(5));
+        app.lock().shutting_down = true;
+        app.cv.notify_all();
+        worker.join().unwrap();
+        recovered.unwrap();
+        let st = app.lock();
+        let check = rows(
+            &st.db,
+            "SELECT in_flight,checked_at,error FROM global.usage_checks WHERE provider='claude'",
+            [],
+        )
+        .unwrap();
+        assert_eq!(check[0]["in_flight"], 0);
+        assert_eq!(check[0]["checked_at"], 10);
+        let reading = rows(
+            &st.db,
+            "SELECT used_pct,at FROM global.usage WHERE provider='claude' AND win='five_hour'",
+            [],
+        )
+        .unwrap();
+        assert_eq!(reading[0]["used_pct"], 42.0);
+        assert_eq!(reading[0]["at"], 10);
+        assert!(
+            check[0]["error"]
+                .as_str()
+                .unwrap()
+                .contains("Could not save")
+        );
+        drop(st);
+        drop(app);
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn shutdown_stops_usage_scheduling_and_failed_completion_cleanup() {
+        let home =
+            std::env::temp_dir().join(format!("acom-usage-test-{}", crate::harness::new_uuid()));
+        let app = App::open(home.clone(), "http://127.0.0.1:0".into()).unwrap();
+        {
+            let mut st = app.lock();
+            st.shutting_down = true;
+            st.db
+                .execute_batch(
+                    "CREATE TEMP TRIGGER reject_usage_schedule BEFORE INSERT ON global.usage_checks
+                 BEGIN SELECT RAISE(ABORT,'must not schedule'); END;",
+                )
+                .unwrap();
+        }
+        schedule(&app).unwrap();
+        complete(&app, "claude", Ok(vec![]));
+        assert!(
+            rows(&app.lock().db, "SELECT * FROM global.usage_checks", [])
+                .unwrap()
+                .is_empty()
+        );
+        drop(app);
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
     #[test]
     fn resets_and_poll_interval_both_schedule_checks() {
         assert_eq!(next_check(100, 120, [150, 900].into_iter()), 150);

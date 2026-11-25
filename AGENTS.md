@@ -21,6 +21,7 @@ Contributor instructions for editing this repository. These are separate from th
 
 - Commit related state, memberships, history, notices and delivery cursors atomically. Build prompts from committed state. Do not expose half-completed transitions.
 - Tie delayed callbacks/waits to the relevant turn/process, not just an agent ID or lifecycle label. Recheck after blocking or asynchronous work; prevent duplicate starts and clean up failed starts.
+- Every busy/queued reservation needs an executor and a failure exit. Roll back reservations when a batch cannot start; retain cleanup ownership when completion cannot be saved. Test failure at both boundaries.
 - When stopping a worker, keep its locks reserved until it and its owned tools stop; ordinary TTL expiry is separate. Never signal a process based only on a reusable PID.
 - Preserve durable delivery and acknowledgement rules across failures, restarts and replacements. Notification acknowledgement, read status and work marks are distinct; omitted/truncated content must not be silently acknowledged.
 - Keep reads bounded with explicit continuation/truncation. Test page boundaries for omissions and duplicates. UI polling must preserve drafts, selection and focus, and reject stale responses.
