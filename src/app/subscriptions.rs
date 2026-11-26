@@ -300,7 +300,7 @@ pub(super) fn validate_archive(db: &Connection) -> R<()> {
             || (mode == "once"
                 && !deadline.is_some_and(|at| {
                     at.checked_sub(created)
-                        .is_some_and(|seconds| (1..=3600).contains(&seconds))
+                        .is_some_and(|seconds| (1..=MAX_IDLE_WAIT_SECS as i64).contains(&seconds))
                 }))
             || ((state == "active") != (completed.is_none() && !has_completion))
             || ((state != "active") && (completed.is_none() || !has_completion))
@@ -769,8 +769,8 @@ pub(super) fn summaries(st: &St, agent: i64, viewer: i64) -> R<Value> {
 
 impl App {
     pub fn subscribe(&self, id: i64, timeout: Option<u64>, options: WaitOptions) -> R<Value> {
-        if timeout.is_some_and(|s| !(1..=3600).contains(&s)) {
-            return Err(bad("deferred timeout must be 1–3600 seconds"));
+        if let Some(seconds) = timeout {
+            validate_wait_timeout(seconds, true)?;
         }
         let mut st = self.lock();
         if st.shutting_down || st.agent(id)?.state != "working" {
@@ -936,7 +936,9 @@ mod usage_tests {
     #[test]
     fn archive_validation_keeps_active_deferred_waits_and_transferred_filters() {
         let app = app();
-        let deferred = app.subscribe(1, Some(60), WaitOptions::default()).unwrap();
+        let deferred = app
+            .subscribe(1, Some(604800), WaitOptions::default())
+            .unwrap();
         assert_eq!(deferred["state"], "active");
         app.lock().db.execute_batch(
             "INSERT INTO agents(id,project,name,task,harness,model,effort,state,launched_by,launched_at)

@@ -127,7 +127,7 @@ Agent commands (your ID comes from ACOM_ID; they act on your project):
   control pause|resume|close|reopen --agents IDs|all|launched [--if-state STATES]
                                           Apply owner-granted controls without waking agents to ask them
   wait [--timeout duration | --ack ID] [--idle] [watch flags]
-                                          Wait now, or register a one-shot wake and end your turn
+                                          Wait now (up to 1h), or register a one-shot wake (up to 7d) and end your turn
   subscribe [watch flags]                 Persistently wake on matching events; end your turn normally
   subscriptions [--agent ID]             List your or a peer's subscriptions and deferred waits
   subscription <ID> / unsubscribe <ID>    Read one subscription / cancel your own (user may cancel any)
@@ -1531,6 +1531,7 @@ enum Cmd {
         record: RecordArgs,
     },
     Wait {
+        /// Maximum wait, from 1s to 1h in the foreground or 7d with --idle.
         #[arg(long, default_value = "60s")]
         timeout: String,
         #[arg(long, conflicts_with_all = ["timeout", "idle", "agents", "states", "status_text", "after", "usage", "window", "above", "below", "reset_due"], value_parser = clap::value_parser!(i64).range(1..))]
@@ -2207,13 +2208,14 @@ fn duration(s: &str) -> u64 {
         Some('s') => (&s[..s.len() - 1], 1),
         Some('m') => (&s[..s.len() - 1], 60),
         Some('h') => (&s[..s.len() - 1], 3600),
+        Some('d') => (&s[..s.len() - 1], 86400),
         _ => (s, 1),
     };
     num.trim()
         .parse::<u64>()
         .ok()
         .and_then(|n| n.checked_mul(mult))
-        .unwrap_or_else(|| die(&format!("bad duration {s:?}: use e.g. 30s, 5m, 1h")))
+        .unwrap_or_else(|| die(&format!("bad duration {s:?}: use e.g. 30s, 5m, 1h, 7d")))
 }
 
 fn wait_output(v: &Value) -> Result<(String, Option<i64>), &'static str> {
@@ -2829,6 +2831,24 @@ fn main() {
             let value = get(&format!("/limits?{}", record.query()));
             if !record_output(&value, &record, "acom limits") {
                 println!("{}", value["text"].as_str().unwrap_or(""));
+                let mut resets = Vec::new();
+                for window in value["usage"].as_array().into_iter().flatten() {
+                    if let (Some(provider), Some(name), Some(at)) = (
+                        window["provider"].as_str(),
+                        window["win"].as_str(),
+                        window["resets_at"]
+                            .as_i64()
+                            .and_then(|t| chrono::DateTime::from_timestamp(t, 0)),
+                    ) {
+                        resets.push(format!(
+                            "{provider} [{name}] {}",
+                            at.format("%Y-%m-%d %H:%M:%S UTC")
+                        ));
+                    }
+                }
+                if !resets.is_empty() {
+                    println!("Estimated window resets:\n  {}", resets.join("\n  "));
+                }
                 let choices = value["usage_windows"]
                     .as_object()
                     .unwrap_or_else(|| die("invalid limits response: missing usage window IDs"));
@@ -2965,9 +2985,7 @@ fn main() {
                 return;
             }
             let secs = duration(&timeout);
-            if !(1..=3600).contains(&secs) {
-                die("wait timeout must be between 1s and 1h");
-            }
+            app::validate_wait_timeout(secs, idle).unwrap_or_else(|error| die(&error.1));
             let mut body = watch.body().unwrap_or_else(|error| die(error));
             body["timeout"] = json!(secs);
             if idle {

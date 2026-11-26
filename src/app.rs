@@ -39,6 +39,21 @@ pub const STATES: [&str; 7] = [
     "working", "idle", "paused", "done", "closed", "crashed", "replaced",
 ];
 pub const MARKS: [&str; 3] = ["new", "in-progress", "handled"];
+pub const MAX_IDLE_WAIT_SECS: u64 = 7 * 24 * 60 * 60;
+
+pub fn validate_wait_timeout(seconds: u64, idle: bool) -> R<()> {
+    if idle {
+        if !(1..=MAX_IDLE_WAIT_SECS).contains(&seconds) {
+            return Err(bad("idle wait timeout must be between 1s and 7d"));
+        }
+    } else if !(1..=3600).contains(&seconds) {
+        return Err(bad(
+            "foreground wait timeout must be between 1s and 1h. For a longer deadline use acom wait --idle. For recurring events use acom subscribe.",
+        ));
+    }
+    Ok(())
+}
+
 const PAUSE_ELIGIBLE: &str = "state IN ('working','idle','done')";
 const RESUME_ELIGIBLE: &str = "state='paused'";
 const RESTART_PAUSED: &str = "state='paused' AND pause_reason='restart'";
@@ -3920,9 +3935,7 @@ impl App {
     }
 
     pub fn wait_for(&self, id: i64, timeout: u64, options: WaitOptions) -> R<Value> {
-        if !(1..=3600).contains(&timeout) {
-            return Err(bad("wait timeout must be 1–3600 seconds"));
-        }
+        validate_wait_timeout(timeout, false)?;
         let mut st = self.lock();
         st.agent(id)?;
         let snapshot: (String, i64, Option<i64>) = st.db.query_row(

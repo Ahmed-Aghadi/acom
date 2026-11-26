@@ -155,7 +155,7 @@ const hook = (api, agent) => api('POST', `/hook/${agent}`, {});
 test('subscription validation, project permissions, listing, and cancellation', async () => fixture(async ({ api }) => {
   for (const body of [
     { agent: 1 }, { agent: 1, agents: [] }, { agent: 1, agents: [1] }, { agent: 1, agents: [8] },
-    { agent: 1, agents: [2], states: ['unknown'] }, { agent: 1, timeout: 0 }, { agent: 1, timeout: 3601 },
+    { agent: 1, agents: [2], states: ['unknown'] }, { agent: 1, timeout: 0 }, { agent: 1, timeout: 604801 },
     { agent: 1, usage: { provider: 'codex', window: 'primary', condition: 'above' } },
     { agent: 1, usage: { provider: 'codex', window: 'primary', condition: 'above', percent: 101 } },
     { agent: 1, usage: { provider: 'unknown', window: 'primary', condition: 'reset' } },
@@ -243,7 +243,7 @@ test('display usage-window aliases normalize and match events across persistent,
   assert.equal(persistent.status, 0, persistent.stderr);
   const persistentRow = JSON.parse(persistent.stdout.split('\n')[0]);
   assert.equal(persistentRow.watch.usage.window, 'five_hour');
-  const deferred = await cli(['wait', '--idle', '--timeout', '10s', '--usage', 'claude', '--window', 'weekly', '--above', '80'], 2);
+  const deferred = await cli(['wait', '--idle', '--timeout', '7900s', '--usage', 'claude', '--window', 'weekly', '--below', '10'], 2);
   assert.equal(deferred.status, 0, deferred.stderr);
   const deferredRow = JSON.parse(deferred.stdout.split('\n')[0]);
   assert.equal(deferredRow.watch.usage.window, 'seven_day');
@@ -251,7 +251,7 @@ test('display usage-window aliases normalize and match events across persistent,
   await until(async () => Boolean((await api('GET', '/agents/3')).waiting), 'foreground alias registration');
   db(connection => {
     const insert = connection.prepare("INSERT INTO events(project,at,kind,actor,details) VALUES(?,unixepoch(),'usage.observed','acom',?)");
-    for (const window of ['five_hour', 'seven_day']) insert.run(1, JSON.stringify({ provider: 'claude', window, before_used: 20, used: 90 }));
+    for (const [window,used] of [['five_hour',90],['seven_day',5]]) insert.run(1, JSON.stringify({ provider: 'claude', window, before_used: 20, used }));
   });
   const delivered = await foreground;
   assert.equal(delivered.status, 0, delivered.stderr); assert.match(delivered.stdout, /90/); assert.match(delivered.stdout, /five_hour/);
@@ -272,7 +272,7 @@ test('usage-window discovery distinguishes absent known windows, observed dynami
     assert.equal(row.watch.usage.window, canonical, 'known windows need not have a current reading');
   }
   db(connection => {
-    connection.prepare("INSERT INTO usage(provider,win,used_pct,at) VALUES('codex','custom-bucket primary',25,unixepoch())").run();
+    connection.prepare("INSERT INTO usage(provider,win,used_pct,at,resets_at) VALUES('codex','custom-bucket primary',25,unixepoch(),2524608000)").run();
     connection.prepare("INSERT INTO usage_observations(provider,win,used_pct,at) VALUES('claude','optional_window',40,unixepoch()-60)").run();
   });
   for (const [provider, window] of [['codex', 'custom-bucket primary'], ['claude', 'optional_window']]) {
@@ -281,7 +281,7 @@ test('usage-window discovery distinguishes absent known windows, observed dynami
   }
   const limits = await cli(['limits'], 1);
   assert.equal(limits.status, 0, limits.stderr);
-  assert.match(limits.stdout, /custom-bucket primary/);
+  assert.match(limits.stdout, /codex.*custom-bucket primary.*2050-01-01 00:00:00 UTC/);
   const before = db(connection => connection.prepare('SELECT count(*) count FROM subscriptions').get().count);
   for (const [provider, window] of [
     ['claude', 'five_horu'], ['codex', 'five-hour'], ['codex', 'optional_window'],
@@ -680,12 +680,16 @@ test('usage thresholds notify on crossings, distinguish estimated deadlines from
 }));
 
 test('CLI idle waits return registration rather than blocking or acknowledging a delivery', async () => fixture(async ({ api, cli }) => {
-  const registered = await cli(['wait', '--idle', '--timeout', '30', '--agents', '2', '--states', 'done'], 1);
+  const tooLong = await cli(['wait','--timeout','7900s'],1);
+  assert.notEqual(tooLong.status,0); assert.match(tooLong.stderr,/wait --idle/);
+  const registered = await cli(['wait', '--idle', '--timeout', '7d', '--agents', '2', '--states', 'done'], 1);
   assert.equal(registered.status, 0, registered.stderr);
   assert.match(registered.stdout, /end.*turn/i); assert.match(registered.stdout, /acom done/i);
   assert.equal((await api('GET', '/agents/1')).state, 'working');
   const rows = (await subs(api, 1)).items;
   assert.equal(rows.length, 1); assert.equal(rows[0].mode, 'once');
+  const saved = await record(api,rows[0].id,1);
+  assert.equal(saved.deadline-saved.created_at,604800);
   const listing = await cli(['subscriptions'], 1);
   assert.equal(listing.status, 0, listing.stderr); assert.match(listing.stdout, new RegExp(`\\b${rows[0].id}\\b`));
   const detail = await cli(['subscription', String(rows[0].id)], 2);
@@ -696,7 +700,7 @@ test('CLI idle waits return registration rather than blocking or acknowledging a
   assert.equal(canceled.status, 0, canceled.stderr);
   assert.equal((await record(api, rows[0].id, 1)).state, 'canceled');
   for (const args of [
-    ['wait', '--idle', '--ack', '1'], ['subscribe'],
+    ['wait', '--idle', '--ack', '1'], ['wait','--idle','--timeout','604801s'], ['subscribe'],
     ['subscribe', '--usage', 'codex', '--window', 'codex primary', '--above', 'NaN'],
     ['subscribe', '--usage', 'codex', '--window', 'codex primary', '--above', '80', '--below', '20'],
   ]) assert.notEqual((await cli(args, 1)).status, 0, `${args.join(' ')} must fail before registration`);

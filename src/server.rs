@@ -476,10 +476,11 @@ fn wait_options(b: &Value) -> R<WaitOptions> {
 fn subscription_timeout(b: &Value) -> R<Option<u64>> {
     b.get("timeout")
         .map(|value| {
-            value
-                .as_u64()
-                .filter(|value| (1..=3600).contains(value))
-                .ok_or_else(|| bad("deferred wait timeout must be 1–3600 seconds"))
+            let seconds = value.as_u64().ok_or_else(|| {
+                bad("deferred wait timeout must be a positive whole number of seconds")
+            })?;
+            crate::app::validate_wait_timeout(seconds, true)?;
+            Ok(seconds)
         })
         .transpose()
 }
@@ -2197,7 +2198,7 @@ mod tests {
             super::subscription_timeout(&serde_json::json!({})).unwrap(),
             None
         );
-        for timeout in [1, 60, 3600] {
+        for timeout in [1, 60, 3600, 7900, 604800] {
             assert_eq!(
                 super::subscription_timeout(&serde_json::json!({"timeout":timeout})).unwrap(),
                 Some(timeout)
@@ -2207,7 +2208,7 @@ mod tests {
             serde_json::Value::Null,
             serde_json::json!(0),
             serde_json::json!(-1),
-            serde_json::json!(3601),
+            serde_json::json!(604801),
             serde_json::json!(1.0),
             serde_json::json!("60"),
         ] {
