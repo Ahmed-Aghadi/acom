@@ -581,7 +581,11 @@ fn validate_request(method: &str, p: &[&str], q: &Query, b: &Value) -> R<()> {
             "POST",
             ["projects", _, "remove"]
             | ["configs", _, "remove"]
-            | ["agents", _, "pause" | "resume" | "close" | "reopen"],
+            | [
+                "agents",
+                _,
+                "pause" | "keep-paused" | "resume" | "close" | "reopen",
+            ],
         ) => ("via", "", ""),
         ("POST", ["pause-all"] | ["resume-all"] | ["resume-restart"]) => ("project via", "", ""),
         ("POST", ["agents"]) => (LAUNCH, "", "agent via project grants"),
@@ -1046,6 +1050,11 @@ fn route(app: &Arc<App>, method: &str, p: &[&str], q: &Query, b: &Value) -> R<Re
             }
             app.pause(id(a)?, &user(b))?;
             J(json!({}))
+        }
+        ("POST", ["agents", a, "keep-paused"]) => {
+            let id = id(a)?;
+            app.keep_paused(id, &user(b))?;
+            J(json!({"id":id,"state":"paused","pause_reason":"user"}))
         }
         ("POST", ["agents", a, "resume"]) => {
             J(json!({ "warnings": app.resume(id(a)?, &user(b))? }))

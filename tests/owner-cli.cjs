@@ -7,7 +7,7 @@ const path = require('node:path');
 const net = require('node:net');
 const { spawn } = require('node:child_process');
 const { DatabaseSync } = require('node:sqlite');
-const { projectHome } = require('./fixture-workspace.cjs');
+const { projectHome, attachGlobal } = require('./fixture-workspace.cjs');
 const binary = fs.realpathSync(process.env.ACOM_BINARY || path.resolve(__dirname, '../target/debug/acom'));
 
 async function fixture(run) {
@@ -111,6 +111,45 @@ test('owner configuration, permissions, scoped controls and structured output cr
   assert.equal(db.prepare('SELECT state FROM agents WHERE id=1').get().state,'paused');
   const empty=await ok(['--project',second.id,'--json','agents']);assert.equal(empty.total,0);
   const rootReceipt=await cli(['--json','receipt','999999','--global']);assert.notEqual(rootReceipt.code,0);assert.doesNotMatch(rootReceipt.stderr,/isn't in an acom project/);
+}));
+
+test('keep-paused holds one agent through recovery and preserves queued work',()=>fixture(async({ok,api,project,second,db,env})=>{
+  const scoped=args=>['--project',project.id,...args];
+  const route=id=>`/p/${project.id}/agents/${id}/keep-paused`;
+  const settings=await ok(scoped(['settings','read']));
+  settings.auto_resume=false;
+  const configure=()=>api(`/projects/${project.id}/config`,{custom:settings},'PUT');
+  assert.equal((await configure()).status,200);
+  attachGlobal(db,env.ACOM_HOME);
+  db.exec(`UPDATE agents SET state='paused',pause_reason='limit',pause_from='idle',paused_at=123;
+    INSERT INTO agent_continuations(agent_id,text) VALUES(1,'Continue after review');
+    INSERT INTO agent_quota_blocks VALUES(1,'claude','limit');`);
+  assert.equal((await api(route(1),{agent:2})).status,400);
+  assert.equal((await api(`/p/${second.id}/agents/1/keep-paused`,{})).status,404);
+  db.exec("CREATE TRIGGER reject_hold_log BEFORE INSERT ON activity WHEN NEW.what LIKE 'kept agent%' BEGIN SELECT RAISE(ABORT,'hold audit failed'); END;");
+  assert.equal((await api(route(1),{})).status,500);
+  assert.equal(db.prepare('SELECT pause_reason FROM agents WHERE id=1').get().pause_reason,'limit');
+  db.exec('DROP TRIGGER reject_hold_log');
+  const result=await ok(scoped(['--json','keep-paused','1']));
+  assert.deepEqual(result,{id:1,state:'paused',pause_reason:'user'});
+  assert.deepEqual({...db.prepare('SELECT state,pause_reason,pause_from,paused_at FROM agents WHERE id=1').get()},
+    {state:'paused',pause_reason:'user',pause_from:'idle',paused_at:123});
+  assert.equal(db.prepare('SELECT win FROM agent_quota_blocks WHERE agent_id=1').get().win,'limit');
+  assert.equal((await api(route(1),{})).status,409);
+  assert.equal(db.prepare("SELECT count(*) n FROM events WHERE agent=1 AND kind='agent.pause-held' AND actor='user'").get().n,1);
+  db.exec("INSERT OR REPLACE INTO global.usage(provider,win,used_pct,at) VALUES('claude','five_hour',5,unixepoch())");
+  settings.auto_resume=true;
+  assert.equal((await configure()).status,200);
+  const state=id=>db.prepare('SELECT state FROM agents WHERE id=?').get(id).state;
+  const deadline=Date.now()+10000;
+  while(state(2)==='paused' && Date.now()<deadline) await new Promise(r=>setTimeout(r,50));
+  assert.equal(state(2),'idle');
+  assert.equal((await api(route(2),{})).status,409);
+  assert.equal(state(1),'paused');
+  assert.equal(db.prepare('SELECT text FROM agent_continuations WHERE agent_id=1').get().text,'Continue after review');
+  await ok(scoped(['--json','resume','1']));
+  assert.equal(state(1),'idle');
+  assert.match(db.prepare('SELECT blocked FROM agent_continuations WHERE agent_id=1').get().blocked,/no longer allowed/);
 }));
 
 test('new owner workflows reject invalid inputs without changing state, maintenance previews do not delete',()=>fixture(async({ok,cli,api,file,project,db})=>{

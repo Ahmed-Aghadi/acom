@@ -1844,7 +1844,8 @@
       const stopping = a.stopping ? '<span data-part="stopping-label" class="pill waiting">Stopping</span><div data-part="stopping-reason" class="meta">Stopping processes before releasing locks.</div>' : '';
       const diagnostics = a.has_diagnostics ? '<span data-part="diagnostics" class="pill waiting" title="A suspected coordination loop was recorded; inspect Details. No automatic intervention.">Coordination warning recorded</span>' : '';
       const waiting = a.waiting ? `<div data-part="waiting" class="meta agent-wait">${waitingDescription(a)}</div>` : a.is_waiting ? '<div data-part="waiting" class="meta agent-wait">Waiting for notifications · See Details for the watch and timeout.</div>' : '';
-      const disabled = a.stopping || agentTransitions.has(localKey(a.id,a.project)) ? ' disabled' : '';
+      const pending = agentTransitions.has(localKey(a.id,a.project));
+      const disabled = a.stopping || pending ? ' disabled' : '';
       if (a.truncated) return `<div class="agent" data-agent="${a.id}"><div class="agent-name">Agent #${a.id}</div>${stopping}${waiting}${diagnostics}<div class="meta">Details exceed the preview budget.${replacement}</div>${a.token_usage_state ? agentTokenSummary(a) : ''}<div class="agent-buttons"><button class="small" data-action="details" data-id="${a.id}">Details</button></div></div>`;
       const task = a.task_preview ?? a.task, problemText = a.problem_preview ?? a.problem;
       const unavailable = a.model_unavailable || /model.*(not supported|not available|not found)|not supported.*account/i.test(problemText || '');
@@ -1852,6 +1853,8 @@
         ? `<button class="small" data-action="pause" data-id="${a.id}" title="Stop processes, then release every held lock"${disabled}>${starting ? 'Pause replacement' : 'Pause'}</button>`
         : ['paused', 'crashed'].includes(a.state) ? `<button class="small" data-action="resume" data-id="${a.id}"${disabled}>${starting ? 'Resume replacement' : a.state === 'crashed' || unavailable ? 'Retry same model' : 'Resume'}</button>${!starting && (a.state === 'crashed' || unavailable) ? `<button class="small" data-action="another-model" data-id="${a.id}"${disabled}>Launch another model…</button>` : ''}`
         : a.state === 'closed' ? `<button class="small" data-action="reopen" data-id="${a.id}"${disabled}>${starting ? 'Reopen replacement' : 'Reopen'}</button>` : '';
+      const hold = a.state === 'paused' && a.pause_reason === 'limit'
+        ? `<button class="small" data-action="keep-paused" data-id="${a.id}" title="Keep paused after usage recovers"${pending ? ' disabled' : ''}>Keep paused</button>` : '';
       const close = !['closed','replaced'].includes(a.state) ? `<button class="small danger" data-action="close" data-id="${a.id}"${disabled}>${starting ? 'Close replacement' : 'Close'}</button>` : '';
       const queued = !starting && a.wake_queued_at ? `<span class="pill waiting" title="${esc(a.wake_reason || '')}">waiting for a slot since ${esc(new Date(a.wake_queued_at * 1000).toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'}))}</span>` : '';
       const waitReason = !starting && a.wake_reason ? `<div class="meta wait-reason">${esc(a.wake_reason)}</div>` : '';
@@ -1860,7 +1863,7 @@
       return `<div class="agent" data-agent="${a.id}">
         <div data-part="identity"><div class="agent-name"><span>${esc(a.name)}</span><span class="pill ${starting && a.state === 'done' ? 'waiting' : esc(a.state)}">${starting && a.state === 'done' ? 'queued' : esc(a.state)}${a.state === 'paused' && a.pause_reason ? ` · ${esc(a.pause_reason)}` : ''}</span>${queued}</div><div class="meta">#${a.id} · ${esc(a.harness)} / ${esc(a.model)} / ${esc(a.effort)}</div></div>
         <div data-part="body"><div data-part="task" class="meta agent-task" title="${esc(`${a.status ? 'Status' : 'Task'}: ${a.status || task}`)}"><span class="agent-task-label">${a.status ? 'Status' : 'Task'}: </span>${esc(a.status || task)}</div><div data-part="notices">${stopping}${waiting}${diagnostics}${replacement}${problem}${recovery}${waitReason}</div><div data-part="context" class="meta">context ${tokenCount(a.context)} · ${fmt(a.turns)} turns</div>${agentTokenSummary(a)}<div data-part="launch" class="meta">launched by ${who(a.launched_by)} at ${when(a.launched_at)}</div></div>
-        <div data-part="buttons" class="agent-buttons"><button class="small" data-action="details" data-id="${a.id}">Details</button>${buttons}${close}</div>
+        <div data-part="buttons" class="agent-buttons"><button class="small" data-action="details" data-id="${a.id}">Details</button>${buttons}${hold}${close}</div>
       </div>`;
     }
 
@@ -3153,17 +3156,23 @@
 
     async function agentTransition(action, id) {
       const project=state.selectedProject,key=localKey(id,project);
-      if (agentTransitions.has(key) || findAgent(id)?.stopping) return;
       const agent = findAgent(id), kind = action.dataset.action;
+      if (agentTransitions.has(key) || (agent?.stopping && kind !== 'keep-paused')) return;
       const retry = agent?.state === 'crashed' || agent?.model_unavailable;
       const label = agent?.name ? `agent “${agent.name.length > 100 ? agent.name.slice(0,100) + '…' : agent.name}” (#${id})` : `agent #${id}`;
-      const prompt = kind === 'pause' ? `Pause ${label}? This stops its processes and releases its locks.` : kind === 'close' ? `Close ${label}? This stops its processes and releases its locks. It cannot wake until reopened.` : kind === 'reopen' ? `Reopen ${label}? This may start work and consume provider quota.` : `${retry ? 'Retry' : 'Resume'} ${label}${retry ? ' with the same model' : ''}? This may start work and consume provider quota.`;
-      if (!confirmAgentAction(prompt)) return;
+      const prompts = {
+        'keep-paused': `Keep ${label} paused after usage recovers? Queued work will wait for an explicit resume.`,
+        pause: `Pause ${label}? This stops its processes and releases its locks.`,
+        close: `Close ${label}? This stops its processes and releases its locks. It cannot wake until reopened.`,
+        reopen: `Reopen ${label}? This may start work and consume provider quota.`,
+        resume: `${retry ? 'Retry' : 'Resume'} ${label}${retry ? ' with the same model' : ''}? This may start work and consume provider quota.`,
+      };
+      if (!confirmAgentAction(prompts[kind])) return;
       agentTransitions.add(key); action.disabled = true; renderAgents();
       try {
         const result = await mutate(`/agents/${id}/${kind}`,{},project);
         if (!result.result_truncated && result.warnings?.length) toast(result.warnings.join('\n'));
-      } finally { agentTransitions.delete(key); action.disabled = project===state.selectedProject&&!!findAgent(id)?.stopping; renderAgents(); }
+      } finally { agentTransitions.delete(key); action.disabled = kind!=='keep-paused'&&project===state.selectedProject&&!!findAgent(id)?.stopping; renderAgents(); }
     }
 
     document.addEventListener('click', async event => {
@@ -3516,8 +3525,8 @@
       if (!action) return;
       try {
         const id = Number(action.dataset.id);
-        if (action.dataset.action !== 'details' && (findAgent(id)?.stopping || agentTransitions.has(localKey(id)))) return;
         if (action.dataset.action === 'another-model') {
+          if (findAgent(id)?.stopping || agentTransitions.has(localKey(id))) return;
           const project=state.selectedProject,agent=await record(projectPath(`/agents/${id}`,project));
           if (project!==state.selectedProject||!action.isConnected) return;
           $('#launch-project-select').innerHTML=projectOptions(agent.project);
@@ -3542,7 +3551,7 @@
           agentTabs.select('overview',{notify:false});
           openDialog($('#agent-dialog'));
           await refreshAgentDetails();
-        } else if (['pause','resume','close','reopen'].includes(action.dataset.action)) {
+        } else if (['pause','keep-paused','resume','close','reopen'].includes(action.dataset.action)) {
           await agentTransition(action, id);
         } else if (action.dataset.action === 'free-lock') {
           if (state.locks.find(lock => lock.name === action.dataset.name)?.holder_stopping) return;

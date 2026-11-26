@@ -200,6 +200,7 @@ User commands (they act on the project the current folder is in):
                                           needed); --force confirms past a hard limit
   send --thread <TID> [text]              Post as user
   pause <ID>                              Stop the worker, then release its locks
+  keep-paused <ID>                        Keep a limit-paused agent paused until explicit resume
   pause-all / resume-all / resume-restart [--current-project]
                                           Across all projects unless --project or --current-project is given
   resume <ID,...>
@@ -1750,6 +1751,10 @@ enum Cmd {
         port: u16,
     },
     Pause {
+        id: i64,
+    },
+    /// Convert a usage-limit pause into a manual pause, preserving queued work.
+    KeepPaused {
         id: i64,
     },
     PauseAll {
@@ -3842,6 +3847,12 @@ fn main() {
                 return;
             }
             println!("paused agent {id}; locks release after its old worker stops");
+        }
+        Cmd::KeepPaused { id } => {
+            let result = post(&format!("/agents/{id}/keep-paused"), user_body(json!({})));
+            if !output_json(&result) {
+                println!("agent {id} will stay paused until explicitly resumed");
+            }
         }
         Cmd::PauseAll { current_project } => {
             let v = post("/pause-all", bulk_body(current_project));

@@ -91,6 +91,7 @@ Initial grants are optional and saved before the agent starts. `watch` observes 
 ## Limits and recovery
 
 - Set project-level concurrency, subscription-usage and context limits. Soft limits warn; configured hard limits act. Account usage is shared, but each project applies its own thresholds.
+- Choose **Keep paused** on a limit-paused agent to hold it through usage recovery. Resume it when ready.
 - Configure same-model crash retries and replacement models, including cross-provider recovery. Recognized provider quota interruptions use usage recovery rather than crash replacement.
 - **Pause project** and **Resume project** affect the current project. Global controls are under **All projects**. Agent-list filters never narrow those actions.
 - Grant agents selected pause, resume, close or reopen controls over helpers, chosen agents or a project. No delegated controls are granted by default.

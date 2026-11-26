@@ -2668,6 +2668,21 @@ impl App {
         self.pause_as(id, by, None)
     }
 
+    pub fn keep_paused(&self, id: i64, by: &str) -> R<()> {
+        self.lock().atomic(|st| {
+            let a = st.agent(id)?;
+            if st.db.execute(
+                "UPDATE agents SET pause_reason='user' WHERE id=?1 AND state='paused' AND pause_reason='limit'",
+                [id],
+            )? == 0 {
+                return Err(conflict(format!("agent {id} is not paused by a usage limit")));
+            }
+            st.event(a.project, Some(id), None, "agent.pause-held", by,
+                json!({"from":"limit","to":"user"}))?;
+            st.log_for(id, by, &format!("kept agent {id} paused after a usage limit"))
+        })
+    }
+
     fn pause_as(
         self: &Arc<Self>,
         id: i64,
@@ -2827,7 +2842,21 @@ impl App {
     ) -> R<Vec<String>> {
         let st = self.lock();
         controls::check(&st, guard, id, "resume")?;
-        let mut st = self.wait_stopped(st, &[id]);
+        let mut st = if st.procs.contains_key(&id) || st.stopping_agents.contains(&id) {
+            let through = st
+                .db
+                .query_row("SELECT coalesce(max(id),0) FROM events", [], |r| r.get(0))?;
+            let st = self.wait_stopped(st, &[id]);
+            if !Self::unchanged_pause(&st, id, None, "state IN ('paused','crashed')", through)? {
+                controls::check(&st, guard, id, "resume")?;
+                return Err(conflict(format!(
+                    "agent {id} changed while waiting to resume"
+                )));
+            }
+            st
+        } else {
+            st
+        };
         self.resume_locked_as(&mut st, id, by, guard)?;
         // A failed stop can still reserve locks until cleanup is confirmed.
         let project = st.agent(id)?.project;
@@ -2974,7 +3003,7 @@ impl App {
     ) -> R<bool> {
         Ok(st.db.query_row(
             &format!("SELECT EXISTS(SELECT 1 FROM agents a WHERE id=?1 AND (?2 IS NULL OR project=?2) AND ({eligible})
-                AND NOT EXISTS(SELECT 1 FROM events e WHERE e.project=a.project AND e.agent=a.id AND e.kind='agent.state' AND e.id>?3))"),
+                AND NOT EXISTS(SELECT 1 FROM events e WHERE e.project=a.project AND e.agent=a.id AND e.kind IN ('agent.state','agent.pause-held') AND e.id>?3))"),
             params![id, project, through],
             |r| r.get(0),
         )?)
@@ -8407,6 +8436,26 @@ mod tests {
         }
         assert!(app.lock().stopping_agents.is_empty());
         assert!(app.lock().procs.is_empty());
+    }
+
+    #[test]
+    fn newer_hold_invalidates_a_resume_waiting_for_cleanup() {
+        let app = app_with_two_projects();
+        let through = {
+            let mut st = app.lock();
+            st.db.execute("UPDATE agents SET state='paused',pause_reason='limit',pause_from='idle',paused_at=1 WHERE id=1", []).unwrap();
+            st.stopping_agents.insert(1);
+            st.db
+                .query_row("SELECT max(id) FROM events", [], |r| r.get::<_, i64>(0))
+                .unwrap()
+        };
+        app.keep_paused(1, "user").unwrap();
+        let mut st = app.lock();
+        assert!(st.stopping_agents.remove(&1));
+        assert!(!App::unchanged_pause(&st, 1, Some(1), RESUME_ELIGIBLE, through).unwrap());
+        drop(st);
+        assert_eq!(app.resume_all(Some(1), "user").unwrap(), vec![1]);
+        assert_eq!(app.lock().agent(1).unwrap().state, "idle");
     }
 
     #[test]

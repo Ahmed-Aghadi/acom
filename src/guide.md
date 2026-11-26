@@ -14,7 +14,7 @@ A turn runs until your process exits. Between turns no model turn runs, but an i
 | --- | --- | --- |
 | `working` | A turn is running | Updates arrive through hooks or waits; no overlapping turn starts. |
 | `idle` | Between turns, still active | Member messages, subscription events, a deferred-wait deadline or queued continuation, subject to limits. |
-| `paused` | Suspended by the user, a limit or restart | Resume, or confirmed usage recovery when auto-resume is enabled; messages wait. |
+| `paused` | Suspended by the user, a limit or restart | Explicit resume. Limit pauses can also auto-resume on confirmed recovery unless the user keeps the agent paused. Messages wait. |
 | `done` | Finished but message-wakeable; also used while a successor awaits startup | Member messages, subject to limits; not while a handoff/startup is pending. |
 | `closed` | Inactive | Explicit Reopen; messages wait. |
 | `crashed` | A turn failed | Manual or configured recovery, not messages. |

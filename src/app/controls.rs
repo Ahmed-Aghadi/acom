@@ -1073,7 +1073,7 @@ mod tests {
 
     #[test]
     fn revocation_or_new_caller_turn_during_cleanup_wait_prevents_resume() {
-        for change in ["grant", "turn", "target-state"] {
+        for change in ["grant", "turn", "target-state", "hold"] {
             let app = fixture();
             app.set_permissions(
                 1,
@@ -1084,6 +1084,11 @@ mod tests {
             let (send, receive) = std::sync::mpsc::channel();
             {
                 let mut st = app.lock();
+                if change == "hold" {
+                    st.db
+                        .execute("UPDATE agents SET pause_reason='limit' WHERE id=4", [])
+                        .unwrap();
+                }
                 st.stopping_agents.insert(4);
                 st.db
                     .create_scalar_function(
@@ -1107,6 +1112,9 @@ mod tests {
             // The first grant read is inside resume's pre-wait check. Taking
             // the mutex after this signal requires the waiter to release it.
             receive.recv_timeout(Duration::from_secs(2)).unwrap();
+            if change == "hold" {
+                app.keep_paused(4, "user").unwrap();
+            }
             if change == "grant" {
                 app.set_permissions(1, vec![], "user").unwrap();
             }
@@ -1130,7 +1138,12 @@ mod tests {
             }
             let result = worker.join().unwrap().unwrap();
             assert_eq!(
-                result["results"][0]["outcome"], "rejected",
+                result["results"][0]["outcome"],
+                if change == "hold" {
+                    "skipped"
+                } else {
+                    "rejected"
+                },
                 "{change}: {result}"
             );
             assert_eq!(

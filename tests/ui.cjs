@@ -460,6 +460,12 @@ async function fixture(run) {
       for(const agent of successful)Object.assign(agent,{state:'working',pause_reason:null});
       return send(data.resumeRestartResult || bulkResponse(eligible,successful,data.resumeRestartWarnings||[],eligible.filter(agent=>data.resumeRestartFailures?.[agent.id]).map(agent=>({agent,error:data.resumeRestartFailures[agent.id]}))));
     }
+    if (/^\/agents\/\d+\/keep-paused$/.test(req.url)) {
+      const agent=agentFor(Number(req.url.split('/')[2]));
+      if(agent.state!=='paused'||agent.pause_reason!=='limit')return send({status:409,error:'Agent is no longer limit-paused'});
+      agent.pause_reason='user';
+      return send({id:agent.id,state:'paused',pause_reason:'user'});
+    }
     if (/^\/agents\/\d+\/pause$/.test(req.url)) {
       if(Object.hasOwn(body,'locks'))return send({status:400,error:'Pause always releases locks; lock options are unsupported'});
       if(data.pauseError)return send({status:503,error:data.pauseError});
@@ -4687,6 +4693,24 @@ test('Resume is a single agent action without reading or freeing other agents pa
   assert.equal(data.getRequests.filter(url=>url.startsWith('/locks/')).length,0,'Resume never hydrates unrelated oversized locks');
   assert.ok(data.locks.every(lock=>lock.holder===2));
   assert.equal(await page.locator('#pause-dialog,#resume-dialog').count(),0);
+}));
+
+test('Keep paused converts only a limit pause and stays available during worker cleanup', async()=>fixture(async(page,data)=>{
+  data.agents=['limit','restart','user'].map((pause_reason,index)=>({id:index+1,project:projectId(1),name:'Worker',state:'paused',pause_reason,stopping:index===0}));
+  await manualPolling(page); await reloadPage(page);
+  const hold=page.getByRole('button',{name:'Keep paused',exact:true});
+  assert.equal(await hold.count(),1);
+  assert.equal(await hold.isEnabled(),true);
+  const dialogs=[];
+  page.on('dialog',async d=>{dialogs.push(d.message());if(dialogs.length===1)await d.dismiss();else await d.accept();});
+  await hold.click();
+  assert.equal(data.requests.length,0);
+  await hold.click();
+  await page.waitForFunction(()=>state.agents.find(a=>a.id===1)?.pause_reason==='user');
+  assert.equal(await hold.count(),0);
+  assert.equal(await page.locator('[data-agent="1"] [data-action=resume]').isDisabled(),true);
+  assert.match(dialogs[0],/Keep .*#1.*paused after usage recovers/);
+  assert.deepEqual(data.requests,[{url:'/agents/1/keep-paused',method:'POST',body:{}}]);
 }));
 
 test('Pause retains leases only while verified process cleanup is still stopping and blocks overlapping actions', async () => fixture(async (page,data) => {
