@@ -776,7 +776,7 @@ test('CLI lock watches, independent work, and cross-project handoff', async () =
   assert.match(local.text,/test device is free/);
 }));
 
-test('shared lock form, project selection and scoped list', {skip:process.env.ACOM_BROWSER_TEST!=='1'}, async () => fixture(async ({url,project,other,api}) => {
+test('shared lock form, project selection and scoped list', {skip:process.env.ACOM_BROWSER_TEST!=='1'}, async () => fixture(async ({url,project,other,api,root}) => {
   const browser=await require(process.env.PLAYWRIGHT_MODULE||'playwright').chromium.launch({headless:true,...(process.env.PLAYWRIGHT_CHROMIUM?{executablePath:process.env.PLAYWRIGHT_CHROMIUM}:{})});
   try {
     const page=await browser.newPage({viewport:{width:1280,height:900}});
@@ -793,7 +793,13 @@ test('shared lock form, project selection and scoped list', {skip:process.env.AC
     await form.getByRole('button',{name:'Create lock',exact:true}).click();
     await panel.getByText('Test device',{exact:true}).waitFor();
     await api('POST',`/p/${other.id}/locks/acquire`,{global:true,agent:8,name:'Test device'});
-    await panel.getByText(/Held by #8/).waitFor();
+    await panel.getByText(`Held by ${other.name} / agent #8`, {exact:false}).waitFor();
+    const duplicatePath = path.join(root, 'nested', other.name);
+    fs.mkdirSync(duplicatePath, {recursive:true});
+    await api('POST','/projects',{path:duplicatePath});
+    const shared = await api('GET', `/p/${project.id}/global-locks/by-name?name=Test%20device`);
+    assert.ok(shared.holder_project_label.startsWith(other.name+' · '));
+    await panel.getByText(`Held by ${shared.holder_project_label} / agent #8`, {exact:false}).waitFor();
     for(const width of [1280,390]){
       await page.setViewportSize({width,height:800});
       assert.ok(await panel.evaluate(el=>el.getBoundingClientRect().right<=innerWidth));
@@ -820,4 +826,58 @@ test('an idle agent wakes once when another project releases its lock', async ()
   await until(async()=>(await api('GET',`/agents/${agent.id}`)).state==='idle','wake turn ends');
   await sleep(1200);
   assert.equal(runs(agent.id).length,2);
+}));
+
+test('lock reads accept exact names and global holder labels follow project name collisions', async () => fixture(async ({cli, api, project, other, root}) => {
+  const run = async (args, agent) => {
+    const result = await cli(['--json', ...args], agent);
+    assert.equal(result.status, 0, result.stderr);
+    return JSON.parse(result.stdout);
+  };
+  const name = "Test VM / #1 + 50% & 'ok'";
+  for (const global of [false, true]) {
+    const scope = global ? ['--global'] : [];
+    const create = global ? ['--global', '--projects', project.id + ',' + other.id] : [];
+    for (const lock of [name, '1']) {
+      await run(['lock', 'new', lock, '--about', global ? 'shared purpose '.repeat(60) : 'local purpose '.repeat(60), ...create]);
+    }
+    const list = (await run(['locks', ...scope])).items;
+    const first = list.find(l => l.name === name);
+    assert.deepEqual(await run(['lock','read',name,...scope]), await run(['lock','read',String(first.id),...scope]));
+    assert.equal((await run(['lock','read','--name','1',...scope])).name,'1');
+    assert.equal((await run(['lock','read','1',...scope])).name,name);
+    assert.equal((await run(['lock','read','+1',...scope])).name,name);
+    const byName = ['lock', 'read', name, ...scope, '--max-bytes', '512'];
+    const stub = await run(byName);
+    assert.equal(stub.truncated, true);
+    const chunk = await run([...byName, '--offset', '0', '--version', stub.version]);
+    assert.equal(chunk.version, stub.version);
+    assert.ok(chunk.next_offset > 0);
+    assert.notEqual((await cli(['lock','read','missing',...scope])).status,0);
+    assert.notEqual((await cli(['lock','read','1','--name',name,...scope])).status,0);
+    const base = `/p/${project.id}/${global ? 'global-locks' : 'locks'}`;
+    await api('GET', base+'/by-name', undefined, 400);
+    await api('GET', base+'/by-name?name=%20', undefined, 400);
+    await api('GET', base+'/1?name=1', undefined, 400);
+  }
+  await api('POST', `/p/${other.id}/locks/acquire`, {agent:8,name,global:true});
+  const list = () => run(['locks','--global']);
+  const label = async () => (await list()).items.find(l => l.name === name).holder_project_label;
+  assert.equal(await label(),other.name);
+  const previous = (await list()).revision;
+  const folder = path.join(root,'nested',other.name);
+  fs.mkdirSync(folder,{recursive:true});
+  const duplicate = await api('POST','/projects',{path:folder});
+  const changed = await run(['locks','--global','--since',previous]);
+  const holder = changed.items.find(l=>l.name===name);
+  assert.equal(holder.holder_project,other.id);
+  assert.ok(holder.holder_project_label.startsWith(other.name+' · '));
+  const prefix = holder.holder_project_label.slice(other.name.length+3);
+  assert.ok(other.id.startsWith(prefix) && !duplicate.id.startsWith(prefix));
+  const text = `${holder.holder_project_label} / agent #8`;
+  assert.ok((await cli(['locks','--global'],1)).stdout.includes(text));
+  assert.ok((await cli(['lock','acquire',name,'--global'],1)).stderr.includes(text));
+  await api('GET',`/p/${duplicate.id}/global-locks/by-name?name=${encodeURIComponent(name)}`,undefined,404);
+  await api('POST',`/projects/${duplicate.id}/remove`,{});
+  assert.equal(await label(),other.name);
 }));

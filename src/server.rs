@@ -522,6 +522,7 @@ fn validate_request(method: &str, p: &[&str], q: &Query, b: &Value) -> R<()> {
         ) => ("", "", ""),
         ("GET", ["models"] | ["catalog"] | ["agents", _, "project"]) => ("", "", ""),
         ("GET", ["overview"]) => ("", "project since", RECORD),
+        ("GET", ["locks" | "global-locks", "by-name"]) => ("", "project name", RECORD),
         ("GET", ["settings"] | ["limits"] | ["locks", _] | ["global-locks", _]) => {
             ("", "project", RECORD)
         }
@@ -1286,9 +1287,24 @@ fn route(app: &Arc<App>, method: &str, p: &[&str], q: &Query, b: &Value) -> R<Re
 
         // locks
         ("GET", ["global-locks"]) => J(app.shared_locks_page(page(q)?)?),
-        ("GET", ["global-locks", l]) => J(record(app, app.shared_lock_view(id(l)?)?, q)?),
         ("GET", ["locks"]) => J(app.locks_page(q.int("project")?, page(q)?)?),
-        ("GET", ["locks", l]) => J(record(app, app.lock_view(id(l)?, q.int("project")?)?, q)?),
+        ("GET", [resource @ ("locks" | "global-locks"), selector]) => {
+            let lookup = if *selector == "by-name" {
+                let name = q
+                    .get("name")
+                    .filter(|s| !s.trim().is_empty() && !s.contains('\n'))
+                    .ok_or_else(|| bad("a nonempty, single-line lock name is required"))?;
+                crate::app::LockLookup::Name(name)
+            } else {
+                crate::app::LockLookup::Id(id(selector)?)
+            };
+            let lock = if *resource == "global-locks" {
+                app.shared_lock_view(lookup)?
+            } else {
+                app.lock_view(lookup, q.int("project")?)?
+            };
+            J(record(app, lock, q)?)
+        }
         ("POST", ["locks"]) => {
             // An agent's lock goes in its own project.
             let project = match opt_int(b, "agent").filter(|agent| *agent > 0) {

@@ -164,7 +164,7 @@ Agent commands (your ID comes from ACOM_ID; they act on your project):
   read <msg ID> [--thread TID]            One bounded message record; optionally verify its thread
   mark <msg ID,...> new|in-progress|handled
   locks [--global]                        List project or shared global locks
-  lock read <ID> [--global]               One lock's details
+  lock read <ID|NAME> [--global]          One lock's details (--name NAME for numeric names)
   lock new <name> --about <text>          Create a lock
   lock acquire <name> [--global] [--wait <dur>] [--ttl <dur>]
                                           TTL defaults to the applicable maximum; larger TTLs fail
@@ -1896,7 +1896,15 @@ enum LockCmd {
     Read {
         #[arg(long)]
         global: bool,
-        id: i64,
+        #[arg(
+            value_name = "ID_OR_NAME",
+            required_unless_present = "name",
+            conflicts_with = "name",
+            help = "Positive lock ID or exact name"
+        )]
+        target: Option<String>,
+        #[arg(long, help = "Read an exact lock name, including a numeric name")]
+        name: Option<String>,
         #[command(flatten)]
         record: RecordArgs,
     },
@@ -3720,14 +3728,18 @@ fn main() {
                 match l["holder"].as_i64() {
                     None => println!("    free"),
                     Some(h) => {
-                        let mut s = format!(
-                            "    held by agent {h} \"{}\" since {}",
-                            l["holder_project"]
-                                .as_str()
-                                .or_else(|| l["holder_name"].as_str())
-                                .unwrap_or(""),
-                            t(&l["acquired_at"])
-                        );
+                        let holder = if global {
+                            format!(
+                                "{} / agent #{h}",
+                                l["holder_project_label"].as_str().unwrap_or_default()
+                            )
+                        } else {
+                            format!(
+                                "agent {h} \"{}\"",
+                                l["holder_name"].as_str().unwrap_or_default()
+                            )
+                        };
+                        let mut s = format!("    held by {holder} since {}", t(&l["acquired_at"]));
                         if l["holder_stopping"] == true {
                             s += ", releasing after worker stops";
                         } else if l["expires_at"].is_i64() {
@@ -3871,17 +3883,36 @@ fn main() {
             println!("{}", get(&format!("/agents/{id}/log?{query}")));
         }
         Cmd::Lock { cmd } => match cmd {
-            LockCmd::Read { id, record, global } => {
+            LockCmd::Read {
+                target,
+                name,
+                record,
+                global,
+            } => {
                 let resource = if global { "global-locks" } else { "locks" };
-                let result = get(&format!("/{resource}/{id}?{}", record.query()));
-                if !record_output(
-                    &result,
-                    &record,
-                    &format!(
-                        "acom lock read {id}{}",
-                        if global { " --global" } else { "" }
+                let numeric = |value: &str| {
+                    let digits = value.strip_prefix('+').unwrap_or(value);
+                    !digits.is_empty() && digits.bytes().all(|c| c.is_ascii_digit())
+                };
+                let (path, argument) = match (target, name) {
+                    (Some(value), None) if numeric(&value) => {
+                        let id = value.parse::<i64>().ok().filter(|id| *id > 0).unwrap_or_else(|| {
+                            die("lock ID must be a positive integer. Use --name to read a numeric lock name.")
+                        });
+                        (format!("/{resource}/{id}?"), id.to_string())
+                    }
+                    (Some(value), None) | (None, Some(value)) => (
+                        format!("/{resource}/by-name?name={}&", encode(&value)),
+                        format!("--name={}", shell_word(&value)),
                     ),
-                ) {
+                    _ => unreachable!("clap requires exactly one lock selector"),
+                };
+                let result = get(&format!("{path}{}", record.query()));
+                let command = format!(
+                    "acom lock read {argument}{}",
+                    if global { " --global" } else { "" }
+                );
+                if !record_output(&result, &record, &command) {
                     println!("{result}");
                 }
             }

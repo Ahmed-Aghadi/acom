@@ -23,6 +23,7 @@ pub(crate) mod metric_history;
 mod owner_watch;
 pub(crate) mod portable;
 mod shared_locks;
+pub use shared_locks::{LockLookup, ProjectNames};
 mod subscriptions;
 mod thread_sort;
 pub(crate) mod tokens;
@@ -641,6 +642,7 @@ pub struct St {
 }
 
 pub struct App {
+    pub(crate) project_names: Arc<std::sync::RwLock<ProjectNames>>,
     pub st: Mutex<St>,
     pub cv: Condvar,
     /// Where acom keeps its data (`~/.acom`).
@@ -1993,14 +1995,19 @@ impl App {
     #[cfg(test)]
     pub fn open(home: PathBuf, url: String) -> R<Arc<App>> {
         let shared = home.join("shared.db");
-        let app = Self::open_shared(home, url, &shared)?;
+        let app = Self::open_shared(home, url, &shared, Default::default())?;
         app.lock()
             .db
             .execute("UPDATE global.usage_checks SET in_flight=0", [])?;
         Ok(app)
     }
 
-    pub fn open_shared(home: PathBuf, url: String, shared: &std::path::Path) -> R<Arc<App>> {
+    pub fn open_shared(
+        home: PathBuf,
+        url: String,
+        shared: &std::path::Path,
+        project_names: Arc<std::sync::RwLock<ProjectNames>>,
+    ) -> R<Arc<App>> {
         private_directory(&home.join("logs")).map_err(|e| Fail(500, e.to_string()))?;
         let home = std::fs::canonicalize(home).map_err(|e| Fail(500, e.to_string()))?;
         let db = Connection::open(home.join("acom.db"))?;
@@ -2076,6 +2083,7 @@ impl App {
             home.join("metrics.db"),
         ));
         let app = Arc::new(App {
+            project_names,
             st: Mutex::new(st),
             cv: Condvar::new(),
             home,
@@ -6275,18 +6283,19 @@ impl App {
         );
     }
 
-    pub fn lock_view(&self, id: i64, project: Option<i64>) -> R<Value> {
+    pub fn lock_view(&self, lookup: LockLookup, project: Option<i64>) -> R<Value> {
         let st = self.lock();
+        let (column, key) = lookup.sql_key();
         let mut item = rows(
             &st.db,
             &format!(
-                "{} WHERE l.rowid=?1 AND (?2 IS NULL OR l.project=?2)",
+                "{} WHERE {column}=?1 AND (?2 IS NULL OR l.project=?2)",
                 Self::lock_sql()
             ),
-            params![id, project],
+            params![key, project],
         )?
         .pop()
-        .ok_or_else(|| not_found(format!("no lock {id}")))?;
+        .ok_or_else(|| not_found("no such lock in this project"))?;
         Self::attach_queue(&st, &mut item);
         Ok(item)
     }

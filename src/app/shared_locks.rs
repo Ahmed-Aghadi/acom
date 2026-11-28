@@ -9,6 +9,85 @@ const VISIBLE: &str =
     "(l.projects IS NULL OR EXISTS(SELECT 1 FROM json_each(l.projects) WHERE value=?1))";
 const FIELDS: &str = "l.id,l.name,l.about,l.holder_project,l.holder,l.acquired_at,l.expires_at,l.max_ttl,l.generation,json_array_length(l.projects) project_count";
 
+pub enum LockLookup {
+    Id(i64),
+    Name(String),
+}
+
+impl LockLookup {
+    pub(super) fn sql_key(self) -> (&'static str, rusqlite::types::Value) {
+        match self {
+            Self::Id(id) => ("l.rowid", id.into()),
+            Self::Name(name) => ("l.name", name.into()),
+        }
+    }
+}
+
+// Shared by the engines of one workspace. Only published projects contribute names.
+#[derive(Default)]
+pub struct ProjectNames {
+    names: HashMap<String, String>,
+    groups: HashMap<String, BTreeSet<String>>,
+    revision: u64,
+}
+
+impl ProjectNames {
+    pub(crate) fn add(&mut self, id: &str, name: &str) {
+        self.names.insert(id.to_owned(), name.to_owned());
+        self.groups
+            .entry(name.to_owned())
+            .or_default()
+            .insert(id.to_owned());
+        self.revision += 1;
+    }
+
+    pub(crate) fn remove(&mut self, id: &str) {
+        if let Some(name) = self.names.remove(id) {
+            let group = self.groups.get_mut(&name).unwrap();
+            group.remove(id);
+            if group.is_empty() {
+                self.groups.remove(&name);
+            }
+            self.revision += 1;
+        }
+    }
+
+    fn label(&self, id: &str) -> String {
+        let Some(name) = self.names.get(id) else {
+            return id.to_owned();
+        };
+        let group = &self.groups[name];
+        if group.len() == 1 {
+            return name.clone();
+        }
+        // In sorted order only the adjacent UUIDs can share the longest prefix.
+        use std::ops::Bound::{Excluded, Unbounded};
+        let before = group.range::<str, _>((Unbounded, Excluded(id))).next_back();
+        let after = group.range::<str, _>((Excluded(id), Unbounded)).next();
+        let length = before
+            .into_iter()
+            .chain(after)
+            .map(|other| {
+                other
+                    .bytes()
+                    .zip(id.bytes())
+                    .take_while(|(a, b)| a == b)
+                    .count()
+                    + 1
+            })
+            .max()
+            .unwrap_or(0)
+            .max(4);
+        format!("{name} · {}", &id[..length])
+    }
+
+    fn label_holder(&self, lock: &mut Value) {
+        if let Some(id) = lock["holder_project"].as_str() {
+            lock["holder_project_label"] = json!(self.label(id));
+        }
+    }
+}
+
 impl LockWatch {
     pub(super) fn validate(&self) -> R<()> {
         if self.name.trim().is_empty() || self.name.contains('\n') || self.name.len() > 1024 {
@@ -197,32 +276,39 @@ impl App {
     pub fn shared_locks_page(&self, q: PageQuery) -> R<Value> {
         let st = self.lock();
         let transaction = st.db.unchecked_transaction()?;
-        let page = self
-            .select_page(
-                &st,
-                &q,
-                &["shared_locks"],
-                "global-locks",
-                &format!("SELECT {FIELDS} FROM global.shared_locks l WHERE {VISIBLE}"),
-                &[self.project_key().map(String::from).into()],
-                true,
-            )?
-            .finish(&q)?;
+        let names = self.project_names.read().unwrap_or_else(|e| e.into_inner());
+        let mut page = self.select_page(
+            &st,
+            &q,
+            &["shared_locks"],
+            &format!("global-locks:{}", names.revision),
+            &format!("SELECT {FIELDS} FROM global.shared_locks l WHERE {VISIBLE}"),
+            &[self.project_key().map(String::from).into()],
+            true,
+        )?;
+        for lock in &mut page.items {
+            names.label_holder(lock);
+        }
         transaction.commit()?;
-        Ok(page)
+        page.finish(&q)
     }
 
-    pub fn shared_lock_view(&self, id: i64) -> R<Value> {
+    pub fn shared_lock_view(&self, lookup: LockLookup) -> R<Value> {
         let st = self.lock();
+        let (column, key) = lookup.sql_key();
         let mut row = rows(
             &st.db,
             &format!(
-                "SELECT {FIELDS},l.projects FROM global.shared_locks l WHERE {VISIBLE} AND id=?2"
+                "SELECT {FIELDS},l.projects FROM global.shared_locks l WHERE {VISIBLE} AND {column}=?2"
             ),
-            params![st.project_key, id],
+            params![st.project_key, key],
         )?
         .pop()
         .ok_or_else(|| not_found("no such global lock in this project"))?;
+        self.project_names
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .label_holder(&mut row);
         row["projects"] = match row["projects"].as_str() {
             Some(ids) => serde_json::from_str(ids)
                 .map_err(|_| Fail(500, "invalid saved global lock scope".into()))?,
@@ -323,7 +409,10 @@ impl App {
                 }
                 if Instant::now() >= deadline {
                     let reason = match (row["holder"].as_i64(),row["holder_project"].as_str()) {
-                        (Some(id),Some(project)) => format!("held by agent {id} in project {project}"),
+                        (Some(id),Some(project)) => {
+                            let names=self.project_names.read().unwrap_or_else(|e|e.into_inner());
+                            format!("held by {} / agent #{id}", names.label(project))
+                        },
                         _ => "reserved for an earlier waiter".to_owned(),
                     };
                     return Err(conflict(format!("global lock {name} is {reason}")));
@@ -359,5 +448,31 @@ impl App {
                 .unwrap_or_else(|e| e.into_inner())
                 .0;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn same_name_uuids_extend_through_the_first_differing_digit() {
+        let ids = [
+            "eeee1000-0000-4000-8000-000000000001",
+            "eeee1000-0000-4000-8000-000000000002",
+            "eeee2000-0000-4000-8000-000000000001",
+        ];
+        let mut names = ProjectNames::default();
+        for id in ids {
+            names.add(id, "mobile");
+        }
+        names.add("eeee1000-0000-4000-8000-000000000003", "tools");
+        assert_eq!(names.label(ids[0]), format!("mobile · {}", ids[0]));
+        assert_eq!(names.label(ids[1]), format!("mobile · {}", ids[1]));
+        assert_eq!(names.label(ids[2]), "mobile · eeee2");
+        names.remove(ids[1]);
+        assert_eq!(names.label(ids[0]), "mobile · eeee1");
+        names.remove(ids[2]);
+        assert_eq!(names.label(ids[0]), "mobile");
     }
 }

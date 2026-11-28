@@ -71,7 +71,7 @@ impl Workspace {
             require_directory(&global_home)?;
         }
         let shared = global_home.join("shared.db");
-        let global = App::open_shared(global_home, url.clone(), &shared)?;
+        let global = App::open_shared(global_home, url.clone(), &shared, Default::default())?;
         let instance_id = {
             let st = global.lock();
             st.db.execute_batch(SCHEMA)?;
@@ -127,7 +127,12 @@ impl Workspace {
                 )));
             }
             let reconcile_started = now();
-            let engine = App::open_shared(directory, workspace.engine_url(&project.id), &shared)?;
+            let engine = App::open_shared(
+                directory,
+                workspace.engine_url(&project.id),
+                &shared,
+                workspace.global.project_names.clone(),
+            )?;
             let (name, path) = engine.lock().project(1)?;
             if name != project.name || path != project.path {
                 return Err(conflict(format!(
@@ -155,7 +160,7 @@ impl Workspace {
             for agent in reconciled {
                 engine.capture_agent_metrics(agent["id"].as_i64().unwrap(), true);
             }
-            workspace.projects().insert(project.id, engine);
+            workspace.publish_engine(&project, engine);
         }
         workspace
             .global
@@ -222,6 +227,15 @@ impl Workspace {
                 id:row.get(0)?,path:row.get(1)?,name:row.get(2)?,created_at:row.get(3)?,source_instance:row.get(4)?,imported_at:row.get(5)?,
             }),
         ).optional()?.ok_or_else(||not_found(format!("no project {id}")))
+    }
+
+    fn publish_engine(&self, project: &Project, engine: Arc<App>) {
+        self.global
+            .project_names
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .add(&project.id, &project.name);
+        self.projects().insert(project.id.clone(), engine);
     }
 
     pub fn lookup(&self, id: &str) -> R<Arc<App>> {
@@ -383,6 +397,7 @@ impl Workspace {
                 directory.clone(),
                 self.engine_url(&id),
                 &self.home.join("global/shared.db"),
+                self.global.project_names.clone(),
             )?;
             // A new project's subscriptions must not replay account events from
             // before the project existed. Existing engines retain their cursor.
@@ -415,7 +430,7 @@ impl Workspace {
                 st.log(None, by, &format!("added project {}", project.path))?;
                 transaction.commit()?;
             }
-            self.projects().insert(id.clone(), engine);
+            self.publish_engine(&project, engine);
             summary["added"] = json!(true);
             Ok(summary)
         })();
@@ -552,6 +567,11 @@ impl Workspace {
             }
         }
         self.projects().remove(id);
+        self.global
+            .project_names
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(id);
         Ok(json!({"id":id,"removed":true,"trash_path":trash,"recoverable":true}))
     }
 

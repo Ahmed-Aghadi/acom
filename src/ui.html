@@ -1895,11 +1895,10 @@
       if ($('#global-lock-panel').open) {
         const page = state.pages['global-locks'];
         const current = page?.scope===collectionPath('global-locks') && page.revision;
-        const name = id => state.projects.find(p=>p.id===id)?.name || id;
         const items = current ? page.items : [];
         setHTML($('#global-lock-list'), items.length ? items.map(l=>l.truncated
           ? `<p><button class="small" data-record="global-locks" data-record-id="${l.id}">Read shared lock #${l.id}</button></p>`
-          : `<div class="global-lock-row"><div><strong>${esc(l.name)}</strong> · ${esc(l.about)}<div class="meta">${l.holder ? `Held by #${l.holder} in ${esc(name(l.holder_project))} · expires ${when(l.expires_at)}` : 'Available'} · Maximum lease ${fmt(l.max_ttl)}s · ${l.project_count==null?'All projects':`${fmt(l.project_count)} project${l.project_count===1?'':'s'}`}</div></div>${l.holder ? `<button class="small danger" data-action="free-global-lock" data-name="${esc(l.name)}">Free</button>` : ''}</div>`).join('') : `<p class="meta">${current?'No cross-project locks available to this project.':'Loading…'}</p>`);
+          : `<div class="global-lock-row"><div><strong>${esc(l.name)}</strong> · ${esc(l.about)}<div class="meta">${l.holder ? `Held by <span title="${esc(l.holder_project)}">${esc(l.holder_project_label)}</span> / agent #${l.holder} · expires ${when(l.expires_at)}` : 'Available'} · Maximum lease ${fmt(l.max_ttl)}s · ${l.project_count==null?'All projects':`${fmt(l.project_count)} project${l.project_count===1?'':'s'}`}</div></div>${l.holder ? `<button class="small danger" data-action="free-global-lock" data-name="${esc(l.name)}">Free</button>` : ''}</div>`).join('') : `<p class="meta">${current?'No cross-project locks available to this project.':'Loading…'}</p>`);
       }
       const localCount = state.pages.locks?.total ?? state.locks.length;
       setText($('#lock-count'), `${localCount} project lock${localCount === 1 ? '' : 's'}`);

@@ -230,6 +230,7 @@ impl Workspace {
                 directory.clone(),
                 self.engine_url(&id),
                 &self.home.join("global/shared.db"),
+                self.global.project_names.clone(),
             )?;
             let imported_at = now();
             engine.initialize_metric_origin(&self.instance_id, Some(imported_at))?;
@@ -299,7 +300,7 @@ impl Workspace {
                     ));
                 }
             }
-            self.projects().insert(id.clone(), engine);
+            self.publish_engine(&project, engine);
             summary["imported"] = json!(true);
             summary["configuration_note"] = json!(match &manifest.configuration {
                 Configuration::Default { .. } =>
@@ -739,7 +740,11 @@ mod tests {
         assert_eq!(imported["workers_started"], 0);
         let restored = target.lookup(&fixture.id).unwrap();
         assert_eq!(restored.lock().agent(1).unwrap().state, "paused");
-        assert!(restored.shared_lock_view(1).is_err());
+        assert!(
+            restored
+                .shared_lock_view(crate::app::LockLookup::Id(1))
+                .is_err()
+        );
         let registration = restored
             .subscription_view(shared_watch["id"].as_i64().unwrap(), None)
             .unwrap();

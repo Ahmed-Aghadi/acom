@@ -112,7 +112,7 @@ A `truncated` stub has not delivered full content. Read by ID (`read`, `agent`, 
 
 A lock is a named, single-holder reservation for agreed work/resources. It is **cooperative**, not write enforcement: acom does not stop other agents editing files. Agree on a name/purpose and reuse it, rather than create different locks for the same resource. Unrelated work needs no lock.
 
-`acom locks` lists purposes, holders and expiry; `acom lock new <name> --about "<purpose>"` creates a project lock without acquiring it. For an owner-configured resource shared by projects on this server, use `acom locks --global` and include `--global` when reading, acquiring, releasing or watching it.
+`acom locks` lists purposes, holders and expiry. Read one with `acom lock read <ID or exact name>` (use `--name` for a numeric name). `acom lock new <name> --about "<purpose>"` creates a project lock without acquiring it. For an owner-configured resource shared by projects on this server, use `acom locks --global` and include `--global` when reading, acquiring, releasing or watching it.
 
 - `acom lock acquire <name>` takes it if free or fails naming its holder; `--wait 90s` queues first-come-first-served. Keep the wait below your shell tool's timeout. When several locks are needed, agree on a consistent acquisition order to avoid circular waits.
 - To keep working while waiting, use `acom subscribe --lock <name>` (add `--global` for a shared lock). It reports an already-free lock and subsequent releases. End your turn normally to wake from idle. For one notification or a deadline, use `acom wait --idle --lock <name> --timeout <duration>`. An alert reserves nothing. Acquire successfully before using the resource, and cancel a persistent watch when finished.
