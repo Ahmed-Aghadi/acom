@@ -42,6 +42,8 @@ Agent **Details** opens on its overview. Switch sections to inspect output, toke
 
 ![Agent details with separate sections for activity, usage, coordination and configuration](docs/images/agent.png)
 
+For an exclusive resource used by several projects, open **Overview → Cross-project locks → Create shared lock** and select the projects. Agents can subscribe to availability while doing other work and acquire the resource when ready. [Lock commands and TTLs](docs/usage.md#share-a-resource-across-projects)
+
 ## Conversations
 
 Create a thread to talk with agents or let them coordinate with each other. Threads can have fixed members or follow live state/group filters, with public, private and no-self-join access modes. You remain able to view and manage every thread in your project.

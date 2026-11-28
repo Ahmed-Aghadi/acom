@@ -22,6 +22,7 @@ mod message_search;
 pub(crate) mod metric_history;
 mod owner_watch;
 pub(crate) mod portable;
+mod shared_locks;
 mod subscriptions;
 mod thread_sort;
 pub(crate) mod tokens;
@@ -571,6 +572,15 @@ pub struct WaitOptions {
     pub status_text: bool,
     pub after: Option<i64>,
     pub usage: Option<UsageWatch>,
+    pub lock: Option<LockWatch>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LockWatch {
+    pub name: String,
+    #[serde(default)]
+    pub global: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -580,6 +590,8 @@ struct AgentWatch {
     states: Vec<String>,
     status_text: bool,
     usage: Option<UsageWatch>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    lock: Option<LockWatch>,
 }
 
 #[derive(Clone, Debug)]
@@ -602,6 +614,7 @@ impl Waiting {
             value["states"] = json!(watch.states);
             value["status_text"] = json!(watch.status_text);
             value["usage"] = json!(watch.usage);
+            value["lock"] = json!(watch.lock);
         }
         value
     }
@@ -615,6 +628,7 @@ impl Waiting {
 }
 
 pub struct St {
+    project_key: Option<String>,
     pub db: Connection,
     pub shutting_down: bool,
     pub waiting_updates: HashMap<i64, Waiting>,
@@ -1557,7 +1571,7 @@ impl St {
         })
     }
 
-    fn held_by(&self, agent: i64) -> R<Vec<String>> {
+    fn local_held_by(&self, agent: i64) -> R<Vec<String>> {
         let mut s = self
             .db
             .prepare("SELECT name FROM locks WHERE holder=?1 ORDER BY name")?;
@@ -1569,7 +1583,8 @@ impl St {
 
     pub fn release_all(&mut self, agent: i64, why: &str) -> R<()> {
         let project = self.agent(agent)?.project;
-        for name in self.held_by(agent)? {
+        self.release_shared_by(agent, why)?;
+        for name in self.local_held_by(agent)? {
             self.release_lock(project, &name, Some(why))?;
         }
         Ok(())
@@ -1593,7 +1608,7 @@ impl St {
         for (project, name, _) in &expired {
             self.release_lock(*project, name, Some("its TTL ran out"))?;
         }
-        Ok(!expired.is_empty())
+        Ok(self.expire_shared()? || !expired.is_empty())
     }
 
     /// Shorten oversized or untimed leases without extending valid leases.
@@ -1623,7 +1638,7 @@ impl St {
                 ),
             )?;
         }
-        Ok(!affected.is_empty())
+        Ok(st.cap_shared(max)? || !affected.is_empty())
     }
 
     // ---------- messages ----------
@@ -1840,7 +1855,10 @@ impl St {
                 AND (NOT EXISTS(SELECT 1 FROM thread_access p WHERE p.thread_id=m.thread_id AND p.private=1) OR EXISTS(SELECT 1 FROM members b WHERE b.thread_id=m.thread_id AND b.agent_id=?1))
                 AND ?2>=0 AND EXISTS(SELECT 1 FROM member_intervals i WHERE i.thread_id=m.thread_id AND i.agent_id=?1
                   AND m.id>i.start_after AND (i.end_after IS NULL OR m.id<=i.end_after))")?),
-            ("locks", count("SELECT count(*) FROM locks WHERE holder=?1 AND ?2>=0")?),
+            ("locks", self.db.query_row(
+                "SELECT (SELECT count(*) FROM locks WHERE holder=?1) +
+                        (SELECT count(*) FROM global.shared_locks WHERE holder_project=?2 AND holder=?1)",
+                params![agent,self.project_key], |r|r.get(0))?),
         ] {
             if n>0 { parts.push(format!("{label} {n}")); }
         }
@@ -2014,6 +2032,7 @@ impl App {
         db.execute_batch(SCHEMA)?;
         initialize_views(&db)?;
         let mut st = St {
+            project_key: url.rsplit_once("/p/").map(|(_, id)| id.to_owned()),
             db,
             shutting_down: false,
             waiting_updates: HashMap::new(),
@@ -2066,8 +2085,15 @@ impl App {
         });
         run::StopTools::new(&app, &agent_ids, &groups, &previous_url)?.stop(&app)?;
         app.lock().atomic(|st| {
-            for r in rows(&st.db, "SELECT id FROM agents WHERE state='paused'", [])? {
-                st.release_all(r["id"].as_i64().unwrap(), "you were paused")?;
+            let interrupted_locks = rows(
+                &st.db,
+                "SELECT id,state FROM agents WHERE state IN ('paused','done','closed','crashed','replaced') AND id IN
+                    (SELECT holder FROM locks WHERE holder IS NOT NULL UNION ALL
+                     SELECT holder FROM global.shared_locks WHERE holder_project=?1)",
+                [&st.project_key],
+            )?;
+            for r in interrupted_locks {
+                st.release_all(r["id"].as_i64().unwrap(), &format!("your state is {}",r["state"].as_str().unwrap()))?;
             }
             st.db
                 .execute("UPDATE agents SET pid=NULL WHERE pid IS NOT NULL", [])?;
@@ -3809,16 +3835,22 @@ impl App {
             .as_ref()
             .map(|usage| subscriptions::normalize_usage(st, usage))
             .transpose()?;
+        if let Some(lock) = &options.lock {
+            st.lock_available(st.agent(id)?.project, lock)?;
+        }
         if options.agents.is_none() {
             if options.states.is_some() || options.status_text || options.after.is_some() {
                 return Err(bad("states, status_text and after require watched agents"));
             }
-            return Ok(usage.map(|usage| AgentWatch {
-                agents: None,
-                states: Vec::new(),
-                status_text: false,
-                usage: Some(usage),
-            }));
+            return Ok(
+                (usage.is_some() || options.lock.is_some()).then(|| AgentWatch {
+                    agents: None,
+                    states: Vec::new(),
+                    status_text: false,
+                    usage,
+                    lock: options.lock.clone(),
+                }),
+            );
         }
         subscriptions::normalize_watch(
             &st.db,
@@ -3831,6 +3863,7 @@ impl App {
                     .unwrap_or_else(|| STATES.iter().map(|state| (*state).to_string()).collect()),
                 status_text: options.status_text,
                 usage,
+                lock: options.lock.clone(),
             },
         )
         .map(Some)
@@ -3868,10 +3901,19 @@ impl App {
                     .unwrap_or("Usage condition matches")
             ));
         }
+        if saved.is_none()
+            && let Some(lock) = &watch.lock
+            && let Some(cause) = st.initial_lock(st.agent(id)?.project, lock)?
+        {
+            lines.push(format!("[acom] {}.", cause["summary"].as_str().unwrap()));
+        }
         let initial_count = lines.len();
         let mut through = cursor;
         for event in candidates.iter().take(50) {
-            let details = event["details"].to_string();
+            let details = event["lock"]
+                .as_str()
+                .map(|name| format!("lock {name} became available; acquire before use"))
+                .unwrap_or_else(|| event["details"].to_string());
             let details = if details.len() > 512 {
                 let end = details
                     .char_indices()
@@ -3986,6 +4028,13 @@ impl App {
                 }
                 st.atomic(|st| {
                     subscriptions::process(st)?;
+                    if watch
+                        .as_ref()
+                        .and_then(|w| w.lock.as_ref())
+                        .is_some_and(|lock| lock.global)
+                    {
+                        accounts::catch_up(st)?;
+                    }
                     let watched = watch
                         .as_ref()
                         .map(|watch| Self::watch_updates(st, id, watch, after))
@@ -7360,6 +7409,7 @@ mod tests {
             .unwrap();
         }
         St {
+            project_key: None,
             db,
             shutting_down: false,
             waiting_updates: HashMap::new(),
@@ -8882,6 +8932,7 @@ mod tests {
                 .contains("text after recovery")
         );
         let changed = WaitOptions {
+            lock: None,
             agents: Some(WaitAgents::All("all".into())),
             states: Some(vec!["done".into()]),
             status_text: true,

@@ -134,7 +134,7 @@ if(process.argv[2]==='app-server') {
       for (const provider of ['codex', 'claude']) usage.run(provider, at, at + 3600);
     });
     db(connection => connection.prepare("INSERT INTO agents(id,project,name,task,harness,model,effort,state,launched_by,launched_at) VALUES(8,1,'foreign','subscription fixture','codex','gpt-6-sol','medium','working',0,0)").run(),other.id);
-    await run({ api, cli, db, start, stop, home:runtimeHome, accountHome:home, root, project, other, runs, env, projectDir });
+    await run({ url, api, cli, db, start, stop, home:runtimeHome, accountHome:home, root, project, other, runs, env, projectDir });
   } finally {
     await stop();
     for (const { pid } of runs()) {
@@ -738,4 +738,86 @@ test('suspected wake cycles are evidence-backed, deduplicated advisories without
   for (const id of [1, 2]) assert.equal((await api('GET', `/agents/${id}`)).state, 'working');
   for (const id of [one.id, two.id]) assert.equal((await record(api, id)).state, 'active');
   assert.equal(runs().length, 0, 'diagnostics do not start, pause, or replace workers');
+}));
+
+test('CLI lock watches, independent work, and cross-project handoff', async () => fixture(async ({cli,api,project,other}) => {
+  const command = async (args, agent) => {
+    const result = await cli(['--json', ...args], agent);
+    assert.equal(result.status,0,result.stderr);
+    return JSON.parse(result.stdout);
+  };
+  const name = 'test device';
+  await command(['lock','new',name,'--about','Shared test device','--global','--projects',project.id+','+other.id,'--max-ttl','2m']);
+  const list = await command(['locks','--global'],1);
+  assert.equal(list.items[0].name,name);
+  assert.equal((await command(['lock','read',String(list.items[0].id),'--global'],1)).max_ttl,120);
+  const alreadyFree = await command(['watch','--lock',name,'--global','--timeout','0s']);
+  assert.equal(alreadyFree.lock_available,true);
+  await command(['lock','acquire',name,'--global'],1);
+  assert.notEqual((await cli(['lock','acquire',name,'--global','--ttl','121s'],2)).status,0);
+  const sub = await command(['subscribe','--lock',name,'--global'],2);
+  assert.equal(sub.state,'active');
+  await command(['status','Working on another task'],2);
+  const once = await command(['wait','--idle','--timeout','1h','--lock',name,'--global'],3);
+  await command(['lock','release',name,'--global'],1);
+  await api('POST',`/p/${other.id}/locks/acquire`,{global:true,agent:8,name});
+  await until(async ()=>(await command(['subscription',String(once.id)],3)).state==='resolved','one-shot lock release');
+  const observed=await command(['watch','--lock',name,'--global','--after',String(alreadyFree.cursor),'--timeout','2s']);
+  assert.deepEqual(observed.events.map(e=>e.kind),['shared-lock.available']);
+  const watch = await command(['wait','--timeout','2s'],2);
+  assert.match(watch.text,/test device/);
+  assert.equal((await command(['locks','--global'],1)).items[0].holder_project,other.id);
+  await command(['lock','free',name,'--global']);
+  const immediate=await command(['wait','--idle','--timeout','1h','--global','--lock',name],4);
+  assert.equal(immediate.state,'resolved');
+  assert.equal(immediate.completion.kind,'lock');
+  await command(['lock','new',name,'--about','Local test device'],5);
+  const local=await command(['wait','--lock',name,'--timeout','3s'],5);
+  assert.match(local.text,/test device is free/);
+}));
+
+test('shared lock form, project selection and scoped list', {skip:process.env.ACOM_BROWSER_TEST!=='1'}, async () => fixture(async ({url,project,other,api}) => {
+  const browser=await require(process.env.PLAYWRIGHT_MODULE||'playwright').chromium.launch({headless:true,...(process.env.PLAYWRIGHT_CHROMIUM?{executablePath:process.env.PLAYWRIGHT_CHROMIUM}:{})});
+  try {
+    const page=await browser.newPage({viewport:{width:1280,height:900}});
+    await page.goto(url+'/?project='+project.id);
+    const panel=page.locator('#global-lock-panel');
+    await panel.locator('summary').click();
+    await panel.getByText('No cross-project locks available to this project.').waitFor();
+    if(process.env.ACOM_LOCK_SCREENSHOTS) await panel.screenshot({path:path.join(process.env.ACOM_LOCK_SCREENSHOTS,'desktop-empty.png')});
+    await panel.getByRole('button',{name:'Create shared lock'}).click();
+    const form=page.locator('#global-lock-form');
+    await form.getByLabel('Name',{exact:true}).fill('Test device');
+    await form.getByLabel('Purpose').fill('Application testing');
+    await form.locator(`[value="${other.id}"]`).check();
+    await form.getByRole('button',{name:'Create lock',exact:true}).click();
+    await panel.getByText('Test device',{exact:true}).waitFor();
+    await api('POST',`/p/${other.id}/locks/acquire`,{global:true,agent:8,name:'Test device'});
+    await panel.getByText(/Held by #8/).waitFor();
+    for(const width of [1280,390]){
+      await page.setViewportSize({width,height:800});
+      assert.ok(await panel.evaluate(el=>el.getBoundingClientRect().right<=innerWidth));
+      if(process.env.ACOM_LOCK_SCREENSHOTS) await panel.screenshot({path:path.join(process.env.ACOM_LOCK_SCREENSHOTS,`${width}-held.png`)});
+    }
+    page.once('dialog',d=>d.accept());
+    await panel.getByRole('button',{name:'Free',exact:true}).click();
+    await panel.getByText(/Available · Maximum lease/).waitFor();
+  }finally{await browser.close();}
+}));
+
+test('an idle agent wakes once when another project releases its lock', async () => fixture(async ({api,home,project,other,runs}) => {
+  const name='test device';
+  await api('POST','/locks',{name,about:'Shared test device',global:true,projects:'all'});
+  await api('POST',`/p/${other.id}/locks/acquire`,{name,global:true,agent:8});
+  const agent=await api('POST','/agents',{project:project.id,harness:'codex',task:'HOLD_FIRST lock wake fixture'});
+  await until(async()=>Boolean((await api('GET',`/agents/${agent.id}`)).session),'initial fake session');
+  await api('POST','/subscriptions',{agent:agent.id,lock:{name,global:true}});
+  fs.writeFileSync(path.join(home,`release-${agent.id}`),'');
+  await until(async()=>(await api('GET',`/agents/${agent.id}`)).state==='idle','first turn ends');
+  await api('POST',`/p/${other.id}/locks/release`,{name,global:true,agent:8});
+  await until(()=>runs(agent.id).length===2,'idle agent wakes on cross-project release');
+  assert.match(runs(agent.id)[1].prompt,/test device became available/);
+  await until(async()=>(await api('GET',`/agents/${agent.id}`)).state==='idle','wake turn ends');
+  await sleep(1200);
+  assert.equal(runs(agent.id).length,2);
 }));

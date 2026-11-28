@@ -662,6 +662,24 @@ mod tests {
             INSERT INTO messages VALUES(1,1,1,'Synthetic message',1);
             INSERT INTO locks VALUES(1,'resource','Synthetic lock',1,1,1,9999999999);
             INSERT INTO agent_continuations VALUES(1,'Old continuation',NULL,0);").unwrap();
+        fixture
+            .workspace
+            .new_shared_lock(&fixture.id, "device", "Device", None, 60)
+            .unwrap();
+        let shared_watch = engine
+            .subscribe(
+                1,
+                None,
+                crate::app::WaitOptions {
+                    lock: Some(crate::app::LockWatch {
+                        name: "device".into(),
+                        global: true,
+                    }),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        engine.acquire_shared(1, "device", 0, None).unwrap();
         engine
             .save_user_draft(1, "Unsent synthetic draft", "empty")
             .unwrap();
@@ -721,6 +739,23 @@ mod tests {
         assert_eq!(imported["workers_started"], 0);
         let restored = target.lookup(&fixture.id).unwrap();
         assert_eq!(restored.lock().agent(1).unwrap().state, "paused");
+        assert!(restored.shared_lock_view(1).is_err());
+        let registration = restored
+            .subscription_view(shared_watch["id"].as_i64().unwrap(), None)
+            .unwrap();
+        assert_eq!(registration["state"], "canceled");
+        assert_eq!(
+            restored
+                .lock()
+                .db
+                .query_row(
+                    "SELECT count(*) FROM subscription_updates WHERE delivered=0",
+                    [],
+                    |r| r.get::<_, i64>(0)
+                )
+                .unwrap(),
+            0
+        );
         assert!(restored.lock().agent(1).unwrap().session.is_none());
         assert!(restored.lock().procs.is_empty());
         assert_eq!(restored.settings(Some(1)), settings);

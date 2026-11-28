@@ -4,10 +4,16 @@ use std::time::{Duration, Instant};
 
 #[derive(ClapArgs)]
 #[command(
-    about = "Wait for project lifecycle changes or messages without consuming agent notifications",
-    after_help = "With no filters, watches all lifecycle changes and messages. --agents/--states/--status-text select lifecycle events; --messages/--thread select messages. The two categories combine with OR. States filter transition destinations, not current states. Messages include their IDs, not bodies; use acom read ID. Oversized event stubs can be read with acom history EVENT_ID.\n\nWithout --after, starts at the current event cursor. --after 0 replays retained history. Reuse the returned cursor with the same project and filters. A timeout returns an empty events array and a cursor. This command never marks messages read or handled, and never acknowledges agent notifications."
+    about = "Wait for project lifecycle changes, messages or lock availability without consuming agent notifications",
+    after_help = "With no filters, watches all lifecycle changes and messages. --agents/--states/--status-text select lifecycle events; --messages/--thread select messages. A --lock filter checks availability on the initial snapshot and matches releases after a cursor. Filters combine with OR. States filter transition destinations, not current states. Messages include their IDs, not bodies; use acom read ID. Oversized event stubs can be read with acom history EVENT_ID.\n\nWithout --after, starts at the current event cursor. --after 0 replays retained history. Reuse the returned cursor with the same project and filters. A timeout returns an empty events array and a cursor. This command never marks messages read or handled, and never acknowledges agent notifications."
 )]
 pub struct Args {
+    /// Return if this project lock is free, or on its next release.
+    #[arg(long)]
+    lock: Option<String>,
+    /// Watch the shared lock of this name across participating projects.
+    #[arg(long, requires = "lock")]
+    global: bool,
     /// Lifecycle agents: all or comma-separated project-local IDs.
     #[arg(long)]
     agents: Option<String>,
@@ -45,7 +51,7 @@ pub fn run(args: Args) {
     }
     let lifecycle = args.agents.is_some() || args.states.is_some() || args.status_text;
     let messages = args.messages || args.thread.is_some();
-    let defaults = !lifecycle && !messages;
+    let defaults = !lifecycle && !messages && args.lock.is_none();
     let mut path = format!(
         "/watch?lifecycle={}&messages={}&status_text={}&limit={}&max_bytes={}",
         u8::from(lifecycle || defaults),
@@ -54,6 +60,13 @@ pub fn run(args: Args) {
         args.limit,
         args.max_bytes
     );
+    if let Some(name) = args.lock {
+        path += &format!(
+            "&lock={}&global={}",
+            crate::encode(&name),
+            u8::from(args.global)
+        );
+    }
     if let Some(agents) = args.agents {
         path += &format!("&agents={}", crate::encode(&agents));
     }
@@ -90,7 +103,7 @@ pub fn run(args: Args) {
             crate::die("invalid watch response; retain the previous cursor");
         }
         cursor = next;
-        if !events.unwrap().is_empty() {
+        if !events.unwrap().is_empty() || value["lock_available"] == true {
             output(&value);
             return;
         }

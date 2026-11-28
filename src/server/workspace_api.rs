@@ -362,6 +362,53 @@ fn route_inner(ws: &Arc<Workspace>, method: &str, p: &[&str], q: &Query, b: &Val
             return Err(bad("this is a server-wide route; omit the project prefix"));
         }
         let (query, body) = local_input(method, local, q, b, project)?;
+        if method == "POST" && body["global"] == true {
+            if local == ["locks"] {
+                archive_body(
+                    &Query(&query),
+                    &body,
+                    &["project", "global", "name", "about", "projects", "max_ttl"],
+                )?;
+                let projects = match &body["projects"] {
+                    Value::String(s) if s == "all" => None,
+                    Value::Array(ids) if !ids.is_empty() && ids.len() <= 200 => Some(
+                        ids.iter()
+                            .map(|v| {
+                                v.as_str()
+                                    .map(str::to_owned)
+                                    .ok_or_else(|| bad("expected project IDs"))
+                            })
+                            .collect::<R<Vec<_>>>()?,
+                    ),
+                    _ => return Err(bad("projects must be all or 1–200 project IDs")),
+                };
+                let max = body
+                    .get("max_ttl")
+                    .map(|v| {
+                        v.as_u64()
+                            .and_then(|n| u32::try_from(n).ok())
+                            .filter(|n| *n > 0)
+                            .ok_or_else(|| bad("max_ttl must be a positive 32-bit integer"))
+                    })
+                    .transpose()?
+                    .unwrap_or(900);
+                ws.new_shared_lock(
+                    project,
+                    &text(&body, "name")?,
+                    &text(&body, "about")?,
+                    projects,
+                    max,
+                )?;
+                return Ok(J(json!({"created":true})));
+            }
+            if local == ["locks", "free"] {
+                archive_body(&Query(&query), &body, &["project", "global", "name"])?;
+                let name = text(&body, "name")?;
+                let (holder, generation) = engine.shared_holder(&name)?;
+                ws.lookup(&holder)?.free_shared(&name, generation, "user")?;
+                return Ok(J(json!({"released":true})));
+            }
+        }
         let reply = route(&engine, method, local, &Query(&query), &body)?;
         return Ok(match reply {
             J(value) => J(engine.public_value(value)),
@@ -644,6 +691,245 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.root);
         }
+    }
+
+    #[test]
+    fn lock_availability_across_projects_and_local_namespaces() {
+        let f = Fixture::new();
+        let [a, b] = f.ids.as_slice() else {
+            unreachable!()
+        };
+        for id in [a, b] {
+            f.ws.lookup(id)
+                .unwrap()
+                .lock()
+                .db
+                .execute("UPDATE agents SET state='working'", [])
+                .unwrap();
+        }
+        let call = |project: &str, path: &str, body| {
+            f.request("POST", &format!("/p/{project}/{path}"), "", body)
+        };
+        call(a,"locks",json!({"name":"device","about":"Shared device","global":true,"projects":[a,b],"max_ttl":120})).unwrap();
+        let claim = json!({"agent":1,"name":"device","global":true,"ttl":30});
+        call(a, "locks/acquire", claim.clone()).unwrap();
+        assert!(call(b, "locks/acquire", claim.clone()).is_err());
+        assert!(
+            call(
+                b,
+                "locks/release",
+                json!({"agent":1,"name":"device","global":true})
+            )
+            .is_err()
+        );
+        call(b, "locks", json!({"name":"device","about":"Local device"})).unwrap();
+        call(b, "locks/acquire", json!({"agent":1,"name":"device"})).unwrap();
+        for global in [false, true] {
+            call(
+                b,
+                "subscriptions",
+                json!({"agent":1,"lock":{"name":"device","global":global}}),
+            )
+            .unwrap();
+        }
+        call(
+            a,
+            "locks/release",
+            json!({"agent":1,"name":"device","global":true}),
+        )
+        .unwrap();
+        call(a, "locks/acquire", claim).unwrap();
+        let engine = f.ws.lookup(b).unwrap();
+        engine.sync_accounts().unwrap();
+        for _ in 0..2 {
+            engine.tick().unwrap();
+        }
+        let pending = || {
+            engine
+                .lock()
+                .db
+                .query_row("SELECT count(*) FROM subscription_updates", [], |r| {
+                    r.get::<_, i64>(0)
+                })
+                .unwrap()
+        };
+        assert_eq!(pending(), 1);
+        call(b, "locks/release", json!({"agent":1,"name":"device"})).unwrap();
+        engine.tick().unwrap();
+        assert_eq!(pending(), 2);
+    }
+
+    #[test]
+    fn restricted_global_lock_and_release_are_atomic() {
+        let f = Fixture::new();
+        let [a, b] = f.ids.as_slice() else {
+            unreachable!()
+        };
+        let app = f.ws.lookup(a).unwrap();
+        let call =
+            |p: &str, route: &str, body| f.request("POST", &format!("/p/{p}/{route}"), "", body);
+        let create = json!({"global":true,"projects":[a],"name":"device","about":"Test device"});
+        call(a, "locks", create.clone()).unwrap();
+        let foreign = f.ws.lookup(b).unwrap();
+        assert_eq!(
+            f.request("GET", &format!("/p/{b}/global-locks"), "", json!({}))
+                .unwrap()["total"],
+            0
+        );
+        for p in [a, b] {
+            f.ws.lookup(p)
+                .unwrap()
+                .lock()
+                .db
+                .execute("UPDATE agents SET state='working'", [])
+                .unwrap();
+        }
+        let claim = json!({"global":true,"agent":1,"name":"device"});
+        assert!(call(b, "locks/acquire", claim.clone()).is_err());
+        assert!(
+            call(
+                b,
+                "subscriptions",
+                json!({"agent":1,"lock":{"global":true,"name":"device"}})
+            )
+            .is_err()
+        );
+        assert!(call(b, "locks/free", json!({"name":"device","global":true})).is_err());
+        for invalid in [
+            json!({"projects":"all","agent":1}),
+            json!({"projects":[]}),
+            json!({"projects":[b]}),
+            json!({"projects":["unknown"]}),
+            json!({"max_ttl":0}),
+        ] {
+            let mut body = create.clone();
+            body["name"] = json!("invalid");
+            for (k, v) in invalid.as_object().unwrap() {
+                body[k] = v.clone();
+            }
+            assert!(call(a, "locks", body).is_err());
+        }
+        call(a, "locks/acquire", claim.clone()).unwrap();
+        app.lock().db.execute_batch("CREATE TEMP TRIGGER fail_release BEFORE INSERT ON global.account_events BEGIN SELECT RAISE(ABORT,'synthetic failure'); END;").unwrap();
+        assert!(call(a, "locks/release", claim.clone()).is_err());
+        assert_eq!(app.shared_holder("device").unwrap().0, *a);
+        app.lock()
+            .db
+            .execute_batch(
+                "DROP TRIGGER fail_release; UPDATE global.shared_locks SET expires_at=0;",
+            )
+            .unwrap();
+        app.lock().stopping_agents.insert(1);
+        app.tick().unwrap();
+        assert!(call(a, "locks/free", json!({"name":"device","global":true})).is_err());
+        assert_eq!(app.shared_holder("device").unwrap().0, *a);
+        app.lock().stopping_agents.remove(&1);
+        app.tick().unwrap();
+        assert!(app.shared_holder("device").is_err());
+        foreign.sync_accounts().unwrap();
+        assert_eq!(
+            foreign
+                .lock()
+                .db
+                .query_row(
+                    "SELECT count(*) FROM events WHERE kind='shared-lock.available'",
+                    [],
+                    |r| r.get::<_, i64>(0)
+                )
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            app.lock()
+                .db
+                .query_row("SELECT count(*) FROM global.shared_locks", [], |r| r
+                    .get::<_, i64>(0))
+                .unwrap(),
+            1
+        );
+    }
+
+    #[test]
+    fn simultaneous_claims_in_different_projects_have_one_winner() {
+        let f = Fixture::new();
+        let [a, b] = f.ids.as_slice() else {
+            unreachable!()
+        };
+        f.ws.new_shared_lock(a, "device", "Device", None, 60)
+            .unwrap();
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let attempts = [a, b].map(|project| {
+            let engine = f.ws.lookup(project).unwrap();
+            let ready = barrier.clone();
+            engine
+                .lock()
+                .db
+                .execute("UPDATE agents SET state='working'", [])
+                .unwrap();
+            std::thread::spawn(move || {
+                ready.wait();
+                engine.acquire_shared(1, "device", 0, None)
+            })
+        });
+        let outcomes = attempts.map(|handle| handle.join().unwrap());
+        assert_eq!(outcomes.iter().filter(|r| r.is_ok()).count(), 1);
+        assert_eq!(
+            outcomes.iter().find_map(|r| r.as_ref().err()).unwrap().0,
+            409
+        );
+    }
+
+    #[test]
+    fn queued_global_acquire_cannot_survive_a_turn_change() {
+        let f = Fixture::new();
+        let [a, b] = f.ids.as_slice() else {
+            unreachable!()
+        };
+        let owner = f.ws.lookup(a).unwrap();
+        let waiter = f.ws.lookup(b).unwrap();
+        for app in [&owner, &waiter] {
+            app.lock()
+                .db
+                .execute("UPDATE agents SET state='working'", [])
+                .unwrap();
+        }
+        owner.new_shared_lock("device", "Shared", None, 60).unwrap();
+        owner.acquire_shared(1, "device", 0, None).unwrap();
+        let worker = waiter.clone();
+        let queued = std::thread::spawn(move || worker.acquire_shared(1, "device", 10, None));
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while owner
+            .lock()
+            .db
+            .query_row("SELECT count(*) FROM global.shared_lock_queue", [], |r| {
+                r.get::<_, i64>(0)
+            })
+            .unwrap()
+            == 0
+        {
+            assert!(std::time::Instant::now() < end);
+            std::thread::yield_now();
+        }
+        waiter
+            .lock()
+            .db
+            .execute("UPDATE agents SET turns=turns+1", [])
+            .unwrap();
+        owner.release_shared(1, "device").unwrap();
+        waiter.cv.notify_all();
+        assert!(queued.join().unwrap().is_err());
+        assert_eq!(
+            owner
+                .lock()
+                .db
+                .query_row("SELECT count(*) FROM global.shared_lock_queue", [], |r| r
+                    .get::<_, i64>(
+                    0
+                ))
+                .unwrap(),
+            0
+        );
+        waiter.acquire_shared(1, "device", 0, None).unwrap();
     }
 
     #[test]

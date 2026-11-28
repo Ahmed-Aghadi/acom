@@ -1087,6 +1087,7 @@ mod tests {
             INSERT INTO agents(id,project,name,task,harness,model,effort,state,launched_by,launched_at)
             VALUES(1,1,'test','test','claude','test','test','working',0,0);").unwrap();
         let st = St {
+            project_key: None,
             db,
             shutting_down: false,
             waiting_updates: HashMap::new(),

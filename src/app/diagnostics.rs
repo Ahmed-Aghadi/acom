@@ -247,6 +247,7 @@ mod tests {
             VALUES(1,1,'one','task','claude','m','e','idle',0,0),(2,1,'two','task','claude','m','e','idle',0,0),
                   (3,1,'three','task','claude','m','e','idle',0,0),(4,2,'four','task','claude','m','e','idle',0,0);").unwrap();
         St {
+            project_key: None,
             db,
             shutting_down: false,
             waiting_updates: HashMap::new(),

@@ -75,6 +75,7 @@ impl Workspace {
         let instance_id = {
             let st = global.lock();
             st.db.execute_batch(SCHEMA)?;
+            st.db.execute("DELETE FROM global.shared_lock_queue", [])?;
             let saved = st
                 .db
                 .query_row(
@@ -457,6 +458,28 @@ impl Workspace {
         Err(conflict("could not allocate a unique project identity"))
     }
 
+    pub fn new_shared_lock(
+        &self,
+        project: &str,
+        name: &str,
+        about: &str,
+        projects: Option<Vec<String>>,
+        max: u32,
+    ) -> R<()> {
+        let _guard = self.lifecycle();
+        self.require_running()?;
+        if let Some(ids) = &projects {
+            if !ids.iter().any(|id| id == project) {
+                return Err(bad("include the current project in the global lock scope"));
+            }
+            for id in ids {
+                self.lookup(id)?;
+            }
+        }
+        self.lookup(project)?
+            .new_shared_lock(name, about, projects, max)
+    }
+
     pub fn remove(&self, id: &str, by: &str) -> R<Value> {
         let _lifecycle = self.lifecycle();
         self.require_running()?;
@@ -546,6 +569,9 @@ impl Workspace {
         let transaction = st.db.unchecked_transaction()?;
         transaction.execute("DELETE FROM workspace_projects WHERE id=?", [id])?;
         transaction.execute("DELETE FROM global.config_uses WHERE project=?", [id])?;
+        transaction.execute("UPDATE global.shared_locks SET projects=(SELECT json_group_array(value) FROM json_each(projects) WHERE value<>?1)
+            WHERE EXISTS(SELECT 1 FROM json_each(projects) WHERE value=?1)",[id])?;
+        transaction.execute("DELETE FROM global.shared_locks WHERE projects='[]'", [])?;
         transaction.execute("DELETE FROM workspace_removals WHERE project=?", [id])?;
         st.log(
             None,
@@ -857,6 +883,38 @@ mod tests {
 
     fn insert_idle(engine: &App) {
         engine.lock().db.execute("INSERT INTO agents(id,project,name,task,harness,model,effort,state,launched_by,launched_at) VALUES(1,1,'worker','synthetic task','claude','claude-opus-5-5','medium','idle',0,0)",[]).unwrap();
+    }
+
+    #[test]
+    fn restart_releases_interrupted_shared_claims_after_cleanup() {
+        let f = Fixture::new();
+        let p = {
+            let ws = f.open();
+            let p = id(&ws.add(&f.project("one"), "user").unwrap()).to_owned();
+            let engine = ws.lookup(&p).unwrap();
+            insert_idle(&engine);
+            engine
+                .lock()
+                .db
+                .execute("UPDATE agents SET state='working'", [])
+                .unwrap();
+            ws.new_shared_lock(&p, "device", "Shared", None, 60)
+                .unwrap();
+            engine.acquire_shared(1, "device", 0, None).unwrap();
+            p
+        };
+        let ws = f.open();
+        let engine = ws.lookup(&p).unwrap();
+        assert!(engine.shared_holder("device").is_err());
+        assert_eq!(
+            engine
+                .lock()
+                .db
+                .query_row("SELECT state FROM agents", [], |r| r.get::<_, String>(0))
+                .unwrap(),
+            "paused"
+        );
+        assert_eq!(count_events(&engine, "shared-lock.available"), 1);
     }
 
     #[test]

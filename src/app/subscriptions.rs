@@ -132,6 +132,9 @@ pub(super) fn normalize_usage(st: &St, watch: &UsageWatch) -> R<UsageWatch> {
 }
 
 pub(super) fn normalize_watch(db: &Connection, owner: i64, mut watch: AgentWatch) -> R<AgentWatch> {
+    if let Some(lock) = &watch.lock {
+        lock.validate()?;
+    }
     watch.usage = watch.usage.as_ref().map(usage_shape).transpose()?;
     let Some(agents) = &mut watch.agents else {
         if !watch.states.is_empty() || watch.status_text {
@@ -205,6 +208,7 @@ fn archive_cause(value: &str) -> R<Value> {
     let kind = cause["kind"].as_str().ok_or_else(invalid)?;
     let fields: &[&str] = match kind {
         "event" => &["event", "agent", "event_kind"],
+        "lock" => &["name", "global"],
         "usage" => &["provider", "window", "used", "observed_at", "stale"],
         "message" => &["message", "thread", "agent"],
         "notice" => &["notice"],
@@ -246,6 +250,12 @@ fn archive_cause(value: &str) -> R<Value> {
         return Err(invalid());
     }
     if kind == "foreground-wait" && cause["at"].as_i64().is_none_or(|at| at < 0) {
+        return Err(invalid());
+    }
+    if kind == "lock"
+        && (cause["name"].as_str().is_none_or(|s| s.trim().is_empty())
+            || !cause["global"].is_boolean())
+    {
         return Err(invalid());
     }
     if kind == "usage" {
@@ -296,7 +306,7 @@ pub(super) fn validate_archive(db: &Connection) -> R<()> {
             || (mode == "persistent"
                 && (deadline.is_some()
                     || state == "resolved"
-                    || (watch.agents.is_none() && watch.usage.is_none())))
+                    || (watch.agents.is_none() && watch.usage.is_none() && watch.lock.is_none())))
             || (mode == "once"
                 && !deadline.is_some_and(|at| {
                     at.checked_sub(created)
@@ -325,7 +335,9 @@ pub(super) fn validate_archive(db: &Connection) -> R<()> {
     let mut saved = statement.query([])?;
     while let Some(row) = saved.next()? {
         let watch = archive_watch(db, row.get(0)?, row.get(1)?)?;
-        if row.get::<_, i64>(2)? < 0 || (watch.agents.is_none() && watch.usage.is_none()) {
+        if row.get::<_, i64>(2)? < 0
+            || (watch.agents.is_none() && watch.usage.is_none() && watch.lock.is_none())
+        {
             return Err(bad("archive contains an invalid wait filter cursor"));
         }
     }
@@ -374,7 +386,7 @@ pub(super) fn events(
         None => (false, json!([])),
     };
     let u = watch.usage.as_ref();
-    App::event_rows(st, "SELECT id,at,kind,agent,thread,
+    App::event_rows(st, "SELECT id,at,kind,agent,thread,lock,
       CASE WHEN length(CAST(details AS BLOB))>4096 THEN json_object('summary','Details shortened; read this event with acom history') ELSE details END details
       FROM events WHERE project=?1 AND id>?2 AND id<=?3 AND (?13 IS NULL OR at<?13) AND (
        (((?4 AND agent<>?5) OR EXISTS(SELECT 1 FROM json_each(?6) WHERE value=events.agent)) AND (
@@ -383,17 +395,21 @@ pub(super) fn events(
          OR (kind='agent.failed' AND EXISTS(SELECT 1 FROM json_each(?7) WHERE value='crashed'))
          OR (kind='agent.replaced' AND EXISTS(SELECT 1 FROM json_each(?7) WHERE value='replaced'))
          OR (kind='agent.status' AND ?8)))
+       OR (lock=?15 AND ((?16 AND kind='shared-lock.available') OR (NOT ?16 AND coalesce(json_extract(details,'$.global'),0)=0 AND kind IN ('lock.released','lock.expired'))))
        OR (json_extract(details,'$.provider')=?9 AND json_extract(details,'$.window')=?10 AND (
          (kind='usage.reset-due' AND ?11='reset-due') OR (kind='usage.observed' AND (
           (?11='above' AND json_extract(details,'$.used')>?12 AND (json_extract(details,'$.before_used') IS NULL OR json_extract(details,'$.before_used')<=?12))
           OR (?11='below' AND json_extract(details,'$.used')<?12 AND (json_extract(details,'$.before_used') IS NULL OR json_extract(details,'$.before_used')>=?12)))))))
       ORDER BY id LIMIT ?14",
       params![st.agent(owner)?.project,after,through,all,owner,ids.to_string(),json!(watch.states).to_string(),watch.status_text,
-        u.map(|u|u.provider.as_str()),u.map(|u|u.window.as_str()),u.map(|u|u.condition.as_str()),u.and_then(|u|u.percent),deadline,limit])
+        u.map(|u|u.provider.as_str()),u.map(|u|u.window.as_str()),u.map(|u|u.condition.as_str()),u.and_then(|u|u.percent),deadline,limit,watch.lock.as_ref().map(|l| &l.name),watch.lock.as_ref().is_some_and(|l| l.global)])
 }
 
 pub(super) fn event_cause(event: &Value) -> Value {
-    let details = event["details"].to_string();
+    let details = event["lock"]
+        .as_str()
+        .map(|name| format!("lock {name} became available; acquire before use"))
+        .unwrap_or_else(|| event["details"].to_string());
     let excerpt: String = details.chars().take(300).collect();
     let actor = event["agent"]
         .as_i64()
@@ -465,6 +481,9 @@ pub(super) fn pending(st: &St, agent: i64) -> R<bool> {
 }
 
 pub(super) fn process(st: &St) -> R<()> {
+    if st.db.query_row("SELECT EXISTS(SELECT 1 FROM subscriptions WHERE state='active' AND json_extract(watch,'$.lock.global')=1)",[],|r|r.get::<_,bool>(0))? {
+        accounts::catch_up(st)?;
+    }
     reset_due(st)?;
     super::diagnostics::check(st)?;
     let through = ceiling(st)?;
@@ -781,7 +800,7 @@ impl App {
         let watch = Self::normalize_watch(&st, id, &options)?;
         if watch.is_none() && timeout.is_none() {
             return Err(bad(
-                "persistent subscriptions need an agent or usage filter",
+                "persistent subscriptions need an agent, usage or lock filter",
             ));
         }
         let watch = watch.unwrap_or(AgentWatch {
@@ -789,6 +808,7 @@ impl App {
             states: Vec::new(),
             status_text: false,
             usage: None,
+            lock: None,
         });
         let project = st.agent(id)?.project;
         let created = now();
@@ -805,6 +825,9 @@ impl App {
             st.db.execute("INSERT INTO subscriptions(agent,project,mode,watch,created_at,deadline,cursor) VALUES(?1,?2,?3,?4,?5,?6,?7)",params![id,project,mode,json!(watch).to_string(),created,timeout.map(|s|created+s as i64),options.after.unwrap_or(through)])?;
             let subscription=st.db.last_insert_rowid();
             st.event(project,Some(id),None,"subscription.created",&who(id),json!({"subscription":subscription,"mode":mode,"deadline":timeout.map(|s|created+s as i64)}))?;
+            if let Some(lock)=&watch.lock && let Some(cause)=st.initial_lock(project,lock)? {
+                enqueue(st,&row(st,subscription)?,"initial-lock",cause)?;
+            }
             if let Some(usage)=&watch.usage
                 && let Some(cause)=initial_usage(st,usage)? {
                 enqueue(st,&row(st,subscription)?,"initial",cause)?;

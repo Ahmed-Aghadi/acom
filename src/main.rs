@@ -98,7 +98,7 @@ const HELP: &str = "\
 acom: launch coding agents and let them talk and share locks.
 
 One server runs every project: start it once with `acom serve`. A project is a folder;
-agents run in their project's folder and only see that project's agents, threads and locks.
+agents run in their project's folder and see its agents, threads, project locks and explicitly shared global locks.
 Numeric agent/thread/message IDs are project-local. Owner commands use the current folder's
 project; launched agents receive a project-scoped ACOM_URL. Project/config IDs are strings.
 
@@ -128,6 +128,7 @@ Agent commands (your ID comes from ACOM_ID; they act on your project):
                                           Apply owner-granted controls without waking agents to ask them
   wait [--timeout duration | --ack ID] [--idle] [watch flags]
                                           Wait now (up to 1h), or register a one-shot wake (up to 7d) and end your turn
+  --lock <name> [--global]                Watch lock availability in wait or subscribe
   subscribe [watch flags]                 Persistently wake on matching events; end your turn normally
   subscriptions [--agent ID]             List your or a peer's subscriptions and deferred waits
   subscription <ID> / unsubscribe <ID>    Read one subscription / cancel your own (user may cancel any)
@@ -162,12 +163,12 @@ Agent commands (your ID comes from ACOM_ID; they act on your project):
                                           Search complete accessible message history (snippets)
   read <msg ID> [--thread TID]            One bounded message record; optionally verify its thread
   mark <msg ID,...> new|in-progress|handled
-  locks                                   List locks
-  lock read <ID>                          One lock's details
+  locks [--global]                        List project or shared global locks
+  lock read <ID> [--global]               One lock's details
   lock new <name> --about <text>          Create a lock
-  lock acquire <name> [--wait <dur>] [--ttl <dur>]
-                                          TTL defaults to the project's maximum; larger TTLs fail
-  lock release <name>
+  lock acquire <name> [--global] [--wait <dur>] [--ttl <dur>]
+                                          TTL defaults to the applicable maximum; larger TTLs fail
+  lock release <name> [--global]
 
 User commands (they act on the project the current folder is in):
   serve [--port N]                        Run the server (default port 7400; data in ~/.acom)
@@ -187,7 +188,7 @@ User commands (they act on the project the current folder is in):
   storage read [--all-projects] / storage cleanup logs|native [--confirm] [--permanent]
   metrics [--global] samples|series|latest|summary|maintain|reset ...
                                           Bounded history; maintenance previews until --confirm
-  watch [--after ID] [--agents IDs --states STATES] [--messages --thread TID] [--timeout 60s]
+  watch [--after ID] [--agents IDs --states STATES] [--messages --thread TID] [--lock NAME [--global]] [--timeout 60s]
                                           Owner event watch; always JSON, no read/notification ACKs
   project add [path]                      Add a folder as a project (default: this folder)
   project remove <ID>                     Remove a project that has no agents
@@ -205,7 +206,9 @@ User commands (they act on the project the current folder is in):
                                           Across all projects unless --project or --current-project is given
   resume <ID,...>
   close <ID> / reopen <ID>
-  lock free <name>                        Release a lock whoever holds it
+  lock new <name> --global --projects all|UUID,... --about <text> [--max-ttl <dur>]
+                                          Create a cross-project lock
+  lock free <name> [--global]             Release a lock whoever holds it
 
 Selectors: active, working, idle, paused, done, closed, crashed, replaced, group:<name>.
 Durations: 30s, 5m, 1h.
@@ -1344,6 +1347,14 @@ impl RecordArgs {
 
 #[derive(Args)]
 struct WatchArgs {
+    #[arg(long, help = "Notify when this lock becomes available")]
+    lock: Option<String>,
+    #[arg(
+        long,
+        requires = "lock",
+        help = "Watch the installation-wide lock of that name"
+    )]
+    global: bool,
     #[arg(long, help = "Watch project peers: all or comma-separated IDs")]
     agents: Option<String>,
     #[arg(
@@ -1380,6 +1391,9 @@ struct WatchArgs {
 impl WatchArgs {
     fn body(self) -> Result<Value, &'static str> {
         let mut body = json!({});
+        if let Some(name) = self.lock {
+            body["lock"] = json!({"name":name,"global":self.global});
+        }
         if let Some(agents) = self.agents {
             body["agents"] =
                 if agents == "all" {
@@ -1534,7 +1548,7 @@ enum Cmd {
         /// Maximum wait, from 1s to 1h in the foreground or 7d with --idle.
         #[arg(long, default_value = "60s")]
         timeout: String,
-        #[arg(long, conflicts_with_all = ["timeout", "idle", "agents", "states", "status_text", "after", "usage", "window", "above", "below", "reset_due"], value_parser = clap::value_parser!(i64).range(1..))]
+        #[arg(long, conflicts_with_all = ["timeout", "idle", "agents", "states", "status_text", "after", "usage", "window", "above", "below", "reset_due", "lock", "global"], value_parser = clap::value_parser!(i64).range(1..))]
         ack: Option<i64>,
         #[arg(
             long,
@@ -1683,6 +1697,8 @@ enum Cmd {
         mark: String,
     },
     Locks {
+        #[arg(long)]
+        global: bool,
         #[command(flatten)]
         page: PageArgs,
     },
@@ -1878,16 +1894,38 @@ enum ThreadCmd {
 #[derive(Subcommand)]
 enum LockCmd {
     Read {
+        #[arg(long)]
+        global: bool,
         id: i64,
         #[command(flatten)]
         record: RecordArgs,
     },
     New {
+        #[arg(
+            long,
+            requires = "projects",
+            help = "Create an owner-managed lock shared across projects"
+        )]
+        global: bool,
+        #[arg(
+            long,
+            requires = "global",
+            help = "all or comma-separated project UUIDs"
+        )]
+        projects: Option<String>,
+        #[arg(
+            long,
+            requires = "global",
+            help = "Maximum lease duration (default 15m)"
+        )]
+        max_ttl: Option<String>,
         name: String,
         #[arg(long)]
         about: String,
     },
     Acquire {
+        #[arg(long)]
+        global: bool,
         name: String,
         #[arg(long)]
         wait: Option<String>,
@@ -1895,9 +1933,13 @@ enum LockCmd {
         ttl: Option<String>,
     },
     Release {
+        #[arg(long)]
+        global: bool,
         name: String,
     },
     Free {
+        #[arg(long)]
+        global: bool,
         name: String,
     },
 }
@@ -3652,13 +3694,21 @@ fn main() {
             }
             println!("marked {} message(s) {mark}", selected.len());
         }
-        Cmd::Locks { page } => {
-            let result = get(&format!("/locks?{}", page.query()));
+        Cmd::Locks { page, global } => {
+            let resource = if global { "global-locks" } else { "locks" };
+            let result = get(&format!("/{resource}?{}", page.query()));
             if output_json(&result) {
                 return;
             }
             for l in page_items(&result) {
-                if item_truncated(l, &format!("acom lock read {}", l["id"])) {
+                if item_truncated(
+                    l,
+                    &format!(
+                        "acom lock read {}{}",
+                        l["id"],
+                        if global { " --global" } else { "" }
+                    ),
+                ) {
                     continue;
                 }
                 println!(
@@ -3672,7 +3722,10 @@ fn main() {
                     Some(h) => {
                         let mut s = format!(
                             "    held by agent {h} \"{}\" since {}",
-                            l["holder_name"].as_str().unwrap_or(""),
+                            l["holder_project"]
+                                .as_str()
+                                .or_else(|| l["holder_name"].as_str())
+                                .unwrap_or(""),
                             t(&l["acquired_at"])
                         );
                         if l["holder_stopping"] == true {
@@ -3693,7 +3746,15 @@ fn main() {
                     println!("    queue: {}", q.join(", "));
                 }
             }
-            page_hint(&result, &page, "acom locks");
+            page_hint(
+                &result,
+                &page,
+                if global {
+                    "acom locks --global"
+                } else {
+                    "acom locks"
+                },
+            );
         }
         Cmd::Activity {
             id,
@@ -3810,16 +3871,45 @@ fn main() {
             println!("{}", get(&format!("/agents/{id}/log?{query}")));
         }
         Cmd::Lock { cmd } => match cmd {
-            LockCmd::Read { id, record } => {
-                let result = get(&format!("/locks/{id}?{}", record.query()));
-                if !record_output(&result, &record, &format!("acom lock read {id}")) {
+            LockCmd::Read { id, record, global } => {
+                let resource = if global { "global-locks" } else { "locks" };
+                let result = get(&format!("/{resource}/{id}?{}", record.query()));
+                if !record_output(
+                    &result,
+                    &record,
+                    &format!(
+                        "acom lock read {id}{}",
+                        if global { " --global" } else { "" }
+                    ),
+                ) {
                     println!("{result}");
                 }
             }
-            LockCmd::New { name, about } => {
+            LockCmd::New {
+                name,
+                about,
+                global,
+                projects,
+                max_ttl,
+            } => {
                 let mut b = json!({ "name": name, "about": about });
                 if let Some(id) = my_id() {
                     b["agent"] = json!(id);
+                }
+                if global {
+                    if my_id().is_some() {
+                        die("only the project owner can create a global lock");
+                    }
+                    b["global"] = json!(true);
+                    let scope = projects.unwrap();
+                    b["projects"] = if scope == "all" {
+                        json!("all")
+                    } else {
+                        json!(scope.split(',').map(str::trim).collect::<Vec<_>>())
+                    };
+                    if let Some(ttl) = max_ttl {
+                        b["max_ttl"] = json!(duration(&ttl));
+                    }
                 }
                 let result = post("/locks", b);
                 if output_json(&result) {
@@ -3827,9 +3917,14 @@ fn main() {
                 }
                 println!("created lock {}", short_label(&name));
             }
-            LockCmd::Acquire { name, wait, ttl } => {
+            LockCmd::Acquire {
+                name,
+                wait,
+                ttl,
+                global,
+            } => {
                 let b = json!({
-                    "agent": me(), "name": name,
+                    "agent": me(), "name": name,"global":global,
                     "wait": wait.as_deref().map(duration).unwrap_or(0),
                     "ttl": ttl.as_deref().map(duration),
                 });
@@ -3844,15 +3939,22 @@ fn main() {
                         .unwrap_or("lock operation completed; see the full saved receipt")
                 );
             }
-            LockCmd::Release { name } => {
-                let result = post("/locks/release", json!({ "agent": me(), "name": name }));
+            LockCmd::Release { name, global } => {
+                let result = post(
+                    "/locks/release",
+                    json!({ "agent": me(), "name": name,"global":global }),
+                );
                 if output_json(&result) {
                     return;
                 }
                 println!("released {}", short_label(&name));
             }
-            LockCmd::Free { name } => {
-                let result = post("/locks/free", user_body(json!({ "name": name })));
+            LockCmd::Free { name, global } => {
+                let mut body = user_body(json!({"name":name}));
+                if global {
+                    body["global"] = json!(true);
+                }
+                let result = post("/locks/free", body);
                 if output_json(&result) {
                     return;
                 }

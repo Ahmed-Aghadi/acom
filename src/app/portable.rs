@@ -223,8 +223,11 @@ pub(crate) fn prepare_import(
         UPDATE agent_retries SET handled=1,blocked='Imported snapshot; recovery is suspended until an explicit owner action';
         DELETE FROM agent_continuations; DELETE FROM agent_handoffs; DELETE FROM agent_starts;
         DELETE FROM active_recording_origin;
+        UPDATE subscription_updates SET delivered=1 WHERE delivered=0 AND subscription IN
+            (SELECT id FROM subscriptions WHERE json_extract(watch,'$.lock.global')=1);
+        DELETE FROM wait_watch_cursors WHERE json_extract(filter,'$.lock.global')=1;
         DELETE FROM subscription_starts; DELETE FROM agent_quota_blocks;
-        UPDATE subscriptions SET state='canceled',completed_at=unixepoch(),completion=json_object('kind','canceled','summary','imported snapshot') WHERE mode='once' AND state='active';")?;
+        UPDATE subscriptions SET state='canceled',completed_at=unixepoch(),completion=json_object('kind','canceled','summary','imported snapshot') WHERE (mode='once' OR json_extract(watch,'$.lock.global')=1) AND state='active';")?;
     for agent in rows(
         &transaction,
         "SELECT id FROM agents WHERE state<>'replaced'",

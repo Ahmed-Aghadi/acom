@@ -217,6 +217,12 @@
     th, td { padding: 12px 16px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
     th { background: var(--surface); color: var(--muted); font-size: 12px; font-weight: 500; }
     tr:last-child td { border-bottom: 0; }
+    #global-lock-panel { border-top: 1px solid var(--line); padding: 12px 16px; }
+    #global-lock-panel summary { width: fit-content; cursor: pointer; }
+    .global-lock-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 0; }
+    .global-lock-row > div { min-width: 0; overflow-wrap: anywhere; }
+    .global-lock-row .meta { white-space: normal; }
+    .global-lock-row button { flex: none; }
     #locks { overflow-x: auto; }
     #locks table { min-width: 640px; }
     .activity { max-height: 600px; overflow: auto; }
@@ -619,9 +625,14 @@
             <button class="small" data-more="agentBrowser" hidden>Load more agents</button>
           </section>
           <section class="panel">
-            <div class="panel-head"><h2>Shared locks</h2><span class="count" id="lock-count"></span><span class="panel-caption">Advisory coordination</span></div>
+            <div class="panel-head"><h2>Locks</h2><span class="count" id="lock-count"></span><span class="panel-caption">Advisory coordination</span></div>
             <div id="locks"></div>
             <button class="small" data-more="locks" hidden>Load more locks</button>
+            <details id="global-lock-panel"><summary>Cross-project locks</summary>
+              <div id="global-lock-list" aria-live="polite"></div>
+              <button type="button" class="small" data-more="global-locks" hidden>Load more shared locks</button>
+              <button type="button" class="small" id="new-global-lock">Create shared lock</button>
+            </details>
           </section>
         </div>
         <section class="panel">
@@ -668,6 +679,18 @@
     </div>
   </div>
 
+  <dialog id="global-lock-dialog" aria-labelledby="global-lock-title"><form id="global-lock-form">
+    <h2 id="global-lock-title">Create a cross-project lock</h2>
+    <label>Name<input name="name" required maxlength="256"></label>
+    <label>Purpose<input name="about" required maxlength="2048"></label>
+    <label>Maximum lease (seconds)<input type="number" name="ttl" value="900" min="1" max="4294967295" step="1" required></label>
+    <fieldset><legend>Projects with access</legend>
+      <label><input type="checkbox" name="all"> All current and future projects</label>
+      <div id="lock-project-options" class="member-list"></div>
+      <button type="button" id="more-lock-projects" class="small">Load more projects</button>
+    </fieldset>
+    <div class="dialog-actions"><button type="submit">Create lock</button></div>
+  </form></dialog>
   <dialog id="launch-dialog" aria-labelledby="launch-title">
     <form method="dialog" id="launch-form">
       <h2 id="launch-title">Launch agent</h2>
@@ -1005,7 +1028,7 @@
     }
     function scopedPath(path, project) {
       const url=new URL(path,location.href);
-      if (!/^\/(agents|threads|messages|locks|activity|history|notices|subscriptions|settings|agent-config|drafts|metrics)(\/|\?|$)/.test(url.pathname)) return path;
+      if (!/^\/(agents|threads|messages|locks|global-locks|activity|history|notices|subscriptions|settings|agent-config|drafts|metrics)(\/|\?|$)/.test(url.pathname)) return path;
       project??=url.searchParams.get('project')??state.selectedProject;
       url.searchParams.delete('project');
       return projectPath(url.pathname+url.search,project);
@@ -1196,12 +1219,12 @@
     }
     function collectionPath(key, project = state.selectedProject) {
       const path=key==='agentBrowser' ? query('/agents',{category:state.agentFilter,search:state.agentSearch}) : key==='threads' ? query('/threads',{sort:state.threadSort,category:state.threadFilter,...state.threadListFilter}) : `/${key}`;
-      return ['agents','agentBrowser','threads','locks','activity'].includes(key)&&project ? projectPath(path,project) : path;
+      return ['agents','agentBrowser','threads','locks','global-locks','activity'].includes(key)&&project ? projectPath(path,project) : path;
     }
     async function loadCollection(key, more = false) {
       if (key === 'agentBrowser' && !await agentQuery()) return;
       const scope = collectionPath(key), page = state.pages[key] ||= {scope, items:[], loaded:0};
-      if (['agents','agentBrowser','threads','locks','activity'].includes(key)&&!state.selectedProject) {
+      if (['agents','agentBrowser','threads','locks','global-locks','activity'].includes(key)&&!state.selectedProject) {
         Object.assign(page,{scope,items:[],loaded:0,revision:'none',total:0,project_total:0,counts:{all:0,active:0,attention:0,finished:0,working:0,idle:0,paused:0,crashed:0,done:0,closed:0,replaced:0},has_more:false});
         state[key]=[];return;
       }
@@ -1337,7 +1360,7 @@
           state.overviewRevision = overview.revision;
           state.revisions = overview.revisions;
         }
-        const collections = ['projects','configs','agents','threads','locks','activity',...(!agentSearchTimer ? ['agentBrowser'] : [])];
+        const collections = ['projects','configs','agents','threads','locks','activity',...($('#global-lock-panel').open ? ['global-locks'] : []),...(!agentSearchTimer ? ['agentBrowser'] : [])];
         const results = await Promise.allSettled(collections.map(key => loadCollection(key)));
         panelErrors = results.flatMap((result,index)=>result.status === 'rejected' ? [`${collections[index] === 'agentBrowser' ? 'agent results' : collections[index]}: ${result.reason.message}`] : []);
         if (request !== state.overviewRequest) return;
@@ -1479,9 +1502,9 @@
         ['Active agents',active,total == null ? 'Checking project totals' : `${fmt(total)} agents in this project`,''],
         ['Needs attention',attention,attention == null ? 'Checking project totals' : attention ? 'Paused, failed or waiting agents' : 'No agents need attention','attention'],
         ['Unread messages',project?.unread ?? 0,'Conversations you have joined',''],
-        ['Locks held',held,partialLocks ? 'In loaded locks · load more below' : `${fmt(lockTotal)} shared lock${lockTotal === 1 ? '' : 's'}`,''],
+        ['Project locks held',held,partialLocks ? 'In loaded locks · load more below' : `${fmt(lockTotal)} project lock${lockTotal === 1 ? '' : 's'}`,''],
       ];
-      setHTML($('#workspace-stats'), metrics.map(([label,value,note,kind]) => `<div class="stat ${kind}"><div class="stat-label">${label}</div><div class="stat-value">${value == null ? '—' : fmt(value)}${label === 'Locks held' && partialLocks ? '+' : ''}</div><div class="stat-note">${note}</div></div>`).join(''));
+      setHTML($('#workspace-stats'), metrics.map(([label,value,note,kind]) => `<div class="stat ${kind}"><div class="stat-label">${label}</div><div class="stat-value">${value == null ? '—' : fmt(value)}${label === 'Project locks held' && partialLocks ? '+' : ''}</div><div class="stat-note">${note}</div></div>`).join(''));
     }
     function renderRestartResume() {
       const project = state.project?.id === state.selectedProject ? state.project : null;
@@ -1868,7 +1891,18 @@
     }
 
     function renderLocks() {
-      setText($('#lock-count'), `${state.pages.locks?.total ?? state.locks.length} total`);
+      $('#new-global-lock').disabled = !state.selectedProject;
+      if ($('#global-lock-panel').open) {
+        const page = state.pages['global-locks'];
+        const current = page?.scope===collectionPath('global-locks') && page.revision;
+        const name = id => state.projects.find(p=>p.id===id)?.name || id;
+        const items = current ? page.items : [];
+        setHTML($('#global-lock-list'), items.length ? items.map(l=>l.truncated
+          ? `<p><button class="small" data-record="global-locks" data-record-id="${l.id}">Read shared lock #${l.id}</button></p>`
+          : `<div class="global-lock-row"><div><strong>${esc(l.name)}</strong> · ${esc(l.about)}<div class="meta">${l.holder ? `Held by #${l.holder} in ${esc(name(l.holder_project))} · expires ${when(l.expires_at)}` : 'Available'} · Maximum lease ${fmt(l.max_ttl)}s · ${l.project_count==null?'All projects':`${fmt(l.project_count)} project${l.project_count===1?'':'s'}`}</div></div>${l.holder ? `<button class="small danger" data-action="free-global-lock" data-name="${esc(l.name)}">Free</button>` : ''}</div>`).join('') : `<p class="meta">${current?'No cross-project locks available to this project.':'Loading…'}</p>`);
+      }
+      const localCount = state.pages.locks?.total ?? state.locks.length;
+      setText($('#lock-count'), `${localCount} project lock${localCount === 1 ? '' : 's'}`);
       if (!state.locks.length) { setHTML($('#locks'), emptyState('lock', 'No locks', 'Agents create locks when they need exclusive access to shared work.')); return; }
       setHTML($('#locks'), `<table><thead><tr><th>Name</th><th>Purpose</th><th>Holder</th><th>Since</th><th>Expires</th><th></th></tr></thead><tbody>${state.locks.map(l => l.truncated ? `<tr><td colspan="6">Lock #${l.id}${l.holder_stopping ? ' · Releasing after stop' : ''} · Details exceed the preview budget. <button type="button" class="small" data-record="locks" data-record-id="${l.id}">Load full lock</button></td></tr>` : `<tr>
         <td><code>${esc(l.name)}</code></td><td>${esc(l.about)}</td>
@@ -2517,6 +2551,7 @@
     function subscriptionCondition(item) {
       const watch = item.watch || {}, parts = [];
       if (watch.agents) parts.push(`${watch.agents === 'all' ? 'all project agents' : `agents ${watch.agents.map(id=>`#${id}`).join(', ')}`} · ${watch.states?.length ? `states: ${watch.states.join(', ')}` : 'state changes'}${watch.status_text ? ' · status text' : ''}`);
+      if (watch.lock) parts.push(`${watch.lock.global?'Global lock':'Project lock'} ${watch.lock.name} available`);
       if (watch.usage) { const usage=watch.usage, condition=usage.condition==='reset-due' ? 'estimated reset due (unconfirmed)' : `${usage.condition} ${usage.percent}%`; parts.push(`${usage.provider} / ${usage.window}: ${condition}`); }
       if (!parts.length) parts.push(item.mode === 'once' ? 'Own notifications' : 'Event subscription');
       return parts.join(' · ');
@@ -3553,6 +3588,8 @@
           await refreshAgentDetails();
         } else if (['pause','keep-paused','resume','close','reopen'].includes(action.dataset.action)) {
           await agentTransition(action, id);
+        } else if (action.dataset.action === 'free-global-lock') {
+          if (confirm(`Free shared lock “${action.dataset.name}” for all participating projects?`)) await mutate('/locks/free',{global:true,name:action.dataset.name});
         } else if (action.dataset.action === 'free-lock') {
           if (state.locks.find(lock => lock.name === action.dataset.name)?.holder_stopping) return;
           if (confirm(`Free lock “${action.dataset.name}”?`)) await mutate('/locks/free', { project: state.selectedProject, name: action.dataset.name });
@@ -3587,6 +3624,40 @@
 
     $('#launch-harness').addEventListener('change', setLaunchChoices);
     $('#launch-model').addEventListener('change', () => { showCustom($('#launch-model'), $('#launch-custom-row')); setLaunchEfforts(); showModelWarning(); });
+    $('#global-lock-panel').addEventListener('toggle', async event => {
+      if (!event.target.open) return;
+      renderLocks();
+      try { await loadCollection('global-locks'); renderLocks(); } catch (error) { toast(error.message,true); }
+    });
+    const sharedForm=$('#global-lock-form');
+    function lockProjectChoices() {
+      const selected=new Set([...sharedForm.querySelectorAll('[name=project]:checked')].map(input=>input.value));
+      const project=sharedForm.dataset.project;
+      setHTML($('#lock-project-options'),state.projects.map(p=>`<label><input type="checkbox" name="project" value="${esc(p.id)}" ${p.id===project||selected.has(p.id)?'checked':''} ${p.id===project?'disabled':''}> ${esc(p.name)}${p.id===project?' (this project)':''}</label>`).join(''));
+      $('#lock-project-options').hidden=sharedForm.elements.all.checked;
+      $('#more-lock-projects').hidden=sharedForm.elements.all.checked||!state.pages.projects?.has_more;
+    }
+    $('#new-global-lock').onclick=()=>{
+      sharedForm.reset();
+      clearContent($('#lock-project-options'));
+      sharedForm.dataset.project=state.selectedProject;
+      lockProjectChoices();
+      openDialog($('#global-lock-dialog'));
+    };
+    sharedForm.elements.all.onchange=lockProjectChoices;
+    $('#more-lock-projects').onclick=async()=>{try { await loadCollection('projects',true); lockProjectChoices(); } catch(error) { toast(error.message,true); }};
+    sharedForm.onsubmit=async event=>{
+      event.preventDefault();
+      const project=sharedForm.dataset.project, submit=sharedForm.querySelector('[type=submit]');
+      const data=new FormData(sharedForm);
+      const projects=data.has('all')?'all':[project,...data.getAll('project')];
+      submit.disabled=true;
+      try {
+        await mutate('/locks',{project,global:true,name:data.get('name'),about:data.get('about'),max_ttl:Number(data.get('ttl')),projects},project);
+        $('#global-lock-dialog').close(); toast('Shared lock created.');
+      } catch(error) { toast(error.message,true); } finally { submit.disabled=false; }
+    };
+
     $('#launch-project-select').addEventListener('change', setLaunchProject);
     async function setLaunchProject() {
       const project=$('#launch-project-select').value;
@@ -3630,7 +3701,7 @@
       state.overviewRevision = null; state.settingsRevision = null;
       state.project = state.projects.find(p => p.id === state.selectedProject);
       clearTimeout(agentSearchTimer); agentSearchTimer = null; state.agentCounts = null;
-      for (const key of ['agents', 'agentBrowser', 'threads', 'locks', 'activity']) state[key] = [];
+      for (const key of ['agents', 'agentBrowser', 'threads', 'locks', 'global-locks', 'activity']) state[key] = [];
       resetThread(); const navigation=$('#settings-jump'); navigation.remove(); $('#settings-form').replaceChildren(navigation); render(); await refresh();
     });
     $('#remove-project').addEventListener('click', async () => {

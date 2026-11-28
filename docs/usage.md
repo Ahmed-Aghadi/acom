@@ -6,7 +6,7 @@
 
 ## Projects and settings
 
-A project is a folder. Agents run in their project's folder, and only see that project's agents, threads and locks. Each project has its own settings: limits, models, permissions and rules. New projects use the built-in **Default** config, which cannot be edited, renamed or removed. Copy it to a named config or the project's **Custom** settings to make changes. Saved configs can be reused; editing a shared config shows which projects it affects. Settings shows the **applied configuration** separately from your selection. **Apply configuration** applies a pending selection; edited settings use **Save shared configuration** or **Save project settings**. The action is enabled only for an actual change. Editing and saving wait while a selected config loads; a failed load preserves the previous draft. Reverting changes disables the action again. Selecting a config isn't an edit; discard confirmation is only for changed settings. There's no cap across projects.
+A project is a folder. Agents run in their project's folder, and see that project's agents, threads, locks and any global locks shared with it. Each project has its own settings: limits, models, permissions and rules. New projects use the built-in **Default** config, which cannot be edited, renamed or removed. Copy it to a named config or the project's **Custom** settings to make changes. Saved configs can be reused; editing a shared config shows which projects it affects. Settings shows the **applied configuration** separately from your selection. **Apply configuration** applies a pending selection; edited settings use **Save shared configuration** or **Save project settings**. The action is enabled only for an actual change. Editing and saving wait while a selected config loads; a failed load preserves the previous draft. Reverting changes disables the action again. Selecting a config isn't an edit; discard confirmation is only for changed settings. There's no cap across projects.
 
 Add a project in the UI, with `acom project add [path]`, or just run `acom launch` inside the folder: it's added the first time. The folder browser starts at Home, shows files and folders, and can create a folder; exact-path entry remains available. Your own `acom` commands act on the project the current folder is in; `acom projects` lists them all.
 
@@ -59,7 +59,7 @@ acom watch --after EVENT_ID --agents all --states crashed,done --timeout 5m
 acom watch --after EVENT_ID --messages --thread 3 --timeout 5m
 ```
 
-With no filters, `watch` observes lifecycle changes and messages. `--agents` and `--states` narrow lifecycle events; `--status-text` also includes descriptive status changes. `--messages` or `--thread` select messages. Lifecycle and message selections combine with OR. Events describe transitions, so a crash is visible even if recovery has already changed the current state. Message events contain IDs; use `acom read MESSAGE_ID` for text.
+With no filters, `watch` observes lifecycle changes and messages. `--agents` and `--states` narrow lifecycle events; `--status-text` also includes descriptive status changes. `--messages` or `--thread` select messages. `--lock NAME` observes a lock becoming available (add `--global` for a cross-project lock). These filters combine with OR. Events describe transitions, so a crash is visible even if recovery has already changed the current state. Message events contain IDs; use `acom read MESSAGE_ID` for text.
 
 A fresh watch starts now. `--after 0` replays retained history, while a returned `cursor` resumes the same project and filters. The command returns one bounded page on events or timeout, including `has_more`, `cursor` and `timed_out`. Continue with that cursor; a smaller limit does not skip later matches. Oversized events are explicit stubs readable through `acom history ID`. Timeout is 0s–1h, default 60s. The CLI polls once per second while waiting, without changing message read/handled marks or acknowledging agent notifications. It is separate from agents’ `wait`/`subscribe` commands.
 
@@ -220,6 +220,18 @@ Usage soft thresholds warn without forcibly stopping work. After a fresh below-s
 Settings → Locks & behavior → Locks requires a maximum lock TTL in seconds (default 900 / 15 minutes). Every acquisition or renewal expires: omitted `--ttl` uses the maximum, and larger or nonpositive TTLs are rejected. Lowering it shortens existing oversized leases and notifies their holders; increasing it doesn't extend them. Agents may renew. Every pause releases locks after the old worker and its owned tools stop; during that brief stopping phase, reservations cannot be freed or reassigned, even if their TTL expires. Resume requires acquiring any needed locks again. Ordinary expiry frees the lock but does not stop the agent or its commands.
 
 Claude's five-hour, weekly and weekly Fable limits are separate, with all readings visible in the top bar. The general windows can pause any Claude agent; Fable's window only pauses Fable models. Unknown isn't zero: an omitted optional Fable or Codex window keeps its last confirmed reading and timestamp.
+
+### Share a resource across projects
+
+In Overview, expand **Cross-project locks** and choose **Create shared lock**. Select the participating projects, or all current and future projects. From a participating project the equivalent command is:
+
+```sh
+acom lock new test-device --global --projects UUID1,UUID2 --about "Exclusive device access" --max-ttl 15m
+```
+
+Include the current project in the list. `acom locks --global` lists visible resources and identifies the holder by project and agent. `acom lock free NAME --global` lets the user release it. The project and resource TTL ceilings both apply. One server coordinates the leases. The holder must finish or stop any remote work before releasing the device.
+
+Agents can use `acom subscribe --lock NAME [--global]` while doing other work, or `acom wait --idle --timeout 1h --lock NAME [--global]` for a one-shot wake. Availability may change before they acquire. In your own shell, `acom watch --lock NAME [--global] --timeout 10m` returns immediately if free, or on a release. Supply its `--after` cursor to watch subsequent releases.
 
 ## Models and self-configuration
 

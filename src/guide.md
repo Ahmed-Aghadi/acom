@@ -110,12 +110,13 @@ A `truncated` stub has not delivered full content. Read by ID (`read`, `agent`, 
 
 ## Locks
 
-A lock is a named, single-holder project reservation for agreed work/resources. It is **cooperative**, not write enforcement: acom does not stop other agents editing files. Agree on a name/purpose and reuse it, rather than create different locks for the same resource. Unrelated work needs no lock.
+A lock is a named, single-holder reservation for agreed work/resources. It is **cooperative**, not write enforcement: acom does not stop other agents editing files. Agree on a name/purpose and reuse it, rather than create different locks for the same resource. Unrelated work needs no lock.
 
-`acom locks` lists purposes, holders and expiry; `acom lock new <name> --about "<purpose>"` creates without acquiring.
+`acom locks` lists purposes, holders and expiry; `acom lock new <name> --about "<purpose>"` creates a project lock without acquiring it. For an owner-configured resource shared by projects on this server, use `acom locks --global` and include `--global` when reading, acquiring, releasing or watching it.
 
 - `acom lock acquire <name>` takes it if free or fails naming its holder; `--wait 90s` queues first-come-first-served. Keep the wait below your shell tool's timeout. When several locks are needed, agree on a consistent acquisition order to avoid circular waits.
-- Each acquisition/renewal expires. Omitted `--ttl` uses the project's maximum (`acom limits`, default 900s); `--ttl <duration>` must be positive and no greater. The response shows expiry. Reacquiring while held renews from now; specify a shorter TTL again if wanted. Lowering the maximum shortens oversized leases and notifies holders; increasing it does not extend them.
+- To keep working while waiting, use `acom subscribe --lock <name>` (add `--global` for a shared lock). It reports an already-free lock and subsequent releases. End your turn normally to wake from idle. For one notification or a deadline, use `acom wait --idle --lock <name> --timeout <duration>`. An alert reserves nothing. Acquire successfully before using the resource, and cancel a persistent watch when finished.
+- Each acquisition/renewal expires. Omitted `--ttl` uses the project's maximum (`acom limits`, default 900s), capped by the global lock's own maximum when applicable; `--ttl <duration>` must be positive and no greater. The response shows expiry. Reacquiring while held renews from now; specify a shorter TTL again if wanted. Lowering the maximum shortens oversized leases and notifies holders; increasing it does not extend them.
 - `acom lock release <name>` releases yours; do so when protected work ends. Expiry releases the lock **without stopping your work**. Renew before expiry; after losing it, stop protected work and reacquire before continuing.
 - Every pause, including restart interruption, stops old commands/background tools before releasing locks. They do not transfer on replacement or return on resume. Check ownership after interruptions and reacquire before protected work.
 

@@ -459,6 +459,13 @@ fn wait_options(b: &Value) -> R<WaitOptions> {
         })
         .transpose()?;
     Ok(WaitOptions {
+        lock: b
+            .get("lock")
+            .map(|v| {
+                serde_json::from_value(v.clone())
+                    .map_err(|_| bad("lock requires a name and optional boolean global"))
+            })
+            .transpose()?,
         agents,
         states,
         status_text: boolean(b, "status_text", false)?,
@@ -498,7 +505,7 @@ fn id(seg: &str) -> R<i64> {
 fn validate_request(method: &str, p: &[&str], q: &Query, b: &Value) -> R<()> {
     const PAGE: &str = "before after through revision since limit max_bytes";
     const RECORD: &str = "offset version max_bytes";
-    const WATCH: &str = "agents states status_text after usage";
+    const WATCH: &str = "agents states status_text after usage lock";
     const LAUNCH: &str = "task harness model effort name group force done ack_crashes";
     let (body, query, extra) = match (method, p) {
         ("GET", []) => ("", "project thread message", ""),
@@ -515,7 +522,9 @@ fn validate_request(method: &str, p: &[&str], q: &Query, b: &Value) -> R<()> {
         ) => ("", "", ""),
         ("GET", ["models"] | ["catalog"] | ["agents", _, "project"]) => ("", "", ""),
         ("GET", ["overview"]) => ("", "project since", RECORD),
-        ("GET", ["settings"] | ["limits"] | ["locks", _]) => ("", "project", RECORD),
+        ("GET", ["settings"] | ["limits"] | ["locks", _] | ["global-locks", _]) => {
+            ("", "project", RECORD)
+        }
         ("GET", ["global-settings"]) => ("", "", RECORD),
         ("PUT", ["global-settings"]) => ("settings via", "", ""),
         ("GET", ["storage"]) => ("", "project", ""),
@@ -562,7 +571,7 @@ fn validate_request(method: &str, p: &[&str], q: &Query, b: &Value) -> R<()> {
             "",
         ),
         ("GET", ["inbox", _]) => ("", "mark", PAGE),
-        ("GET", ["locks"]) => ("", "project", PAGE),
+        ("GET", ["locks"] | ["global-locks"]) => ("", "project", PAGE),
         ("GET", ["activity"]) => ("", "project agent", PAGE),
         ("GET", ["activity", _]) => ("", "project agent", RECORD),
         ("GET", ["history"]) => (
@@ -573,7 +582,7 @@ fn validate_request(method: &str, p: &[&str], q: &Query, b: &Value) -> R<()> {
         ("GET", ["history", _]) => ("", "project viewer", RECORD),
         ("GET", ["watch"]) => (
             "",
-            "project viewer agents states lifecycle status_text messages thread after limit max_bytes",
+            "project viewer agents states lifecycle status_text messages thread after limit max_bytes lock global",
             "",
         ),
         ("POST", ["agent-config"]) => ("id agent model effort continuation ack_crashes", "", ""),
@@ -614,8 +623,8 @@ fn validate_request(method: &str, p: &[&str], q: &Query, b: &Value) -> R<()> {
         ("POST", ["messages"]) => ("agent thread text", "", ""),
         ("POST", ["marks"]) => ("agent ids mark", "", ""),
         ("POST", ["locks"]) => ("agent project name about", "", ""),
-        ("POST", ["locks", "acquire"]) => ("agent name wait ttl", "", ""),
-        ("POST", ["locks", "release"]) => ("agent name", "", ""),
+        ("POST", ["locks", "acquire"]) => ("agent name wait ttl global", "", ""),
+        ("POST", ["locks", "release"]) => ("agent name global", "", ""),
         ("POST", ["locks", "free"]) => ("project name via", "", ""),
         ("POST", ["configs"]) | ("PUT", ["configs", _]) => ("name settings via", "", ""),
         ("PUT", ["projects", _, "config"]) => ("config custom via", "", ""),
@@ -729,6 +738,8 @@ fn validate_body_value(method: &str, p: &[&str], key: &str, value: &Value) -> R<
         "id" | "project" | "thread" | "owner" | "delivery_id" | "config" => {
             value.as_i64().is_some_and(|n| n > 0)
         }
+        "lock" if matches!(p, ["wait", _] | ["subscriptions"]) => value.is_object(),
+        "global" => value.is_boolean(),
         "timeout" | "wait" => value.as_u64().is_some(),
         "ttl" => value.as_u64().is_some_and(|n| n > 0),
         "force" | "done" | "ack_crashes" | "private" | "joinable" | "include_user" | "joined"
@@ -784,7 +795,9 @@ fn validate_query_value(p: &[&str], key: &str, value: &str) -> R<()> {
         "max_bytes" => (512..=65536).contains(&number()?),
         "before" | "after" if p != ["folders"] => number()? >= 0,
         "hidden" => matches!(value, "0" | "1"),
-        "lifecycle" | "status_text" | "messages" if p == ["watch"] => matches!(value, "0" | "1"),
+        "global" | "lifecycle" | "status_text" | "messages" if p == ["watch"] => {
+            matches!(value, "0" | "1")
+        }
         "category" if p == ["threads"] => matches!(value, "all" | "mine" | "unread" | "agents"),
         "category" => {
             matches!(value, "all" | "active" | "attention" | "finished")
@@ -1272,6 +1285,8 @@ fn route(app: &Arc<App>, method: &str, p: &[&str], q: &Query, b: &Value) -> R<Re
         }
 
         // locks
+        ("GET", ["global-locks"]) => J(app.shared_locks_page(page(q)?)?),
+        ("GET", ["global-locks", l]) => J(record(app, app.shared_lock_view(id(l)?)?, q)?),
         ("GET", ["locks"]) => J(app.locks_page(q.int("project")?, page(q)?)?),
         ("GET", ["locks", l]) => J(record(app, app.lock_view(id(l)?, q.int("project")?)?, q)?),
         ("POST", ["locks"]) => {
@@ -1300,10 +1315,21 @@ fn route(app: &Arc<App>, method: &str, p: &[&str], q: &Query, b: &Value) -> R<Re
                 })
                 .transpose()?
                 .unwrap_or(0);
-            J(json!({ "result": app.acquire(int(b, "agent")?, &text(b, "name")?, wait, ttl)? }))
+            let agent = int(b, "agent")?;
+            let name = text(b, "name")?;
+            let result = if boolean(b, "global", false)? {
+                app.acquire_shared(agent, &name, wait, ttl)?
+            } else {
+                app.acquire(agent, &name, wait, ttl)?
+            };
+            J(json!({"result":result}))
         }
         ("POST", ["locks", "release"]) => {
-            app.release(int(b, "agent")?, &text(b, "name")?)?;
+            if boolean(b, "global", false)? {
+                app.release_shared(int(b, "agent")?, &text(b, "name")?)?;
+            } else {
+                app.release(int(b, "agent")?, &text(b, "name")?)?;
+            }
             J(json!({}))
         }
         ("POST", ["locks", "free"]) => {
@@ -1335,16 +1361,29 @@ fn route(app: &Arc<App>, method: &str, p: &[&str], q: &Query, b: &Value) -> R<Re
                     "watch is an owner read; agents use wait or subscribe".into(),
                 ));
             }
+            if q.get("global").is_some() && q.get("lock").is_none() {
+                return Err(bad("global requires a lock"));
+            }
+            let lock = q.get("lock");
+            let lifecycle_default = lock.is_none()
+                || ["agents", "states", "status_text"]
+                    .iter()
+                    .any(|key| q.get(key).is_some());
+            let messages_default = lock.is_none() || q.get("thread").is_some();
             J(app.owner_watch(
                 q.int("project")?
                     .ok_or_else(|| bad("choose a project to watch"))?,
                 crate::app::OwnerWatch {
+                    lock: lock.map(|name| crate::app::LockWatch {
+                        name,
+                        global: q.get("global").as_deref() == Some("1"),
+                    }),
                     after: q.int("after")?,
                     agents: q.get("agents"),
                     states: q.get("states"),
-                    lifecycle: q.get("lifecycle").as_deref().unwrap_or("1") == "1",
+                    lifecycle: q.get("lifecycle").map_or(lifecycle_default, |v| v == "1"),
                     status_text: q.get("status_text").as_deref().unwrap_or("0") == "1",
-                    messages: q.get("messages").as_deref().unwrap_or("1") == "1",
+                    messages: q.get("messages").map_or(messages_default, |v| v == "1"),
                     thread: q.int("thread")?,
                     limit: q.int("limit")?.unwrap_or(50),
                     max_bytes: q.int("max_bytes")?.unwrap_or(16000),

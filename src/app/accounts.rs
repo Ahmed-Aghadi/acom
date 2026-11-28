@@ -20,6 +20,13 @@ CREATE TABLE IF NOT EXISTS global.usage_observations (
 CREATE TABLE IF NOT EXISTS global.account_events (
  id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, details TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS global.command_receipts(id INTEGER PRIMARY KEY AUTOINCREMENT,at INTEGER NOT NULL,response TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS global.shared_locks (
+ id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, about TEXT NOT NULL, projects TEXT,
+ max_ttl INTEGER NOT NULL, generation INTEGER NOT NULL DEFAULT 0, holder_project TEXT, holder INTEGER, acquired_at INTEGER, expires_at INTEGER);
+CREATE INDEX IF NOT EXISTS global.shared_lock_holders ON shared_locks(holder_project,holder);
+CREATE TABLE IF NOT EXISTS global.shared_lock_queue (
+ id INTEGER PRIMARY KEY AUTOINCREMENT, lock_id INTEGER NOT NULL, project TEXT NOT NULL, agent INTEGER NOT NULL, deadline INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS global.shared_queue_order ON shared_lock_queue(lock_id,id);
 CREATE TABLE IF NOT EXISTS global.config_uses(project TEXT PRIMARY KEY, config INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS global.view_revisions(name TEXT PRIMARY KEY,value INTEGER NOT NULL);
 PRAGMA global.application_id=1094929735;
@@ -27,6 +34,7 @@ PRAGMA global.user_version=1;
 ";
 
 pub(super) const TABLES: &[&str] = &[
+    "shared_locks",
     "configs",
     "config_uses",
     "usage",
@@ -150,6 +158,14 @@ pub(super) fn sync(st: &St) -> R<()> {
             let kind = event["kind"]
                 .as_str()
                 .ok_or_else(|| Fail(500, "missing account event kind".into()))?;
+            if kind == "shared-lock.available" {
+                let details = &event["details"];
+                if st.shared_visible(details["name"].as_str().unwrap_or(""))? {
+                    st.db.execute("INSERT INTO events(project,at,kind,actor,lock,details) VALUES(?1,?2,?3,'acom',?4,?5)",
+                        params![project,row["at"].as_i64(),kind,details["name"].as_str(),details.to_string()])?;
+                }
+                continue;
+            }
             if kind == "config.changed" {
                 let applied: bool = st.db.query_row("SELECT EXISTS(SELECT 1 FROM projects WHERE id=?1 AND config=?2 AND custom IS NULL)",params![project,event["details"]["config"].as_i64()],|r|r.get(0))?;
                 if applied {
