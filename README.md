@@ -42,7 +42,7 @@ Agent **Details** opens on its overview. Switch sections to inspect output, toke
 
 ![Agent details with separate sections for activity, usage, coordination and configuration](docs/images/agent.png)
 
-For an exclusive resource used by several projects, open **Overview → Cross-project locks → Create shared lock** and select the projects. Use `acom lock read "Test device" --global` to see who holds a named lock. Agents can subscribe to availability while doing other work. Use **Disable** before maintenance to block new claims and renewals while the current holder finishes. **Enable** returns the resource to service. [Lock commands and TTLs](docs/usage.md#share-a-resource-across-projects)
+For an exclusive resource used by several projects, open **Overview → Cross-project locks → Create shared lock** and choose who can use it. The default includes all current and future projects. **Edit project access** changes that selection later. Use `acom lock read "Test device" --global` to see who holds a named lock. Agents can subscribe to availability while doing other work. Use **Disable** before maintenance to block new claims and renewals while the current holder finishes. **Enable** returns the resource to service. [Lock commands and TTLs](docs/usage.md#share-a-resource-across-projects)
 
 ## Conversations
 

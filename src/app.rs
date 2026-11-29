@@ -4093,7 +4093,7 @@ impl App {
     pub fn wait_for(&self, id: i64, timeout: u64, options: WaitOptions) -> R<Value> {
         validate_wait_timeout(timeout, false)?;
         let mut st = self.lock();
-        st.agent(id)?;
+        let project = st.agent(id)?.project;
         let snapshot: (String, i64, Option<i64>) = st.db.query_row(
             "SELECT state,turns,pid FROM agents WHERE id=?1",
             [id],
@@ -4104,7 +4104,18 @@ impl App {
                 "wait requires a working turn and a running server",
             ));
         }
-        let watch = Self::normalize_watch(&st, id, &options)?;
+        let shared = options.lock.as_ref().filter(|lock| lock.global);
+        let (watch, mut access_cursor) = if shared.is_some() {
+            st.atomic(|st| {
+                accounts::catch_up(st)?;
+                Ok((
+                    Self::normalize_watch(st, id, &options)?,
+                    subscriptions::ceiling(st)?,
+                ))
+            })?
+        } else {
+            (Self::normalize_watch(&st, id, &options)?, 0)
+        };
         if st.waiting_updates.contains_key(&id) {
             return Err(conflict("another wait is already running for this agent"));
         }
@@ -4142,18 +4153,16 @@ impl App {
                 }
                 st.atomic(|st| {
                     subscriptions::process(st)?;
-                    if watch
-                        .as_ref()
-                        .and_then(|w| w.lock.as_ref())
-                        .is_some_and(|lock| lock.global)
-                    {
+                    let revoked = if let Some(lock) = shared {
                         accounts::catch_up(st)?;
-                    }
-                    let watched = watch
-                        .as_ref()
-                        .map(|watch| Self::watch_updates(st, id, watch, after))
-                        .transpose()?
-                        .unwrap_or_default();
+                        let revoked = subscriptions::shared_lock_revocation(st, project, &lock.name, access_cursor)?.is_some();
+                        access_cursor = subscriptions::ceiling(st)?;
+                        revoked.then(|| format!("[acom] Wait canceled: your project lost access to global lock {}.",lock.name))
+                    } else { None };
+                    let watched = match revoked {
+                        Some(text) => text,
+                        None => watch.as_ref().map(|w| Self::watch_updates(st,id,w,after)).transpose()?.unwrap_or_default(),
+                    };
                     if !watched.is_empty() {
                         subscriptions::foreground_updates(st, id, now())?;
                     }

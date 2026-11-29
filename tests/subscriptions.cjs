@@ -789,7 +789,7 @@ test('shared lock form, project selection and scoped list', {skip:process.env.AC
     const form=page.locator('#global-lock-form');
     await form.getByLabel('Name',{exact:true}).fill('Test device');
     await form.getByLabel('Purpose').fill('Application testing');
-    await form.locator(`[value="${other.id}"]`).check();
+    assert.equal(await form.getByLabel('All current and future projects').isChecked(),true);
     await form.getByRole('button',{name:'Create lock',exact:true}).click();
     await panel.getByText('Test device',{exact:true}).waitFor();
     await api('POST',`/p/${other.id}/locks/acquire`,{global:true,agent:8,name:'Test device'});
@@ -800,6 +800,26 @@ test('shared lock form, project selection and scoped list', {skip:process.env.AC
     const shared = await api('GET', `/p/${project.id}/global-locks/by-name?name=Test%20device`);
     assert.ok(shared.holder_project_label.startsWith(other.name+' · '));
     await panel.getByText(`Held by ${shared.holder_project_label} / agent #8`, {exact:false}).waitFor();
+    assert.equal(shared.projects,'all');
+    await panel.getByRole('button',{name:'Edit project access'}).click();
+    await form.getByRole('heading',{name:'Project access · Test device'}).waitFor();
+    await form.getByLabel('All current and future projects').uncheck();
+    const save=form.getByRole('button',{name:'Save access',exact:true});
+    await save.click();
+    await form.getByRole('alert').waitFor();
+    assert.match(await form.getByRole('alert').textContent(),/hold|held|release/i);
+    assert.equal((await api('GET',`/p/${project.id}/global-locks/${shared.id}`)).projects,'all');
+    await form.locator(`[value="${other.id}"]`).check();
+    for (const width of [1280,390]) {
+      await page.setViewportSize({width,height:800});
+      assert.ok(await form.evaluate(el=>el.scrollWidth<=el.clientWidth));
+      if(process.env.ACOM_LOCK_SCREENSHOTS) await form.locator('..').screenshot({path:path.join(process.env.ACOM_LOCK_SCREENSHOTS,`access-${width}.png`)});
+    }
+    await save.click();
+    await panel.getByText(/2 projects/).waitFor();
+    const edited=await api('GET',`/p/${project.id}/global-locks/${shared.id}`);
+    assert.deepEqual(edited.projects.sort(),[project.id,other.id].sort());
+    assert.equal(edited.holder,8);
     page.once('dialog',d=>d.accept());
     await panel.getByRole('button',{name:'Disable',exact:true}).click();
     await panel.getByText(`Disabled · Held by ${shared.holder_project_label} / agent #8`, {exact:false}).waitFor();
@@ -945,4 +965,53 @@ test('disabled project and shared locks preserve watches until an enabled lock b
     await run(['lock','release',name,...scope],1);
     assert.equal((await run(['watch','--lock',name,...scope,'--after',String(heldCursor),'--timeout','3s'])).events.length,1);
   }
+}));
+
+test('owner edits shared lock access without replacing the lock or reviving removed watches', async () => fixture(async ({cli,api,project,other,home,runs}) => {
+  const name='shared tablet', lock={name,global:true}, scopeRoute='/locks/access';
+  const run=async args=>{
+    const result=await cli(['--json',...args]);
+    assert.equal(result.status,0,result.stderr);
+    return JSON.parse(result.stdout);
+  };
+  const read=()=>run(['lock','read',name,'--global']);
+  const access=projects=>run(['lock','access',name,'--projects',projects]);
+  await run(['lock','new',name,'--global','--about','Testing']);
+  const original=await read();
+  assert.equal(original.projects,'all');
+  for(const projects of [[],null,'',{},[project.id,project.id],['invalid']]){
+    await api('POST',scopeRoute,{...lock,projects},400);
+  }
+  await api('POST',scopeRoute,{...lock,projects:[project.id],agent:1},400);
+  await api('POST',scopeRoute,{...lock,projects:[project.id],expected_projects:null},400);
+  await api('POST',scopeRoute,lock,400);
+  await api('POST',scopeRoute,{name,projects:'all'},400);
+  await api('POST',scopeRoute,{...lock,global:'true',projects:'all'},400);
+  assert.notEqual((await cli(['lock','access',name,'--projects','all'],1)).status,0);
+  assert.equal((await read()).projects,'all');
+
+  await api('POST',`/p/${other.id}/locks/acquire`,{...lock,agent:8});
+  const conflict=await api('POST',scopeRoute,{...lock,projects:[project.id]},409);
+  assert.match(conflict.error,/hold|held/i);
+  assert.equal((await read()).holder_project,other.id);
+  const agent=await api('POST','/agents',{project:project.id,harness:'codex',task:'HOLD_FIRST access cancellation fixture'});
+  await until(async()=>Boolean((await api('GET',`/agents/${agent.id}`)).session),'initial fake session');
+  const sub=await api('POST','/subscriptions',{agent:agent.id,lock});
+  fs.writeFileSync(path.join(home,`release-${agent.id}`),'');
+  await until(async()=>(await api('GET',`/agents/${agent.id}`)).state==='idle','first turn ends');
+  const narrowed=await access(other.id);
+  assert.deepEqual(narrowed,{changed:true,projects:[other.id]});
+  await api('GET',`/p/${project.id}/global-locks/${original.id}`,undefined,404);
+  const editFromOther=(projects,expected_projects)=>api('POST',`/p/${other.id}/locks/access`,{...lock,projects,expected_projects});
+  await editFromOther('all',[other.id]);
+  await api('POST',scopeRoute,{...lock,projects:[project.id,other.id],expected_projects:[other.id]},409);
+  await until(()=>runs(agent.id).length===2,'idle subscriber receives access cancellation');
+  assert.match(runs(agent.id)[1].prompt,/access.*(removed|revoked|withdrawn|lost)|lost access/i);
+  const canceled=await record(api,sub.id);
+  assert.equal(canceled.state,'canceled');
+  const restored=await read();
+  assert.equal(restored.id,original.id);
+  assert.equal(restored.projects,'all');
+  assert.equal(restored.holder_project,other.id);
+  assert.deepEqual(await access('all'),{changed:false,projects:'all'});
 }));

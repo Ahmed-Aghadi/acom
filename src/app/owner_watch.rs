@@ -65,11 +65,20 @@ impl App {
             .transpose()?;
         let mut st = self.lock();
         let read = |st: &St| -> R<Value> {
-            let available = q
-                .lock
-                .as_ref()
-                .map(|l| st.lock_available(project, l))
-                .transpose()?;
+            let revoked = match (q.lock.as_ref(), q.after) {
+                (Some(lock), Some(after)) if lock.global => {
+                    subscriptions::shared_lock_revocation(st, project, &lock.name, after)?
+                }
+                _ => None,
+            };
+            let available = if revoked.is_some() {
+                None
+            } else {
+                q.lock
+                    .as_ref()
+                    .map(|l| st.lock_available(project, l))
+                    .transpose()?
+            };
             st.project(project)?;
             if let Some(agents) = &agents {
                 for id in agents {
@@ -90,6 +99,8 @@ impl App {
                 [project],
                 |r| r.get(0),
             )?;
+            // Stop this watch at revocation. A continuation can see a later regrant.
+            let through = revoked.unwrap_or(through);
             let after = q.after.unwrap_or(through);
             if after > through {
                 return Err(conflict(
@@ -105,7 +116,7 @@ impl App {
                 (kind IN ('agent.state','agent.created') AND (?6 IS NULL OR coalesce(json_extract(details,'$.to'),json_extract(details,'$.state')) IN (SELECT value FROM json_each(?6))))
                 OR (?7 AND kind='agent.status')))
               OR (?8 AND kind='message.sent' AND (?9 IS NULL OR thread=?9))
-              OR (lock=?12 AND ((?13 AND kind='shared-lock.available') OR (NOT ?13 AND {local_available}))))
+              OR (lock=?12 AND ((?13 AND kind IN ('shared-lock.access-revoked','shared-lock.available')) OR (NOT ?13 AND {local_available}))))
              ORDER BY id LIMIT ?10", local_available=subscriptions::LOCAL_LOCK_AVAILABLE_EVENT),
             params![project, after, through, q.lifecycle,
                 agents.as_ref().map(|ids| json!(ids).to_string()),

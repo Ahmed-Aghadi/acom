@@ -19,6 +19,8 @@ CREATE TABLE IF NOT EXISTS global.usage_observations (
  resets_at INTEGER, at INTEGER NOT NULL, PRIMARY KEY(provider,win));
 CREATE TABLE IF NOT EXISTS global.account_events (
  id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, details TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS global.shared_lock_scope_events ON account_events(json_extract(details,'$.details.name'),id)
+ WHERE json_extract(details,'$.kind')='shared-lock.projects-changed';
 CREATE TABLE IF NOT EXISTS global.command_receipts(id INTEGER PRIMARY KEY AUTOINCREMENT,at INTEGER NOT NULL,response TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS global.shared_locks (
  id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, about TEXT NOT NULL, projects TEXT,
@@ -163,12 +165,42 @@ pub(super) fn sync(st: &St) -> R<()> {
             let kind = event["kind"]
                 .as_str()
                 .ok_or_else(|| Fail(500, "missing account event kind".into()))?;
+            if kind == "shared-lock.projects-changed" {
+                let details = &event["details"];
+                let name = details["name"]
+                    .as_str()
+                    .ok_or_else(|| Fail(500, "missing shared lock name".into()))?;
+                let member = |scope: &Value| {
+                    scope.is_null()
+                        || scope.as_array().is_some_and(|ids| {
+                            ids.iter().any(|v| v.as_str() == st.project_key.as_deref())
+                        })
+                };
+                let had_access = member(&details["previous"]);
+                let has_access = member(&details["projects"]);
+                if had_access || has_access {
+                    let kind = if has_access {
+                        "shared-lock.projects-changed"
+                    } else {
+                        "shared-lock.access-revoked"
+                    };
+                    st.db.execute("INSERT INTO events(project,at,kind,actor,lock,details) VALUES(?1,?2,?3,'user',?4,?5)",
+                        params![project,row["at"].as_i64(),kind,name,json!({"global":true}).to_string()])?;
+                    if !has_access {
+                        subscriptions::revoke_shared_lock(st, project, name)?;
+                    }
+                }
+                continue;
+            }
             if matches!(
                 kind,
                 "shared-lock.available" | "lock.disabled" | "lock.enabled"
             ) {
                 let details = &event["details"];
-                if st.shared_visible(details["name"].as_str().unwrap_or(""))? {
+                if st.shared_visible_at(
+                    details["name"].as_str().unwrap_or(""),
+                    row["id"].as_i64().unwrap(),
+                )? {
                     let holder = details["holder_project"]
                         .as_str()
                         .filter(|p| Some(*p) == st.project_key.as_deref())

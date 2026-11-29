@@ -473,6 +473,20 @@ impl Workspace {
         Err(conflict("could not allocate a unique project identity"))
     }
 
+    fn validate_lock_projects(&self, ids: &[String]) -> R<()> {
+        if ids.is_empty() || ids.len() > 200 {
+            return Err(bad("select all projects or 1–200 project IDs"));
+        }
+        let unique: std::collections::BTreeSet<_> = ids.iter().collect();
+        if unique.len() != ids.len() {
+            return Err(bad("duplicate project ID in lock access"));
+        }
+        for id in ids {
+            self.lookup(id)?;
+        }
+        Ok(())
+    }
+
     pub fn new_shared_lock(
         &self,
         project: &str,
@@ -487,12 +501,32 @@ impl Workspace {
             if !ids.iter().any(|id| id == project) {
                 return Err(bad("include the current project in the global lock scope"));
             }
-            for id in ids {
-                self.lookup(id)?;
-            }
+            self.validate_lock_projects(ids)?;
         }
         self.lookup(project)?
             .new_shared_lock(name, about, projects, max)
+    }
+
+    pub fn set_shared_lock_projects(
+        &self,
+        project: &str,
+        name: &str,
+        projects: Option<Vec<String>>,
+        expected: Option<Option<Vec<String>>>,
+    ) -> R<bool> {
+        let _guard = self.lifecycle();
+        self.require_running()?;
+        let engine = self.lookup(project)?;
+        if let Some(ids) = &projects {
+            self.validate_lock_projects(ids)?;
+        }
+        let changed = engine.set_shared_lock_projects(name, projects, expected)?;
+        if changed {
+            for (_, engine) in self.engines() {
+                engine.cv.notify_all();
+            }
+        }
+        Ok(changed)
     }
 
     pub fn set_shared_lock_enabled(
@@ -976,6 +1010,180 @@ mod tests {
                 .unwrap()["disabled"],
             true
         );
+    }
+
+    #[test]
+    fn shared_lock_access_edit_preserves_leases_and_cancels_only_removed_tickets() {
+        let fixture = Fixture::new();
+        let ws = fixture.open();
+        let add = |name| id(&ws.add(&fixture.project(name), "user").unwrap()).to_owned();
+        let a = add("alpha");
+        let b = add("beta");
+        let c = add("gamma");
+        let holder = ws.lookup(&a).unwrap();
+        let revoked = ws.lookup(&b).unwrap();
+        let retained = ws.lookup(&c).unwrap();
+        for engine in [&holder, &revoked, &retained] {
+            insert_idle(engine);
+            engine
+                .lock()
+                .db
+                .execute("UPDATE agents SET state='working'", [])
+                .unwrap();
+        }
+        ws.new_shared_lock(&a, "device", "Test", None, 60).unwrap();
+        holder.acquire_shared(1, "device", 0, None).unwrap();
+        let queue = |engine: &Arc<App>| {
+            let engine = Arc::clone(engine);
+            std::thread::spawn(move || engine.acquire_shared(1, "device", 20, None))
+        };
+        let removed_wait = queue(&revoked);
+        let kept_wait = queue(&retained);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while holder
+            .lock()
+            .db
+            .query_row("SELECT count(*) FROM global.shared_lock_queue", [], |r| {
+                r.get::<_, i64>(0)
+            })
+            .unwrap()
+            < 2
+        {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        let change = |scope, expected| ws.set_shared_lock_projects(&a, "device", scope, expected);
+        let request = Some(vec![c.clone(), a.clone()]);
+        let err = change(Some(vec![b.clone()]), None).unwrap_err();
+        assert!(err.1.contains("alpha") && err.1.contains("#1"));
+        holder
+            .lock()
+            .db
+            .execute_batch(
+                "CREATE TRIGGER global.fail_access_journal BEFORE INSERT ON account_events
+            WHEN json_extract(NEW.details,'$.kind')='shared-lock.projects-changed'
+            BEGIN SELECT RAISE(ABORT,'access journal failed'); END;",
+            )
+            .unwrap();
+        assert!(
+            change(request.clone(), None)
+                .unwrap_err()
+                .1
+                .contains("access journal failed")
+        );
+        assert_eq!(
+            holder
+                .lock()
+                .db
+                .query_row("SELECT count(*) FROM global.shared_lock_queue", [], |r| r
+                    .get::<_, i64>(
+                    0
+                ))
+                .unwrap(),
+            2
+        );
+        assert_eq!(
+            revoked
+                .shared_lock_view(crate::app::LockLookup::Name("device".into()))
+                .unwrap()["projects"],
+            "all"
+        );
+        holder
+            .lock()
+            .db
+            .execute_batch("DROP TRIGGER global.fail_access_journal")
+            .unwrap();
+        // Re-grant before the revoked waiter next sees the queue.
+        let waiting = revoked.lock();
+        assert!(change(request.clone(), Some(None)).unwrap());
+        assert!(!change(Some(vec![a.clone(), c.clone()]), Some(request.clone())).unwrap());
+        assert_eq!(change(None, Some(None)).unwrap_err().0, 409);
+        assert!(change(None, Some(request)).unwrap());
+        drop(waiting);
+        assert!(
+            removed_wait
+                .join()
+                .unwrap()
+                .unwrap_err()
+                .1
+                .contains("access was removed")
+        );
+        holder.release_shared(1, "device").unwrap();
+        assert!(kept_wait.join().unwrap().unwrap().contains("acquired"));
+        revoked.sync_accounts().unwrap();
+        assert_eq!(revoked.lock().db.query_row("SELECT count(*) FROM events WHERE kind='shared-lock.access-revoked' AND lock='device'",[],|r|r.get::<_,i64>(0)).unwrap(),1);
+        assert_eq!(
+            retained
+                .lock()
+                .db
+                .query_row(
+                    "SELECT count(*) FROM events WHERE kind='shared-lock.access-revoked'",
+                    [],
+                    |r| r.get::<_, i64>(0)
+                )
+                .unwrap(),
+            0
+        );
+    }
+
+    #[test]
+    fn shared_lock_access_edit_scopes_delayed_history_and_survives_restart() {
+        let fixture = Fixture::new();
+        let a;
+        let b;
+        let lookup = || crate::app::LockLookup::Name("bench".into());
+        {
+            let ws = fixture.open();
+            a = id(&ws.add(&fixture.project("owner"), "user").unwrap()).to_owned();
+            b = id(&ws.add(&fixture.project("observer"), "user").unwrap()).to_owned();
+            ws.new_shared_lock(&a, "bench", "Shared bench", Some(vec![a.clone()]), 60)
+                .unwrap();
+            let pulse = || {
+                ws.set_shared_lock_enabled(&a, "bench", false, "user")
+                    .unwrap();
+                ws.set_shared_lock_enabled(&a, "bench", true, "user")
+                    .unwrap();
+            };
+            let observer = ws.lookup(&b).unwrap();
+            pulse(); // Before its first grant.
+            ws.set_shared_lock_projects(&a, "bench", None, None)
+                .unwrap();
+            pulse(); // Between grant and revocation.
+            ws.set_shared_lock_projects(&a, "bench", Some(vec![a.clone()]), None)
+                .unwrap();
+            pulse(); // While revoked.
+            assert!(observer.shared_lock_view(lookup()).is_err());
+            assert!(
+                ws.set_shared_lock_projects(&b, "bench", None, None)
+                    .is_err()
+            );
+            ws.set_shared_lock_projects(&a, "bench", Some(vec![b.clone()]), None)
+                .unwrap();
+            assert!(ws.lookup(&a).unwrap().shared_lock_view(lookup()).is_err());
+        }
+        let ws = fixture.open();
+        let observer = ws.lookup(&b).unwrap();
+        observer.sync_accounts().unwrap();
+        observer.sync_accounts().unwrap();
+        let seen = |kind| {
+            observer
+                .lock()
+                .db
+                .query_row(
+                    "SELECT count(*) FROM events WHERE kind=?1 AND lock='bench'",
+                    [kind],
+                    |r| r.get::<_, i64>(0),
+                )
+                .unwrap()
+        };
+        assert_eq!(seen("shared-lock.available"), 1);
+        assert_eq!(seen("shared-lock.access-revoked"), 1);
+        assert_eq!(seen("lock.disabled"), 1);
+        assert_eq!(
+            observer.shared_lock_view(lookup()).unwrap()["projects"],
+            json!([b])
+        );
+        assert!(ws.lookup(&a).unwrap().shared_lock_view(lookup()).is_err());
     }
 
     #[test]

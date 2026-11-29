@@ -224,6 +224,9 @@
     .global-lock-row .meta { white-space: normal; }
     .lock-actions { display: flex; flex-wrap: wrap; gap: 6px; }
     .global-lock-row .lock-actions { flex: none; }
+    #lock-scope { min-width: 0; margin: 16px 0 0; padding: 8px 12px; border: 1px solid var(--line); border-radius: 8px; }
+    #lock-project-options .meta { display: block; }
+    #lock-access-note { white-space: normal; }
     @media (max-width: 600px) {
       .global-lock-row { align-items: start; flex-direction: column; }
     }
@@ -702,14 +705,19 @@
 
   <dialog id="global-lock-dialog" aria-labelledby="global-lock-title"><form id="global-lock-form">
     <h2 id="global-lock-title">Create a cross-project lock</h2>
-    <label>Name<input name="name" required maxlength="256"></label>
-    <label>Purpose<input name="about" required maxlength="2048"></label>
-    <label>Maximum lease (seconds)<input type="number" name="ttl" value="900" min="1" max="4294967295" step="1" required></label>
-    <fieldset><legend>Projects with access</legend>
-      <label><input type="checkbox" name="all"> All current and future projects</label>
+    <div id="lock-definition" class="form-grid">
+      <label>Name<input name="name" required maxlength="256"></label>
+      <label>Maximum lease (seconds)<input type="number" name="ttl" value="900" min="1" max="4294967295" step="1" required></label>
+      <label class="wide">Purpose<input name="about" required maxlength="2048"></label>
+    </div>
+    <fieldset id="lock-scope"><legend>Projects with access</legend>
+      <label class="inline-check"><input type="checkbox" name="all" checked> All current and future projects</label>
+      <p id="lock-access-note" class="meta" hidden>Removing a project cancels its queued acquisitions and availability watches. A project holding the lock can be removed once its lease ends.</p>
+      <p id="lock-project-count" class="meta" hidden></p>
       <div id="lock-project-options" class="member-list"></div>
       <button type="button" id="more-lock-projects" class="small">Load more projects</button>
     </fieldset>
+    <p id="lock-form-error" class="inline-error" role="alert" hidden></p>
     <div class="dialog-actions"><button type="submit">Create lock</button></div>
   </form></dialog>
   <dialog id="launch-dialog" aria-labelledby="launch-title">
@@ -1470,6 +1478,7 @@
         selectedAgent=null;agentRequest++;
         if ($('#agent-dialog').open) $('#agent-dialog').close('cancel');
         if ($('#record-dialog').open) $('#record-dialog').close('cancel');
+        if ($('#global-lock-dialog').open) $('#global-lock-dialog').close('cancel');
       }
       state.selectedProject = project;
     }
@@ -1947,7 +1956,8 @@
       const key = `${project}:${shared}:${lock.id}`;
       const toggle = `<button type="button" class="small" data-action="${action}-lock" data-lock-id="${lock.id}" data-project="${esc(project)}" data-shared="${shared}"${pendingLockChanges.has(key) ? ' disabled' : ''}>${lock.disabled ? 'Enable' : 'Disable'}</button>`;
       const free = lock.holder ? `<button type="button" class="small danger" data-action="${shared ? 'free-global-lock' : 'free-lock'}" data-name="${esc(lock.name)}"${lock.holder_stopping ? ' disabled title="Processes are still stopping; locks release after cleanup."' : ''}>Free</button>` : '';
-      return `<div class="lock-actions">${toggle}${free}</div>`;
+      const access = shared ? `<button type="button" class="small" data-action="edit-lock-access" data-id="${lock.id}">Edit project access</button>` : '';
+      return `<div class="lock-actions">${toggle}${free}${access}</div>`;
     }
 
     async function changeLockAvailability(button) {
@@ -3814,6 +3824,8 @@
           await agentTransition(action, id);
         } else if (action.dataset.action === 'disable-lock' || action.dataset.action === 'enable-lock') {
           await changeLockAvailability(action);
+        } else if (action.dataset.action === 'edit-lock-access') {
+          await openLockForm(id);
         } else if (action.dataset.action === 'free-global-lock') {
           if (confirm(`Free shared lock “${action.dataset.name}” for all participating projects?`)) await mutate('/locks/free',{global:true,name:action.dataset.name});
         } else if (action.dataset.action === 'free-lock') {
@@ -3855,33 +3867,97 @@
       renderLocks();
       try { await loadCollection('global-locks'); renderLocks(); } catch (error) { toast(error.message,true); }
     });
-    const sharedForm=$('#global-lock-form');
-    function lockProjectChoices() {
-      const selected=new Set([...sharedForm.querySelectorAll('[name=project]:checked')].map(input=>input.value));
-      const project=sharedForm.dataset.project;
-      setHTML($('#lock-project-options'),state.projects.map(p=>`<label><input type="checkbox" name="project" value="${esc(p.id)}" ${p.id===project||selected.has(p.id)?'checked':''} ${p.id===project?'disabled':''}> ${esc(p.name)}${p.id===project?' (this project)':''}</label>`).join(''));
-      $('#lock-project-options').hidden=sharedForm.elements.all.checked;
-      $('#more-lock-projects').hidden=sharedForm.elements.all.checked||!state.pages.projects?.has_more;
+    const sharedForm=$('#global-lock-form'), lockDialog=$('#global-lock-dialog');
+    const lockSubmit=sharedForm.querySelector('[type=submit]');
+    let lockDraft;
+    const sameLockScope=(left,right)=>left==='all'||right==='all' ? left===right :
+      Array.isArray(left)&&Array.isArray(right)&&left.length===right.length&&[...left].sort().every((id,i)=>id===right[i]);
+    const draftScope=()=>sharedForm.elements.all.checked?'all':[...lockDraft.selected].sort();
+    function lockProjectChoices(rebuild=true) {
+      const draft=lockDraft;
+      if (!draft) return;
+      const all=sharedForm.elements.all.checked;
+      $('#lock-scope').disabled=draft.loading||draft.saving;
+      $('#lock-access-note').hidden=!draft.id;
+      $('#lock-project-options').hidden=all;
+      $('#lock-project-count').hidden=all;
+      $('#lock-project-count').textContent=`${draft.selected.size} selected${draft.selected.size>200?' · Maximum 200 projects':''}`;
+      $('#more-lock-projects').hidden=all||!state.pages.projects?.has_more;
+      if (!all && rebuild) {
+        setHTML($('#lock-project-options'),state.projects.map(p=>`<label><input type="checkbox" name="project" value="${esc(p.id)}" ${draft.selected.has(p.id)?'checked':''} ${!draft.id&&p.id===draft.project?'disabled':''}><span>${esc(p.name||p.id)}${p.id===draft.project?' (this project)':''}<span class="meta">${esc(p.path||p.id)}</span></span></label>`).join(''));
+      }
+      for (const input of $('#lock-definition').querySelectorAll('input')) input.disabled=!!draft.id||draft.saving;
+      lockSubmit.disabled=draft.loading||draft.saving||(!all&&(!draft.selected.size||draft.selected.size>200))||
+        (draft.id!=null&&sameLockScope(draft.initial,draftScope()));
     }
-    $('#new-global-lock').onclick=()=>{
+    function lockFormError(message) {
+      $('#lock-form-error').textContent=message;
+      $('#lock-form-error').hidden=!message;
+    }
+    function lockFormTitle(title) {
+      $('#global-lock-title').textContent=title;
+      lockDialog.querySelector('.dialog-close').setAttribute('aria-label',`Close ${title}`);
+    }
+    async function openLockForm(id=null) {
+      const project=state.selectedProject;
+      if (!project) return;
       sharedForm.reset();
       clearContent($('#lock-project-options'));
-      sharedForm.dataset.project=state.selectedProject;
+      lockFormError('');
+      const draft=lockDraft={id,project,selected:new Set([project]),initial:null,loading:!!id,saving:false};
+      $('#lock-definition').hidden=!!id;
+      lockFormTitle(id?'Loading project access…':'Create a cross-project lock');
+      lockSubmit.textContent=id?'Save access':'Create lock';
       lockProjectChoices();
-      openDialog($('#global-lock-dialog'));
+      openDialog(lockDialog);
+      if (!id) return;
+      const current=()=>lockDialog.open&&draft===lockDraft&&project===state.selectedProject;
+      try {
+        const lock=await record(projectPath(`/global-locks/${id}`,project),undefined,current);
+        if (!current()) return;
+        if (!lock || typeof lock.name!=='string' || !(lock.projects==='all'||Array.isArray(lock.projects))) throw new Error('Could not read this lock’s project access.');
+        draft.name=lock.name;
+        sharedForm.elements.all.checked=lock.projects==='all';
+        if (Array.isArray(lock.projects)) draft.selected=new Set(lock.projects);
+        draft.initial=draftScope();
+        draft.loading=false;
+        lockFormTitle(`Project access · ${lock.name}`);
+        lockProjectChoices();
+      } catch(error) { if (current()) { lockFormTitle('Edit project access'); lockFormError(error.message); } }
+    }
+    $('#new-global-lock').onclick=()=>openLockForm();
+    sharedForm.elements.all.onchange=()=>{ lockFormError(''); lockProjectChoices(); };
+    $('#lock-project-options').onchange=event=>{
+      const input=event.target;
+      if (input.checked) lockDraft.selected.add(input.value); else lockDraft.selected.delete(input.value);
+      lockFormError('');
+      lockProjectChoices(false);
     };
-    sharedForm.elements.all.onchange=lockProjectChoices;
-    $('#more-lock-projects').onclick=async()=>{try { await loadCollection('projects',true); lockProjectChoices(); } catch(error) { toast(error.message,true); }};
+    $('#more-lock-projects').onclick=async()=>{
+      const draft=lockDraft;
+      try { await loadCollection('projects',true); if(lockDialog.open&&lockDraft===draft) lockProjectChoices(); }
+      catch(error) { if(lockDialog.open&&lockDraft===draft) lockFormError(error.message); }
+    };
     sharedForm.onsubmit=async event=>{
       event.preventDefault();
-      const project=sharedForm.dataset.project, submit=sharedForm.querySelector('[type=submit]');
-      const data=new FormData(sharedForm);
-      const projects=data.has('all')?'all':[project,...data.getAll('project')];
-      submit.disabled=true;
+      const draft=lockDraft;
+      if (!draft||draft.project!==state.selectedProject||lockSubmit.disabled) return;
+      const projects=draftScope(), data=new FormData(sharedForm);
+      draft.saving=true;
+      lockProjectChoices();
+      lockFormError('');
+      const current=()=>lockDraft===draft&&lockDialog.open&&state.selectedProject===draft.project;
       try {
-        await mutate('/locks',{project,global:true,name:data.get('name'),about:data.get('about'),max_ttl:Number(data.get('ttl')),projects},project);
-        $('#global-lock-dialog').close(); toast('Shared lock created.');
-      } catch(error) { toast(error.message,true); } finally { submit.disabled=false; }
+        if (draft.id) {
+          const saved=await mutate('/locks/access',{global:true,name:draft.name,projects,expected_projects:draft.initial},draft.project);
+          if (typeof saved.changed!=='boolean'||!sameLockScope(saved.projects,projects)) throw new Error('Access update unconfirmed. Reopen the lock to check its current access.');
+        } else {
+          const saved=await mutate('/locks',{project:draft.project,global:true,name:data.get('name'),about:data.get('about'),max_ttl:Number(data.get('ttl')),projects},draft.project);
+          if(saved.created!==true) throw new Error('Creation unconfirmed. Check the lock list before retrying.');
+        }
+        if (current()) { lockDialog.close(); toast(draft.id?'Project access saved.':'Shared lock created.'); }
+      } catch(error) { if(current()) lockFormError(error.message); }
+      finally { draft.saving=false; if(current()) lockProjectChoices(); }
     };
 
     $('#launch-project-select').addEventListener('change', setLaunchProject);

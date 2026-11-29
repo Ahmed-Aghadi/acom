@@ -208,8 +208,9 @@ User commands (they act on the project the current folder is in):
                                           Across all projects unless --project or --current-project is given
   resume <ID,...>
   close <ID> / reopen <ID>
-  lock new <name> --global --projects all|UUID,... --about <text> [--max-ttl <dur>]
+  lock new <name> --global [--projects all|UUID,...] --about <text> [--max-ttl <dur>]
                                           Create a cross-project lock
+  lock access <name> --projects all|UUID,...   Set which projects can use a global lock
   lock disable|enable <name> [--global]   Block or allow new acquisitions and renewals
   lock free <name> [--global]             Release a lock whoever holds it
 
@@ -1923,16 +1924,12 @@ enum LockCmd {
         record: RecordArgs,
     },
     New {
-        #[arg(
-            long,
-            requires = "projects",
-            help = "Create an owner-managed lock shared across projects"
-        )]
+        #[arg(long, help = "Create an owner-managed lock shared across projects")]
         global: bool,
         #[arg(
             long,
             requires = "global",
-            help = "all or comma-separated project UUIDs"
+            help = "all (default, including future projects) or comma-separated project UUIDs"
         )]
         projects: Option<String>,
         #[arg(
@@ -1958,6 +1955,12 @@ enum LockCmd {
         #[arg(long)]
         global: bool,
         name: String,
+    },
+    /// Set which projects can use a global lock (owner only).
+    Access {
+        name: String,
+        #[arg(long, value_name = "all|UUID,...")]
+        projects: String,
     },
     /// Block new acquisitions and renewals, keeping the current lease.
     Disable {
@@ -1990,6 +1993,15 @@ fn die(msg: &str) -> ! {
 fn project_uuid(value: &str) -> Result<String, String> {
     workspace::validate_uuid(value).map_err(|error| error.1)?;
     Ok(value.into())
+}
+
+fn lock_projects(value: &str) -> Value {
+    if value == "all" {
+        return json!("all");
+    }
+    let mut ids: Vec<_> = value.split(',').map(str::trim).collect();
+    ids.sort_unstable();
+    json!(ids)
 }
 
 fn config_key(value: &str) -> Result<String, String> {
@@ -4001,12 +4013,9 @@ fn main() {
                         die("only the project owner can create a global lock");
                     }
                     b["global"] = json!(true);
-                    let scope = projects.unwrap();
-                    b["projects"] = if scope == "all" {
-                        json!("all")
-                    } else {
-                        json!(scope.split(',').map(str::trim).collect::<Vec<_>>())
-                    };
+                    if let Some(scope) = projects {
+                        b["projects"] = lock_projects(&scope);
+                    }
                     if let Some(ttl) = max_ttl {
                         b["max_ttl"] = json!(duration(&ttl));
                     }
@@ -4048,6 +4057,31 @@ fn main() {
                     return;
                 }
                 println!("released {}", short_label(&name));
+            }
+            LockCmd::Access { name, projects } => {
+                if my_id().is_some() {
+                    die("only the project owner can edit global lock access");
+                }
+                let projects = lock_projects(&projects);
+                let result = post(
+                    "/locks/access",
+                    json!({"name":name,"global":true,"projects":projects}),
+                );
+                let Some(changed) = result["changed"]
+                    .as_bool()
+                    .filter(|_| result["projects"] == projects)
+                else {
+                    die(
+                        "invalid lock access response; read the lock from an included project to check its access",
+                    );
+                };
+                if !output_json(&result) {
+                    println!(
+                        "{}: project access {}",
+                        short_label(&name),
+                        if changed { "updated" } else { "unchanged" }
+                    );
+                }
             }
             LockCmd::Disable { ref name, global } | LockCmd::Enable { ref name, global } => {
                 if my_id().is_some() {

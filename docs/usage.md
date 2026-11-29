@@ -227,17 +227,19 @@ Claude's five-hour, weekly and weekly Fable limits are separate, with all readin
 
 ### Share a resource across projects
 
-In Overview, expand **Cross-project locks** and choose **Create shared lock**. Select the participating projects, or all current and future projects. From a participating project the equivalent command is:
+In Overview, expand **Cross-project locks** and choose **Create shared lock**. The default includes **all current and future projects**. To restrict access, select specific projects in the form or pass their IDs on the command line.
 
 ```sh
 acom lock new test-device --global --projects UUID1,UUID2 --about "Exclusive device access" --max-ttl 15m
 ```
 
-Include the current project in the list. `acom locks --global` lists visible resources and shows the holder as `project name / agent #ID`. Same-name projects get a distinguishing UUID prefix. Read a lock by ID or exact name, for example `acom lock read "Test device" --global`. Use `--name 42` for a lock named `42`. The record keeps the full holder project UUID. `acom lock free NAME --global` lets the user release it. The project and resource TTL ceilings both apply. One server coordinates the leases. The holder must finish or stop any remote work before releasing the device.
+When creating a lock with an explicit list, include the current project. `acom locks --global` lists visible resources and shows the holder as `project name / agent #ID`. Same-name projects get a distinguishing UUID prefix. Read a lock by ID or exact name, for example `acom lock read "Test device" --global`. Use `--name 42` for a lock named `42`. The record keeps the full holder project UUID. `acom lock free NAME --global` lets the user release it. The project and resource TTL ceilings both apply. One server coordinates the leases. The holder must finish or stop any remote work before releasing the device.
+
+To change an existing shared lock, choose **Edit project access** or run `acom lock access NAME --projects UUID1,UUID2`. Use `--projects all` to include future projects. Removing the holder’s project is blocked until the lease ends. Queued acquisitions from a removed project return an error explaining the loss of access. A canceled watch delivers that reason to its agent and can wake it from idle. If you remove the project you are viewing, manage the lock from a remaining project.
 
 For maintenance, choose **Disable** on the lock in Overview, or run `acom lock disable NAME` (add `--global` for a shared resource). Queued acquisitions return an error. A current holder gets a notice and keeps its lease until release or expiry. Check that its work on the resource has finished before starting maintenance. Use **Enable** or `acom lock enable NAME` to allow claims and renewals again. The setting survives server restarts.
 
-Agents can use `acom subscribe --lock NAME [--global]` while doing other work, or `acom wait --idle --timeout 1h --lock NAME [--global]` for a one-shot wake. Availability may change before they acquire. In your own shell, `acom watch --lock NAME [--global] --timeout 10m` reports availability when the lock is enabled and free. Supply its `--after` cursor to watch later availability events. Enabling a still-held lock produces an alert only after the lease ends and the lock becomes available.
+Agents can use `acom subscribe --lock NAME [--global]` while doing other work, or `acom wait --idle --timeout 1h --lock NAME [--global]` for a one-shot wake. Availability may change before they acquire. In your own shell, `acom watch --lock NAME [--global] --timeout 10m` reports availability when the lock is enabled and free. Supply its `--after` cursor to watch later events. If the project loses access, the watch reports `shared-lock.access-revoked` and stops at that cursor. Enabling a still-held lock produces an alert only after the lease ends and the lock becomes available.
 
 ## Models and self-configuration
 

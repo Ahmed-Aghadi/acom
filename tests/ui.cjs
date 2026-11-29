@@ -483,6 +483,11 @@ async function fixture(run) {
       }
       return send(data.pauseAllResult||bulkResponse(eligible,eligible));
     }
+    if (req.method === 'POST' && pathname === '/locks/access') {
+      const lock=data['global-locks'].find(l=>l.name===body.name);
+      lock.projects=body.projects;
+      return send({projects:lock.projects,changed:true});
+    }
     if (req.method === 'POST' && ['/locks/disable','/locks/enable'].includes(pathname)) {
       const locks = data[body.global ? 'global-locks' : 'locks'] || [];
       const lock = locks.find(row => (!row.project || row.project === scopeProject) && row.name === body.name);
@@ -8035,4 +8040,67 @@ test('oversized lock previews support availability changes in both scopes', asyn
   assert.deepEqual(data.requests.map(({url,body})=>[url,body.name,!!body.global]),[
     ['/locks/disable','Local & test',false],['/locks/enable','Shared test',true],
   ]);
+}));
+
+test('shared lock access defaults to all and preserves selected projects outside the first page', async () => fixture(async (page,data) => {
+  const a=projectId(1), b=projectId(2), c=projectId(3);
+  data.projects.splice(1,0,{id:c,name:'third',path:'/projects/third',config:configId(2)});
+  data.projects.push({id:projectId(4),name:'fourth',path:'/projects/fourth',config:configId(2)});
+  data.pageLimit=2;
+  data['global-locks']=[{id:1,name:'Test device',about:'Shared equipment',max_ttl:900,projects:[c,a,c],project_count:3}];
+  await manualPolling(page); await reloadPage(page);
+  await page.locator('#global-lock-panel summary').click();
+  assert.equal(await page.evaluate(id=>state.projects.some(p=>p.id===id),c),false);
+  await page.getByRole('button',{name:'Create shared lock',exact:true}).click();
+  const dialog=page.locator('#global-lock-dialog'), all=dialog.getByLabel('All current and future projects');
+  assert.equal(await all.isChecked(),true);
+  if (process.env.ACOM_UI_SCREENSHOT_DIR) {
+    for (const width of [1280,390]) {
+      await page.setViewportSize({width,height:800});
+      await dialog.screenshot({path:path.join(process.env.ACOM_UI_SCREENSHOT_DIR,`shared-lock-create-${width}.png`)});
+    }
+  }
+  await all.uncheck();
+  assert.equal(await dialog.locator(`[value="${a}"]`).isDisabled(),true);
+  await page.keyboard.press('Escape');
+  await page.getByRole('button',{name:'Edit project access',exact:true}).click();
+  const save=dialog.getByRole('button',{name:'Save access',exact:true});
+  await dialog.locator(`[value="${a}"]`).waitFor();
+  assert.equal(await all.isChecked(),false);
+  assert.equal(await save.isDisabled(),true);
+  await dialog.locator(`[value="${a}"]`).uncheck();
+  await dialog.locator(`[value="${b}"]`).check();
+  await dialog.getByRole('button',{name:'Load more projects'}).click();
+  assert.equal(await dialog.locator(`[value="${c}"]`).isChecked(),true);
+  await all.check(); await all.uncheck();
+  assert.equal(await dialog.locator(`[value="${a}"]`).isChecked(),false);
+  for (const width of [1280,390]) {
+    await page.setViewportSize({width,height:790});
+    assert.ok(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth));
+    if (process.env.ACOM_UI_SCREENSHOT_DIR) await dialog.screenshot({path:path.join(process.env.ACOM_UI_SCREENSHOT_DIR,`shared-lock-access-${width}.png`)});
+  }
+  await save.click();
+  await dialog.waitFor({state:'hidden'});
+  assert.deepEqual(data.requests.at(-1).body,{name:'Test device',global:true,projects:[b,c],expected_projects:[a,c]});
+}));
+
+test('late shared lock access details cannot overwrite a new form', async () => fixture(async (page,data) => {
+  data['global-locks']=[{id:1,name:'Test device',about:'Shared equipment',projects:[projectId(1)],project_count:1}];
+  await manualPolling(page); await reloadPage(page);
+  await page.locator('#global-lock-panel summary').click();
+  const gate=await holdRequest(page,url=>url.pathname==='/global-locks/1','GET');
+  await page.getByRole('button',{name:'Edit project access'}).click();
+  await gate.started;
+  await page.keyboard.press('Escape');
+  await page.getByRole('button',{name:'Create shared lock',exact:true}).click();
+  const form=page.locator('#global-lock-form');
+  await form.getByLabel('Name',{exact:true}).fill('Second device');
+  const loaded=page.waitForResponse(response=>response.url().includes('/global-locks/1'));
+  gate.release(); await loaded; await gate.remove();
+  assert.equal(await form.getByLabel('Name',{exact:true}).inputValue(),'Second device');
+  assert.equal(await form.getByLabel('All current and future projects').isChecked(),true);
+  await form.getByRole('heading',{name:'Create a cross-project lock'}).waitFor();
+  await page.evaluate(()=>setSelectedProject(state.projects.find(p=>p.id!==state.selectedProject).id));
+  await page.locator('#global-lock-dialog').waitFor({state:'hidden'});
+  assert.deepEqual(data.requests,[]);
 }));

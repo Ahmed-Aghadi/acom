@@ -112,13 +112,17 @@ impl St {
         .ok_or_else(|| not_found("no global lock with that name in this project"))
     }
 
-    pub(super) fn shared_visible(&self, name: &str) -> R<bool> {
+    // Journal replay can lag behind an access edit. The next edit's previous
+    // scope tells us who could see the lock when this particular event happened.
+    pub(super) fn shared_visible_at(&self, name: &str, event: i64) -> R<bool> {
         Ok(self.db.query_row(
-            &format!(
-                "SELECT EXISTS(SELECT 1 FROM global.shared_locks l WHERE {VISIBLE} AND l.name=?2)"
-            ),
-            params![self.project_key, name],
-            |r| r.get(0),
+            &format!("SELECT EXISTS(SELECT 1 FROM global.shared_locks l WHERE {VISIBLE} AND l.name=?2
+                AND NOT EXISTS (SELECT 1 FROM (
+                  SELECT json_extract(details,'$.details.previous') allowed FROM global.account_events
+                  WHERE json_extract(details,'$.kind')='shared-lock.projects-changed'
+                    AND json_extract(details,'$.details.name')=?2 AND id>?3 ORDER BY id LIMIT 1
+                ) WHERE allowed IS NOT NULL AND NOT EXISTS(SELECT 1 FROM json_each(allowed) WHERE value=?1)))"),
+            params![self.project_key, name, event], |r| r.get(0),
         )?)
     }
 
@@ -324,6 +328,75 @@ impl App {
         Ok(row)
     }
 
+    pub(crate) fn set_shared_lock_projects(
+        &self,
+        name: &str,
+        projects: Option<Vec<String>>,
+        expected: Option<Option<Vec<String>>>,
+    ) -> R<bool> {
+        let sorted = |scope: Option<Vec<String>>| {
+            scope.map(|mut ids| {
+                ids.sort_unstable();
+                ids.dedup();
+                ids
+            })
+        };
+        let projects = sorted(projects);
+        self.lock().atomic(|st| {
+            let row = st.shared_row(name)?;
+            let id = row["id"].as_i64().unwrap();
+            let saved_scope: Option<String> = st.db.query_row(
+                "SELECT projects FROM global.shared_locks WHERE id=?1",
+                [id],
+                |r| r.get(0),
+            )?;
+            let previous = sorted(
+                saved_scope
+                    .as_deref()
+                    .map(serde_json::from_str)
+                    .transpose()
+                    .map_err(|_| Fail(500, "invalid saved global lock scope".into()))?,
+            );
+            if expected.is_some_and(|old| sorted(old) != previous) {
+                return Err(conflict(
+                    "lock project access has changed; reload before saving",
+                ));
+            }
+            if previous == projects {
+                return Ok(false);
+            }
+            if let Some(ids) = &projects
+                && let Some(holder) = row["holder_project"].as_str()
+                && !ids.iter().any(|id| id == holder)
+            {
+                let names = self.project_names.read().unwrap_or_else(|e| e.into_inner());
+                return Err(conflict(format!(
+                    "cannot remove {} while its agent #{} holds global lock {name}",
+                    names.label(holder),
+                    row["holder"]
+                )));
+            }
+            let saved = projects.as_ref().map(|ids| json!(ids).to_string());
+            st.db.execute(
+                "UPDATE global.shared_locks SET projects=?2 WHERE id=?1",
+                params![id, saved],
+            )?;
+            if saved.is_some() {
+                st.db.execute(
+                    "DELETE FROM global.shared_lock_queue WHERE lock_id=?1
+                    AND project NOT IN (SELECT value FROM json_each(?2))",
+                    params![id, saved],
+                )?;
+            }
+            accounts::record(
+                st,
+                "shared-lock.projects-changed",
+                json!({"name":name,"previous":previous,"projects":projects}),
+            )?;
+            Ok(true)
+        })
+    }
+
     pub(crate) fn set_shared_lock_enabled(&self, name: &str, enabled: bool, by: &str) -> R<bool> {
         let mut st = self.lock();
         st.atomic(|st| {
@@ -419,6 +492,7 @@ impl App {
         };
         let start = turn(&st)?;
         let mut ticket = None;
+        let mut queue_cursor = 0_i64;
         let queue_until = now()
             .saturating_add(i64::try_from(wait).unwrap_or(i64::MAX))
             .saturating_add(1);
@@ -427,17 +501,23 @@ impl App {
                 if st.shutting_down || st.stopping_agents.contains(&agent) || start.0 != "working" || turn(st)? != start {
                     return Err(conflict("your working turn changed or stopped"));
                 }
-                let row = st.shared_row(name)?;
-                if row["disabled"] == 1 { return Err(conflict(format!("global lock {name} is disabled"))); }
-                // Disabling deletes all tickets. An older waiter must also fail if
-                // an enable or a new grant occurred before its thread ran again.
+                // Deleted tickets never regain their queue position, even if the
+                // same project was allowed back before this waiter ran again.
                 if let Some(ticket) = ticket {
                     let queued: bool = st.db.query_row("SELECT EXISTS(SELECT 1 FROM global.shared_lock_queue WHERE id=?1)",[ticket],|r|r.get(0))?;
                     if !queued {
-                        let reason = if Instant::now() >= deadline { "the wait timed out" } else { "the lock was disabled" };
+                        let revoked: bool = st.db.query_row("SELECT EXISTS(SELECT 1 FROM global.account_events
+                            WHERE json_extract(details,'$.kind')='shared-lock.projects-changed'
+                            AND json_extract(details,'$.details.name')=?1 AND id>?2
+                            AND json_type(details,'$.details.projects')='array'
+                            AND NOT EXISTS(SELECT 1 FROM json_each(details,'$.details.projects') WHERE value=?3))",
+                            params![name,queue_cursor,st.project_key],|r|r.get(0))?;
+                        let reason = if revoked { "your project's access was removed" } else if Instant::now() >= deadline { "the wait timed out" } else { "the lock was disabled" };
                         return Err(conflict(format!("stopped waiting for global lock {name}: {reason}")));
                     }
                 }
+                let row = st.shared_row(name)?;
+                if row["disabled"] == 1 { return Err(conflict(format!("global lock {name} is disabled"))); }
                 let max = u64::from(st.settings_for(Some(1)).max_lock_ttl_secs).min(row["max_ttl"].as_u64().unwrap());
                 let ttl = ttl.unwrap_or(max);
                 if ttl == 0 || ttl > max {
@@ -470,6 +550,7 @@ impl App {
                 if let Some(id) = ticket {return Ok(Claim::Queued(id));}
                 st.db.execute("INSERT INTO global.shared_lock_queue(lock_id,project,agent,deadline) VALUES(?,?,?,?)",
                     params![lock,st.project_key,agent,queue_until])?;
+                queue_cursor = st.db.query_row("SELECT coalesce(max(id),0) FROM global.account_events", [], |r|r.get(0))?;
                 Ok(Claim::Queued(st.db.last_insert_rowid()))
             });
             match outcome {

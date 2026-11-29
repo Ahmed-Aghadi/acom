@@ -88,6 +88,27 @@ fn allowed_query(q: &Query, allowed: &str) -> R<()> {
     Ok(())
 }
 
+fn lock_projects(value: &Value) -> R<Option<Vec<String>>> {
+    if value.as_str() == Some("all") {
+        return Ok(None);
+    }
+    let ids = value
+        .as_array()
+        .filter(|ids| (1..=200).contains(&ids.len()))
+        .ok_or_else(|| bad("projects must be all or 1–200 project IDs"))?;
+    let mut projects = Vec::with_capacity(ids.len());
+    for id in ids {
+        let id = id.as_str().ok_or_else(|| bad("expected project IDs"))?;
+        crate::workspace::validate_uuid(id)?;
+        projects.push(id.to_owned());
+    }
+    projects.sort_unstable();
+    if projects.windows(2).any(|pair| pair[0] == pair[1]) {
+        return Err(bad("duplicate project ID in lock access"));
+    }
+    Ok(Some(projects))
+}
+
 fn config_public(ws: &Workspace, mut value: Value) -> R<Value> {
     let id = value["id"]
         .as_i64()
@@ -362,6 +383,11 @@ fn route_inner(ws: &Arc<Workspace>, method: &str, p: &[&str], q: &Query, b: &Val
             return Err(bad("this is a server-wide route; omit the project prefix"));
         }
         let (query, body) = local_input(method, local, q, b, project)?;
+        if method == "POST" && local == ["locks", "access"] && body["global"] != true {
+            return Err(bad(
+                "editing project access requires a global lock (global: true)",
+            ));
+        }
         if method == "POST" && body["global"] == true {
             if local == ["locks"] {
                 archive_body(
@@ -369,19 +395,11 @@ fn route_inner(ws: &Arc<Workspace>, method: &str, p: &[&str], q: &Query, b: &Val
                     &body,
                     &["project", "global", "name", "about", "projects", "max_ttl"],
                 )?;
-                let projects = match &body["projects"] {
-                    Value::String(s) if s == "all" => None,
-                    Value::Array(ids) if !ids.is_empty() && ids.len() <= 200 => Some(
-                        ids.iter()
-                            .map(|v| {
-                                v.as_str()
-                                    .map(str::to_owned)
-                                    .ok_or_else(|| bad("expected project IDs"))
-                            })
-                            .collect::<R<Vec<_>>>()?,
-                    ),
-                    _ => return Err(bad("projects must be all or 1–200 project IDs")),
-                };
+                let projects = body
+                    .get("projects")
+                    .map(lock_projects)
+                    .transpose()?
+                    .flatten();
                 let max = body
                     .get("max_ttl")
                     .map(|v| {
@@ -400,6 +418,27 @@ fn route_inner(ws: &Arc<Workspace>, method: &str, p: &[&str], q: &Query, b: &Val
                     max,
                 )?;
                 return Ok(J(json!({"created":true})));
+            }
+            if local == ["locks", "access"] {
+                archive_body(
+                    &Query(&query),
+                    &body,
+                    &["project", "global", "name", "projects", "expected_projects"],
+                )?;
+                let projects = lock_projects(&body["projects"])?;
+                let expected = body
+                    .get("expected_projects")
+                    .map(lock_projects)
+                    .transpose()?;
+                let changed = ws.set_shared_lock_projects(
+                    project,
+                    &text(&body, "name")?,
+                    projects.clone(),
+                    expected,
+                )?;
+                return Ok(J(
+                    json!({"changed":changed,"projects":projects.map_or_else(|| json!("all"), |ids| json!(ids))}),
+                ));
             }
             if let ["locks", action @ ("enable" | "disable")] = local {
                 archive_body(&Query(&query), &body, &["project", "global", "name"])?;

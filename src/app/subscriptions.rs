@@ -214,6 +214,7 @@ fn archive_cause(value: &str) -> R<Value> {
         "notice" => &["notice"],
         "coordination" => &["event", "thread"],
         "delivery" => &["delivery"],
+        "subscription" => &["subscription"],
         "foreground-wait" => &["at"],
         "timeout" | "canceled" => &[],
         _ => return Err(invalid()),
@@ -228,7 +229,14 @@ fn archive_cause(value: &str) -> R<Value> {
     {
         return Err(invalid());
     }
-    for field in ["event", "message", "thread", "notice", "delivery"] {
+    for field in [
+        "event",
+        "message",
+        "thread",
+        "notice",
+        "delivery",
+        "subscription",
+    ] {
         if let Some(value) = object.get(field)
             && !(field == "thread" && kind == "coordination" && value.is_null())
             && value.as_i64().is_none_or(|id| id <= 0)
@@ -365,7 +373,7 @@ pub(super) fn validate_archive(db: &Connection) -> R<()> {
     Ok(())
 }
 
-fn ceiling(st: &St) -> R<i64> {
+pub(super) fn ceiling(st: &St) -> R<i64> {
     Ok(st
         .db
         .query_row("SELECT coalesce(max(id),0) FROM events", [], |r| r.get(0))?)
@@ -486,8 +494,63 @@ pub(super) fn pending(st: &St, agent: i64) -> R<bool> {
     Ok(st.db.query_row("SELECT EXISTS(SELECT 1 FROM subscription_updates u LEFT JOIN update_deliveries d ON d.id=u.delivery_id WHERE u.agent=?1 AND (u.delivered=0 OR d.text IS NOT NULL))",[agent],|r|r.get(0))?)
 }
 
+/// Called while replaying a project-specific access change, before moving its journal cursor.
+pub(super) fn revoke_shared_lock(st: &St, project: i64, name: &str) -> R<()> {
+    let cause = json!({"kind":"canceled","summary":format!("your project lost access to global lock {name}")});
+    let cause = cause.to_string();
+    for sub in rows(
+        &st.db,
+        "SELECT id,agent,state FROM subscriptions WHERE project=?1 AND state<>'canceled'
+         AND json_extract(watch,'$.lock.global')=1 AND json_extract(watch,'$.lock.name')=?2",
+        params![project, name],
+    )? {
+        let id = sub["id"].as_i64().unwrap();
+        let owner = sub["agent"].as_i64().unwrap();
+        // Keep issued receipts and unrelated matches from a combined watch.
+        let stale = st.db.execute(
+            "UPDATE subscription_updates SET delivered=1 WHERE subscription=?1 AND delivered=0
+             AND (json_extract(cause,'$.kind')='lock' OR json_extract(cause,'$.event_kind')='shared-lock.available')",
+            [id])?;
+        if sub["state"] == "resolved" && stale == 0 {
+            continue;
+        }
+        st.db.execute(
+            "UPDATE subscriptions SET state='canceled',completed_at=?2,completion=?3 WHERE id=?1",
+            params![id, now(), cause],
+        )?;
+        st.db.execute("INSERT INTO subscription_updates(subscription,agent,at,event_key,cause) VALUES(?1,?2,?3,'access-revoked',?4)",params![id,owner,now(),cause])?;
+        st.event(project,Some(owner),None,"subscription.canceled","acom",
+            json!({"subscription":id,"reason":"global lock access removed","lock":name,"canceled_pending":stale}))?;
+    }
+    st.db.execute(
+        "DELETE FROM wait_watch_cursors WHERE agent_id IN (SELECT id FROM agents WHERE project=?1)
+        AND json_extract(filter,'$.lock.global')=1 AND json_extract(filter,'$.lock.name')=?2",
+        params![project, name],
+    )?;
+    Ok(())
+}
+
+pub(super) fn shared_lock_revocation(
+    st: &St,
+    project: i64,
+    name: &str,
+    after: i64,
+) -> R<Option<i64>> {
+    Ok(st
+        .db
+        .query_row(
+            "SELECT id FROM events NOT INDEXED WHERE id>?1 AND
+        project=?2 AND lock=?3 AND kind='shared-lock.access-revoked' ORDER BY id LIMIT 1",
+            params![after, project, name],
+            |row| row.get(0),
+        )
+        .optional()?)
+}
+
 pub(super) fn process(st: &St) -> R<()> {
-    if st.db.query_row("SELECT EXISTS(SELECT 1 FROM subscriptions WHERE state='active' AND json_extract(watch,'$.lock.global')=1)",[],|r|r.get::<_,bool>(0))? {
+    if st.db.query_row("SELECT CASE WHEN EXISTS(SELECT 1 FROM global.account_events WHERE id>(SELECT event_id FROM account_cursor WHERE id=1))
+        THEN EXISTS(SELECT 1 FROM subscriptions s WHERE (state='active' OR (state='resolved' AND EXISTS(SELECT 1 FROM subscription_updates u WHERE u.subscription=s.id AND u.delivered=0)))
+        AND json_extract(watch,'$.lock.global')=1) ELSE 0 END",[],|r|r.get::<_,bool>(0))? {
         accounts::catch_up(st)?;
     }
     reset_due(st)?;
@@ -554,10 +617,16 @@ pub(super) fn process(st: &St) -> R<()> {
             params![id, cursor],
         )?;
         if sub["mode"] == "once" && candidates.is_empty() {
-            let other=rows(&st.db,"SELECT cause FROM subscription_updates WHERE agent=?1 AND subscription<>?2 AND delivered=0 AND (?3 IS NULL OR at<?3) ORDER BY id LIMIT 1",params![owner,id,deadline])?.pop();
+            let other=rows(&st.db,"SELECT subscription,cause FROM subscription_updates WHERE agent=?1 AND subscription<>?2 AND delivered=0 AND (?3 IS NULL OR at<?3) ORDER BY id LIMIT 1",params![owner,id,deadline])?.pop();
             if let Some(other) = other {
-                let cause = serde_json::from_str(other["cause"].as_str().unwrap())
+                let cause: Value = serde_json::from_str(other["cause"].as_str().unwrap())
                     .map_err(|_| bad("invalid saved update"))?;
+                let cause = if cause["kind"] == "canceled" {
+                    json!({"kind":"subscription","subscription":other["subscription"],
+                        "summary":format!("cancellation of subscription #{}",other["subscription"])})
+                } else {
+                    cause
+                };
                 enqueue(st, &sub, "resolved", cause)?;
             } else if deadline.is_some_and(|at| at <= now()) {
                 enqueue(
@@ -603,7 +672,17 @@ pub(super) fn take(st: &St, agent: i64, budget: usize) -> R<(String, Vec<i64>)> 
             .map_err(|_| bad("invalid saved update"))?;
         let cause = visible_cause(st, cause, agent);
         let summary = cause["summary"].as_str().unwrap_or("an update");
-        let text = if update["mode"] == "once" {
+        let text = if cause["kind"] == "canceled" {
+            let label = if update["mode"] == "once" {
+                "Deferred wait"
+            } else {
+                "Subscription"
+            };
+            format!(
+                "[acom] {label} #{} canceled: {summary}.",
+                update["subscription"]
+            )
+        } else if update["mode"] == "once" {
             format!(
                 "[acom] Deferred wait #{} resolved {}by {}; {}.",
                 update["subscription"],
@@ -1595,7 +1674,14 @@ mod subscription_delivery_tests {
         std::fs::create_dir(&bin).unwrap();
         if fake_client {
             let client = bin.join("codex");
-            std::fs::write(&client,format!("#!/bin/sh\nIFS= read -r task || exit 0\nprintf '%s' \"$task\" > '{}/prompt-delivered'\n",app.home.display())).unwrap();
+            std::fs::write(
+                &client,
+                format!(
+                    "#!/bin/sh\nIFS= read -r first || exit 0\n{{ printf '%s\\n' \"$first\"; /bin/cat; }} > '{}/prompt-delivered'\n",
+                    app.home.display()
+                ),
+            )
+            .unwrap();
             std::fs::set_permissions(&client, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
         Arc::get_mut(&mut app).unwrap().exe = bin.join("acom");
@@ -1658,6 +1744,162 @@ mod subscription_delivery_tests {
             message
         );
         (id, thread, message)
+    }
+
+    #[test]
+    fn revoked_shared_lock_cancels_watches_and_wakes_an_idle_subscriber_once() {
+        let app = app(true);
+        let options = || WaitOptions {
+            lock: Some(LockWatch {
+                name: "device".into(),
+                global: true,
+            }),
+            ..WaitOptions::default()
+        };
+        app.lock()
+            .db
+            .execute(
+                "INSERT INTO global.shared_locks(name,about,max_ttl) VALUES('device','device',60)",
+                [],
+            )
+            .unwrap();
+        let persistent = app.subscribe(1, None, options()).unwrap()["id"]
+            .as_i64()
+            .unwrap();
+        let deferred = app.subscribe(2, Some(60), options()).unwrap()["id"]
+            .as_i64()
+            .unwrap();
+        {
+            let mut st = app.lock();
+            st.atomic(|st| revoke_shared_lock(st, 1, "device")).unwrap();
+            st.atomic(|st| revoke_shared_lock(st, 1, "device")).unwrap();
+            assert_eq!(row(&st, persistent).unwrap()["state"], "canceled");
+            assert_eq!(row(&st, deferred).unwrap()["state"], "canceled");
+            assert_eq!(
+                st.db
+                    .query_row(
+                        "SELECT count(*) FROM subscription_updates WHERE delivered=0",
+                        [],
+                        |r| r.get::<_, i64>(0)
+                    )
+                    .unwrap(),
+                2
+            );
+            st.db
+                .execute("UPDATE agents SET state='idle' WHERE id=1", [])
+                .unwrap();
+        }
+        let other = app.subscribe(2, Some(60), WaitOptions::default()).unwrap();
+        assert_eq!(other["state"], "resolved");
+        assert_eq!(other["completion"]["subscription"], deferred);
+        validate_archive(&app.lock().db).unwrap();
+        let text = app.wait_updates(2, 1).unwrap()["text"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert!(
+            text.contains(&format!("Deferred wait #{deferred} canceled")),
+            "{text}"
+        );
+        assert!(!text.contains("is free"), "{text}");
+        app.tick().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            if let Ok(text) = std::fs::read_to_string(app.home.join("prompt-delivered"))
+                && text.contains(&format!("Subscription #{persistent} canceled"))
+            {
+                assert!(text.contains("project lost access to global lock device"));
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "idle subscriber never received cancellation"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn foreground_watch_reports_revocation_across_a_fast_regrant() {
+        let app = app(false);
+        let lock = || LockWatch {
+            name: "device".into(),
+            global: true,
+        };
+        let watch = |after| OwnerWatch {
+            lock: Some(lock()),
+            after,
+            agents: None,
+            states: None,
+            lifecycle: false,
+            status_text: false,
+            messages: false,
+            thread: None,
+            limit: 20,
+            max_bytes: 4000,
+        };
+        app.lock().db.execute("INSERT INTO global.shared_locks(name,about,max_ttl,holder) VALUES('device','device',60,2)",[]).unwrap();
+        let baseline = app.owner_watch(1, watch(None)).unwrap()["cursor"]
+            .as_i64()
+            .unwrap();
+        let engine = app.clone();
+        let wait = std::thread::spawn(move || {
+            engine.wait_for(
+                1,
+                5,
+                WaitOptions {
+                    lock: Some(lock()),
+                    ..Default::default()
+                },
+            )
+        });
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            let mut st = app.lock();
+            if st.waiting_updates.contains_key(&1) {
+                st.atomic(|st| {
+                    st.db.execute("INSERT INTO events(project,at,kind,actor,lock,details) VALUES(1,1,'shared-lock.access-revoked','user','device','{}')",[])?;
+                    revoke_shared_lock(st,1,"device")?;
+                    st.db.execute("UPDATE global.shared_locks SET holder=NULL WHERE name='device'",[])?;
+                    st.db.execute("INSERT INTO events(project,at,kind,actor,lock,details) VALUES(1,1,'shared-lock.available','acom','device','{}')",[])?;
+                    Ok(())
+                }).unwrap();
+                break;
+            }
+            drop(st);
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        app.cv.notify_all();
+        let batch = wait.join().unwrap().unwrap();
+        assert!(
+            batch["text"]
+                .as_str()
+                .unwrap()
+                .contains("Wait canceled: your project lost access")
+        );
+        app.ack_updates(1, batch["delivery_id"].as_i64().unwrap())
+            .unwrap();
+        let owner = app.owner_watch(1, watch(Some(baseline))).unwrap();
+        assert_eq!(owner["events"][0]["kind"], "shared-lock.access-revoked");
+        let next = app.owner_watch(1, watch(owner["cursor"].as_i64())).unwrap();
+        assert_eq!(next["events"][0]["kind"], "shared-lock.available");
+        let fresh = app
+            .wait_for(
+                1,
+                1,
+                WaitOptions {
+                    lock: Some(lock()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert!(
+            fresh["text"]
+                .as_str()
+                .unwrap()
+                .contains("global lock device is free")
+        );
     }
 
     #[test]
