@@ -1301,6 +1301,25 @@ mod tests {
         assert_eq!(view()["expires_at"], held["expires_at"]);
         assert!(switch(true).unwrap());
         assert_eq!(count_events(&owner, "shared-lock.available"), 0);
+        // A later access edit must not overwrite why this ticket was canceled.
+        ws.set_shared_lock_projects(
+            &manager_id,
+            "device",
+            Some(vec![manager_id.clone(), owner_id.clone()]),
+            None,
+        )
+        .unwrap();
+        ws.set_shared_lock_projects(
+            &manager_id,
+            "device",
+            Some(vec![
+                manager_id.clone(),
+                owner_id.clone(),
+                waiting_id.clone(),
+            ]),
+            None,
+        )
+        .unwrap();
         drop(waiting_guard);
         assert!(join.join().unwrap().unwrap_err().1.contains("disabled"));
 

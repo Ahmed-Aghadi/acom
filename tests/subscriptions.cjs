@@ -1015,3 +1015,51 @@ test('owner edits shared lock access without replacing the lock or reviving remo
   assert.equal(restored.holder_project,other.id);
   assert.deepEqual(await access('all'),{changed:false,projects:'all'});
 }));
+
+test('shared lock history records creation and each canceled claim for its own project', async () => fixture(async ({api,cli,db,project,other,start,stop}) => {
+  const name='shared history device', lock={name,global:true};
+  const history=async(kind, agent)=>{
+    const result=await cli(['--json','history','--lock',name,'--kind',kind,...(agent?['--agent',String(agent)]:[])]);
+    assert.equal(result.status,0,result.stderr);
+    return JSON.parse(result.stdout).events;
+  };
+  const foreignHistory=async kind=>(await api('GET',`/p/${other.id}/history?lock=${encodeURIComponent(name)}&kind=${kind}`)).events;
+  const create={...lock,about:'Test device',projects:[project.id],max_ttl:120};
+  db(c=>c.exec("CREATE TRIGGER global.reject_creation_history BEFORE INSERT ON account_events WHEN json_extract(NEW.details,'$.kind')='shared-lock.created' BEGIN SELECT RAISE(ABORT,'creation history failed'); END"));
+  await api('POST','/locks',create,500);
+  db(c=>c.exec('DROP TRIGGER global.reject_creation_history'));
+  await api('POST','/locks',create);
+  await api('POST','/locks',create,409);
+  const created=await history('shared-lock.created');
+  assert.equal(created.length,1);
+  assert.equal(created[0].actor,'user');
+  assert.equal(created[0].details.max_ttl,120);
+  assert.ok(created[0].at>0);
+  await api('POST','/locks/access',{...lock,projects:'all'});
+  await api('POST',`/p/${other.id}/locks/acquire`,{...lock,agent:8});
+  for (const [i,action] of ['access','disable'].entries()) {
+    const waiting=cli(['lock','acquire',name,'--global','--wait','10s'],1);
+    await until(()=>db(c=>c.prepare('SELECT count(*) AS n FROM global.shared_lock_queue').get().n)===1,'agent has queued');
+    const route=`/p/${other.id}/locks/${action}`;
+    const edit=action==='access'?{...lock,projects:[other.id]}:lock;
+    db(c=>c.exec("CREATE TRIGGER global.reject_queue_history BEFORE INSERT ON account_events WHEN json_extract(NEW.details,'$.kind')='shared-lock.acquire-canceled' BEGIN SELECT RAISE(ABORT,'queue history failed'); END"));
+    await api('POST',route,edit,500);
+    db(c=>c.exec('DROP TRIGGER global.reject_queue_history'));
+    assert.equal(db(c=>c.prepare('SELECT count(*) AS n FROM global.shared_lock_queue').get().n),1);
+    await api('POST',route,edit);
+    await api('POST',`/p/${other.id}/locks/${action==='access'?'access':'enable'}`,action==='access'?{...lock,projects:'all'}:lock);
+    const result=await waiting;
+    assert.notEqual(result.status,0);
+    const reason=action==='access'?"your project's access was removed":'the lock was disabled';
+    assert.ok(result.stderr.includes(reason),result.stderr);
+    await until(async()=>(await history('shared-lock.acquire-canceled',1)).length===i+1,'agent cancellation history');
+    const events=await history('shared-lock.acquire-canceled',1);
+    assert.equal(events.filter(e=>e.details.reason===reason && e.agent===1 && e.actor==='user').length,1);
+  }
+  await stop();
+  await start();
+  assert.equal((await history('shared-lock.acquire-canceled',1)).length,2);
+  assert.equal((await history('shared-lock.created')).length,1);
+  assert.deepEqual(await foreignHistory('shared-lock.acquire-canceled'),[]);
+  assert.deepEqual(await foreignHistory('shared-lock.created'),[]);
+}));

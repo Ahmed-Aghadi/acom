@@ -112,6 +112,30 @@ impl St {
         .ok_or_else(|| not_found("no global lock with that name in this project"))
     }
 
+    fn cancel_shared_claims(
+        &self,
+        lock: i64,
+        name: &str,
+        keep_projects: Option<&str>,
+        reason: &str,
+        by: &str,
+    ) -> R<()> {
+        // Snapshot the affected tickets before removing them in the owner's transaction.
+        // Each waiter and its project history can then recover the same reason.
+        let affected = "lock_id=?1 AND project NOT IN (SELECT value FROM json_each(?2))";
+        self.db.execute(&format!(
+            "INSERT INTO global.account_events(at,details)
+             SELECT ?3,json_object('kind','shared-lock.acquire-canceled','details',
+                json_object('name',?4,'project',project,'agent',agent,'ticket',id,'reason',?5,'by',?6))
+             FROM global.shared_lock_queue WHERE {affected} AND deadline>?3 ORDER BY id"),
+             params![lock,keep_projects,now(),name,reason,by])?;
+        self.db.execute(
+            &format!("DELETE FROM global.shared_lock_queue WHERE {affected}"),
+            params![lock, keep_projects],
+        )?;
+        Ok(())
+    }
+
     // Journal replay can lag behind an access edit. The next edit's previous
     // scope tells us who could see the lock when this particular event happened.
     pub(super) fn shared_visible_at(&self, name: &str, event: i64) -> R<bool> {
@@ -273,15 +297,18 @@ impl App {
                 "a global lock needs a one-line name (up to 256 bytes), a purpose (up to 2048 bytes), and a positive maximum TTL",
             ));
         }
-        let st = self.lock();
-        let count = st.db.execute(
-            "INSERT OR IGNORE INTO global.shared_locks(name,about,projects,max_ttl) VALUES(?,?,?,?)",
-            params![name,about,projects.map(|ids|json!(ids).to_string()),max],
-        )?;
-        if count == 0 {
-            return Err(conflict("global lock already exists"));
-        }
-        Ok(())
+        self.lock().atomic(|st| {
+            let count = st.db.execute(
+                "INSERT OR IGNORE INTO global.shared_locks(name,about,projects,max_ttl) VALUES(?,?,?,?)",
+                params![name,about,projects.as_ref().map(|ids|json!(ids).to_string()),max],
+            )?;
+            if count == 0 {
+                return Err(conflict("global lock already exists"));
+            }
+            accounts::record(st, "shared-lock.created", json!({
+                "name":name,"about":about,"max_ttl":max,"projects":projects,"created_from":st.project_key
+            }))
+        })
     }
 
     pub fn shared_locks_page(&self, q: PageQuery) -> R<Value> {
@@ -381,11 +408,13 @@ impl App {
                 "UPDATE global.shared_locks SET projects=?2 WHERE id=?1",
                 params![id, saved],
             )?;
-            if saved.is_some() {
-                st.db.execute(
-                    "DELETE FROM global.shared_lock_queue WHERE lock_id=?1
-                    AND project NOT IN (SELECT value FROM json_each(?2))",
-                    params![id, saved],
+            if let Some(scope) = saved.as_deref() {
+                st.cancel_shared_claims(
+                    id,
+                    name,
+                    Some(scope),
+                    "your project's access was removed",
+                    "user",
                 )?;
             }
             accounts::record(
@@ -414,7 +443,7 @@ impl App {
                 st.db.execute("DELETE FROM global.disabled_shared_locks WHERE lock_id=?1",[id])?;
             } else {
                 st.db.execute("INSERT INTO global.disabled_shared_locks(lock_id) VALUES(?1)",[id])?;
-                st.db.execute("DELETE FROM global.shared_lock_queue WHERE lock_id=?1",[id])?;
+                st.cancel_shared_claims(id,name,None,"the lock was disabled",by)?;
                 if let Some(holder) = row["holder"].as_i64() {
                     st.notice(holder, &format!("Global lock {name} was disabled. Finish using the resource and release it. You cannot renew while it is disabled."))?;
                 }
@@ -492,7 +521,6 @@ impl App {
         };
         let start = turn(&st)?;
         let mut ticket = None;
-        let mut queue_cursor = 0_i64;
         let queue_until = now()
             .saturating_add(i64::try_from(wait).unwrap_or(i64::MAX))
             .saturating_add(1);
@@ -506,13 +534,11 @@ impl App {
                 if let Some(ticket) = ticket {
                     let queued: bool = st.db.query_row("SELECT EXISTS(SELECT 1 FROM global.shared_lock_queue WHERE id=?1)",[ticket],|r|r.get(0))?;
                     if !queued {
-                        let revoked: bool = st.db.query_row("SELECT EXISTS(SELECT 1 FROM global.account_events
-                            WHERE json_extract(details,'$.kind')='shared-lock.projects-changed'
-                            AND json_extract(details,'$.details.name')=?1 AND id>?2
-                            AND json_type(details,'$.details.projects')='array'
-                            AND NOT EXISTS(SELECT 1 FROM json_each(details,'$.details.projects') WHERE value=?3))",
-                            params![name,queue_cursor,st.project_key],|r|r.get(0))?;
-                        let reason = if revoked { "your project's access was removed" } else if Instant::now() >= deadline { "the wait timed out" } else { "the lock was disabled" };
+                        let cancellation: Option<String> = st.db.query_row(
+                            "SELECT json_extract(details,'$.details.reason') FROM global.account_events
+                             WHERE json_extract(details,'$.kind')='shared-lock.acquire-canceled'
+                               AND json_extract(details,'$.details.ticket')=?1", [ticket], |r|r.get(0)).optional()?;
+                        let reason = cancellation.as_deref().unwrap_or(if Instant::now() >= deadline { "the wait timed out" } else { "the request left the queue" });
                         return Err(conflict(format!("stopped waiting for global lock {name}: {reason}")));
                     }
                 }
@@ -550,7 +576,6 @@ impl App {
                 if let Some(id) = ticket {return Ok(Claim::Queued(id));}
                 st.db.execute("INSERT INTO global.shared_lock_queue(lock_id,project,agent,deadline) VALUES(?,?,?,?)",
                     params![lock,st.project_key,agent,queue_until])?;
-                queue_cursor = st.db.query_row("SELECT coalesce(max(id),0) FROM global.account_events", [], |r|r.get(0))?;
                 Ok(Claim::Queued(st.db.last_insert_rowid()))
             });
             match outcome {

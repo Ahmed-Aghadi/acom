@@ -21,6 +21,8 @@ CREATE TABLE IF NOT EXISTS global.account_events (
  id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, details TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS global.shared_lock_scope_events ON account_events(json_extract(details,'$.details.name'),id)
  WHERE json_extract(details,'$.kind')='shared-lock.projects-changed';
+CREATE UNIQUE INDEX IF NOT EXISTS global.shared_lock_canceled_tickets ON account_events(json_extract(details,'$.details.ticket'))
+ WHERE json_extract(details,'$.kind')='shared-lock.acquire-canceled';
 CREATE TABLE IF NOT EXISTS global.command_receipts(id INTEGER PRIMARY KEY AUTOINCREMENT,at INTEGER NOT NULL,response TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS global.shared_locks (
  id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, about TEXT NOT NULL, projects TEXT,
@@ -165,8 +167,16 @@ pub(super) fn sync(st: &St) -> R<()> {
             let kind = event["kind"]
                 .as_str()
                 .ok_or_else(|| Fail(500, "missing account event kind".into()))?;
-            if kind == "shared-lock.projects-changed" {
-                let details = &event["details"];
+            let details = &event["details"];
+            if kind == "shared-lock.acquire-canceled" {
+                if details["project"].as_str() == st.project_key.as_deref() {
+                    st.db.execute("INSERT INTO events(project,at,kind,actor,agent,lock,details) VALUES(?1,?2,?3,?4,?5,?6,?7)",
+                        params![project,row["at"].as_i64(),kind,details["by"].as_str(),details["agent"].as_i64(),details["name"].as_str(),
+                            json!({"global":true,"reason":details["reason"],"ticket":details["ticket"]}).to_string()])?;
+                }
+                continue;
+            }
+            if matches!(kind, "shared-lock.created" | "shared-lock.projects-changed") {
                 let name = details["name"]
                     .as_str()
                     .ok_or_else(|| Fail(500, "missing shared lock name".into()))?;
@@ -176,6 +186,14 @@ pub(super) fn sync(st: &St) -> R<()> {
                             ids.iter().any(|v| v.as_str() == st.project_key.as_deref())
                         })
                 };
+                if kind == "shared-lock.created" {
+                    if member(&details["projects"]) {
+                        st.db.execute("INSERT INTO events(project,at,kind,actor,lock,details) VALUES(?1,?2,?3,'user',?4,?5)",
+                            params![project,row["at"].as_i64(),kind,name,
+                                json!({"global":true,"about":details["about"],"max_ttl":details["max_ttl"]}).to_string()])?;
+                    }
+                    continue;
+                }
                 let had_access = member(&details["previous"]);
                 let has_access = member(&details["projects"]);
                 if had_access || has_access {
@@ -196,7 +214,6 @@ pub(super) fn sync(st: &St) -> R<()> {
                 kind,
                 "shared-lock.available" | "lock.disabled" | "lock.enabled"
             ) {
-                let details = &event["details"];
                 if st.shared_visible_at(
                     details["name"].as_str().unwrap_or(""),
                     row["id"].as_i64().unwrap(),

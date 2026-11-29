@@ -239,6 +239,8 @@ To change an existing shared lock, choose **Edit project access** or run `acom l
 
 For maintenance, choose **Disable** on the lock in Overview, or run `acom lock disable NAME` (add `--global` for a shared resource). Queued acquisitions return an error. A current holder gets a notice and keeps its lease until release or expiry. Check that its work on the resource has finished before starting maintenance. Use **Enable** or `acom lock enable NAME` to allow claims and renewals again. The setting survives server restarts.
 
+Use `acom history --lock NAME` to see when a shared lock was created and when access changed. Add `--agent ID --kind shared-lock.acquire-canceled` to see why that agent’s queued requests were canceled.
+
 Agents can use `acom subscribe --lock NAME [--global]` while doing other work, or `acom wait --idle --timeout 1h --lock NAME [--global]` for a one-shot wake. Availability may change before they acquire. In your own shell, `acom watch --lock NAME [--global] --timeout 10m` reports availability when the lock is enabled and free. Supply its `--after` cursor to watch later events. If the project loses access, the watch reports `shared-lock.access-revoked` and stops at that cursor. Enabling a still-held lock produces an alert only after the lease ends and the lock becomes available.
 
 ## Models and self-configuration
