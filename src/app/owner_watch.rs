@@ -97,7 +97,7 @@ impl App {
                 ));
             }
             let candidates = Self::event_rows(st,
-            "SELECT id,project,at,kind,actor,agent,thread,lock,
+            &format!("SELECT id,project,at,kind,actor,agent,thread,lock,
                 CASE WHEN length(CAST(details AS BLOB))<=?11 THEN details END AS details,
                 length(CAST(details AS BLOB))>?11 AS oversized
              FROM events NOT INDEXED WHERE project=?1 AND id>?2 AND id<=?3 AND (
@@ -105,8 +105,8 @@ impl App {
                 (kind IN ('agent.state','agent.created') AND (?6 IS NULL OR coalesce(json_extract(details,'$.to'),json_extract(details,'$.state')) IN (SELECT value FROM json_each(?6))))
                 OR (?7 AND kind='agent.status')))
               OR (?8 AND kind='message.sent' AND (?9 IS NULL OR thread=?9))
-              OR (lock=?12 AND ((?13 AND kind='shared-lock.available') OR (NOT ?13 AND coalesce(json_extract(details,'$.global'),0)=0 AND kind IN ('lock.released','lock.expired')))))
-             ORDER BY id LIMIT ?10",
+              OR (lock=?12 AND ((?13 AND kind='shared-lock.available') OR (NOT ?13 AND {local_available}))))
+             ORDER BY id LIMIT ?10", local_available=subscriptions::LOCAL_LOCK_AVAILABLE_EVENT),
             params![project, after, through, q.lifecycle,
                 agents.as_ref().map(|ids| json!(ids).to_string()),
                 states.as_ref().map(|states| json!(states).to_string()),

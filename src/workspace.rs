@@ -495,6 +495,29 @@ impl Workspace {
             .new_shared_lock(name, about, projects, max)
     }
 
+    pub fn set_shared_lock_enabled(
+        &self,
+        project: &str,
+        name: &str,
+        enabled: bool,
+        by: &str,
+    ) -> R<bool> {
+        let _guard = self.lifecycle();
+        self.require_running()?;
+        let engine = self.lookup(project)?;
+        let holder = match engine.shared_lease(name)? {
+            Some((id, _)) if id != project => self.lookup(&id)?,
+            _ => engine,
+        };
+        let changed = holder.set_shared_lock_enabled(name, enabled, by)?;
+        if changed {
+            for (_, engine) in self.engines() {
+                engine.cv.notify_all();
+            }
+        }
+        Ok(changed)
+    }
+
     pub fn remove(&self, id: &str, by: &str) -> R<Value> {
         let _lifecycle = self.lifecycle();
         self.require_running()?;
@@ -903,6 +926,224 @@ mod tests {
 
     fn insert_idle(engine: &App) {
         engine.lock().db.execute("INSERT INTO agents(id,project,name,task,harness,model,effort,state,launched_by,launched_at) VALUES(1,1,'worker','synthetic task','claude','claude-opus-5-5','medium','idle',0,0)",[]).unwrap();
+    }
+
+    #[test]
+    fn existing_shared_locks_default_to_enabled_and_keep_their_switch_on_restart() {
+        let fixture = Fixture::new();
+        let project = {
+            let ws = fixture.open();
+            let p = ws.add(&fixture.project("project"), "user").unwrap();
+            ws.new_shared_lock(id(&p), "device", "Device", None, 60)
+                .unwrap();
+            ws.shutdown().unwrap();
+            id(&p).to_owned()
+        };
+        // Recreate a pre-switch shared store with its existing named resource.
+        let old = rusqlite::Connection::open(fixture.home().join("global/shared.db")).unwrap();
+        old.execute_batch(
+            "DROP TRIGGER remove_shared_lock_policy;
+            DROP TABLE disabled_shared_locks;
+            DELETE FROM view_revisions WHERE name='disabled_shared_locks'",
+        )
+        .unwrap();
+        drop(old);
+        {
+            let ws = fixture.open();
+            let engine = ws.lookup(&project).unwrap();
+            let lock = engine
+                .shared_lock_view(crate::app::LockLookup::Name("device".into()))
+                .unwrap();
+            assert_eq!(lock["disabled"], false);
+            let first = engine.shared_locks_page(Default::default()).unwrap();
+            assert_eq!(first["items"][0]["disabled"], false);
+            ws.set_shared_lock_enabled(&project, "device", false, "user")
+                .unwrap();
+            let updated = engine
+                .shared_locks_page(crate::paging::PageQuery {
+                    since: Some(first["revision"].as_str().unwrap().to_owned()),
+                    ..Default::default()
+                })
+                .unwrap();
+            assert_eq!(updated["items"][0]["disabled"], true);
+            ws.shutdown().unwrap();
+        }
+        let ws = fixture.open();
+        let engine = ws.lookup(&project).unwrap();
+        assert_eq!(
+            engine
+                .shared_lock_view(crate::app::LockLookup::Name("device".into()))
+                .unwrap()["disabled"],
+            true
+        );
+    }
+
+    #[test]
+    fn disabling_a_shared_lock_preserves_the_lease_and_cancels_waiters_across_projects() {
+        let fixture = Fixture::new();
+        let ws = fixture.open();
+        let add = |name| id(&ws.add(&fixture.project(name), "user").unwrap()).to_owned();
+        let owner_id = add("owner");
+        let waiting_id = add("waiting");
+        let manager_id = add("manager");
+        let outsider_id = add("outside");
+        ws.new_shared_lock(
+            &owner_id,
+            "device",
+            "Test device",
+            Some(vec![
+                owner_id.clone(),
+                waiting_id.clone(),
+                manager_id.clone(),
+            ]),
+            60,
+        )
+        .unwrap();
+        let owner = ws.lookup(&owner_id).unwrap();
+        let waiting = ws.lookup(&waiting_id).unwrap();
+        for engine in [&owner, &waiting] {
+            insert_idle(engine);
+            engine
+                .lock()
+                .db
+                .execute("UPDATE agents SET state='working'", [])
+                .unwrap();
+        }
+        let view = || {
+            owner
+                .shared_lock_view(crate::app::LockLookup::Name("device".into()))
+                .unwrap()
+        };
+        let count = |engine: &App, sql: &str| {
+            engine
+                .lock()
+                .db
+                .query_row(sql, [], |r| r.get::<_, i64>(0))
+                .unwrap()
+        };
+        let switch = |enabled| ws.set_shared_lock_enabled(&manager_id, "device", enabled, "user");
+        owner.acquire_shared(1, "device", 0, Some(42)).unwrap();
+        let held = view();
+        let waiter = waiting.clone();
+        let join = std::thread::spawn(move || waiter.acquire_shared(1, "device", 20, None));
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while count(&owner, "SELECT count(*) FROM global.shared_lock_queue") == 0 {
+            assert!(std::time::Instant::now() < end);
+            std::thread::yield_now();
+        }
+        // Keep the waiter asleep across BOTH transitions; checking the disabled
+        // flag only when it next runs would incorrectly allow the canceled claim.
+        let waiting_guard = waiting.lock();
+        assert_eq!(
+            ws.set_shared_lock_enabled(&outsider_id, "device", false, "user")
+                .unwrap_err()
+                .0,
+            404
+        );
+        owner
+            .lock()
+            .db
+            .execute_batch(
+                "CREATE TRIGGER reject_disable_notice BEFORE INSERT ON notices
+          BEGIN SELECT RAISE(ABORT,'reject notification'); END;",
+            )
+            .unwrap();
+        assert!(switch(false).is_err());
+        assert_eq!(view()["disabled"], false);
+        assert_eq!(
+            count(&owner, "SELECT count(*) FROM global.shared_lock_queue"),
+            1
+        );
+        owner
+            .lock()
+            .db
+            .execute_batch("DROP TRIGGER reject_disable_notice")
+            .unwrap();
+        assert!(switch(false).unwrap());
+        assert!(!switch(false).unwrap());
+        let disabled = view();
+        assert_eq!(disabled["disabled"], true);
+        for key in [
+            "holder",
+            "holder_project",
+            "acquired_at",
+            "expires_at",
+            "generation",
+        ] {
+            assert_eq!(disabled[key], held[key]);
+        }
+        assert_eq!(
+            count(
+                &owner,
+                "SELECT count(*) FROM notices WHERE agent_id=1 AND text LIKE '%device was disabled%'"
+            ),
+            1
+        );
+        assert_eq!(
+            count(&owner, "SELECT count(*) FROM global.shared_lock_queue"),
+            0
+        );
+        assert!(
+            owner
+                .acquire_shared(1, "device", 0, Some(8))
+                .unwrap_err()
+                .1
+                .contains("disabled")
+        );
+        assert_eq!(view()["expires_at"], held["expires_at"]);
+        assert!(switch(true).unwrap());
+        assert_eq!(count_events(&owner, "shared-lock.available"), 0);
+        drop(waiting_guard);
+        assert!(join.join().unwrap().unwrap_err().1.contains("disabled"));
+
+        assert!(switch(false).unwrap());
+        owner.release_shared(1, "device").unwrap();
+        assert!(
+            waiting
+                .acquire_shared(1, "device", 0, None)
+                .unwrap_err()
+                .1
+                .contains("disabled")
+        );
+        assert_eq!(count_events(&owner, "shared-lock.available"), 0);
+        assert!(switch(true).unwrap());
+        assert!(!switch(true).unwrap());
+        waiting.sync_accounts().unwrap();
+        assert_eq!(count_events(&waiting, "shared-lock.available"), 1);
+        assert_eq!(
+            count(
+                &waiting,
+                "SELECT count(*) FROM events WHERE kind='lock.disabled' AND actor='user'"
+            ),
+            2
+        );
+        let outsider = ws.lookup(&outsider_id).unwrap();
+        outsider.sync_accounts().unwrap();
+        assert_eq!(
+            count(&outsider, "SELECT count(*) FROM events WHERE lock='device'"),
+            0
+        );
+        waiting.acquire_shared(1, "device", 0, None).unwrap();
+        assert!(switch(false).unwrap());
+        waiting
+            .lock()
+            .db
+            .execute(
+                "UPDATE global.shared_locks SET expires_at=0 WHERE name='device'",
+                [],
+            )
+            .unwrap();
+        waiting.tick().unwrap();
+        assert!(view()["holder"].is_null());
+        assert_eq!(view()["disabled"], true);
+        assert_eq!(
+            count(
+                &waiting,
+                "SELECT count(*) FROM events WHERE kind='lock.expired' AND lock='device'"
+            ),
+            1
+        );
+        assert_eq!(count_events(&waiting, "shared-lock.available"), 1);
     }
 
     #[test]

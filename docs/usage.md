@@ -235,7 +235,9 @@ acom lock new test-device --global --projects UUID1,UUID2 --about "Exclusive dev
 
 Include the current project in the list. `acom locks --global` lists visible resources and shows the holder as `project name / agent #ID`. Same-name projects get a distinguishing UUID prefix. Read a lock by ID or exact name, for example `acom lock read "Test device" --global`. Use `--name 42` for a lock named `42`. The record keeps the full holder project UUID. `acom lock free NAME --global` lets the user release it. The project and resource TTL ceilings both apply. One server coordinates the leases. The holder must finish or stop any remote work before releasing the device.
 
-Agents can use `acom subscribe --lock NAME [--global]` while doing other work, or `acom wait --idle --timeout 1h --lock NAME [--global]` for a one-shot wake. Availability may change before they acquire. In your own shell, `acom watch --lock NAME [--global] --timeout 10m` returns immediately if free, or on a release. Supply its `--after` cursor to watch subsequent releases.
+For maintenance, choose **Disable** on the lock in Overview, or run `acom lock disable NAME` (add `--global` for a shared resource). Queued acquisitions return an error. A current holder gets a notice and keeps its lease until release or expiry. Check that its work on the resource has finished before starting maintenance. Use **Enable** or `acom lock enable NAME` to allow claims and renewals again. The setting survives server restarts.
+
+Agents can use `acom subscribe --lock NAME [--global]` while doing other work, or `acom wait --idle --timeout 1h --lock NAME [--global]` for a one-shot wake. Availability may change before they acquire. In your own shell, `acom watch --lock NAME [--global] --timeout 10m` reports availability when the lock is enabled and free. Supply its `--after` cursor to watch later availability events. Enabling a still-held lock produces an alert only after the lease ends and the lock becomes available.
 
 ## Models and self-configuration
 

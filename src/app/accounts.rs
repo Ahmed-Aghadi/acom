@@ -24,6 +24,10 @@ CREATE TABLE IF NOT EXISTS global.shared_locks (
  id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, about TEXT NOT NULL, projects TEXT,
  max_ttl INTEGER NOT NULL, generation INTEGER NOT NULL DEFAULT 0, holder_project TEXT, holder INTEGER, acquired_at INTEGER, expires_at INTEGER);
 CREATE INDEX IF NOT EXISTS global.shared_lock_holders ON shared_locks(holder_project,holder);
+CREATE TABLE IF NOT EXISTS global.disabled_shared_locks (lock_id INTEGER PRIMARY KEY);
+CREATE TRIGGER IF NOT EXISTS global.remove_shared_lock_policy AFTER DELETE ON shared_locks BEGIN
+ DELETE FROM disabled_shared_locks WHERE lock_id=OLD.id;
+END;
 CREATE TABLE IF NOT EXISTS global.shared_lock_queue (
  id INTEGER PRIMARY KEY AUTOINCREMENT, lock_id INTEGER NOT NULL, project TEXT NOT NULL, agent INTEGER NOT NULL, deadline INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS global.shared_queue_order ON shared_lock_queue(lock_id,id);
@@ -35,6 +39,7 @@ PRAGMA global.user_version=1;
 
 pub(super) const TABLES: &[&str] = &[
     "shared_locks",
+    "disabled_shared_locks",
     "configs",
     "config_uses",
     "usage",
@@ -158,11 +163,18 @@ pub(super) fn sync(st: &St) -> R<()> {
             let kind = event["kind"]
                 .as_str()
                 .ok_or_else(|| Fail(500, "missing account event kind".into()))?;
-            if kind == "shared-lock.available" {
+            if matches!(
+                kind,
+                "shared-lock.available" | "lock.disabled" | "lock.enabled"
+            ) {
                 let details = &event["details"];
                 if st.shared_visible(details["name"].as_str().unwrap_or(""))? {
-                    st.db.execute("INSERT INTO events(project,at,kind,actor,lock,details) VALUES(?1,?2,?3,'acom',?4,?5)",
-                        params![project,row["at"].as_i64(),kind,details["name"].as_str(),details.to_string()])?;
+                    let holder = details["holder_project"]
+                        .as_str()
+                        .filter(|p| Some(*p) == st.project_key.as_deref())
+                        .and(details["holder"].as_i64());
+                    st.db.execute("INSERT INTO events(project,at,kind,actor,agent,lock,details) VALUES(?1,?2,?3,?4,?5,?6,?7)",
+                        params![project,row["at"].as_i64(),kind,details["by"].as_str().unwrap_or("acom"),holder,details["name"].as_str(),details.to_string()])?;
                 }
                 continue;
             }

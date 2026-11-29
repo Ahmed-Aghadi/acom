@@ -649,6 +649,7 @@ fn validate_request(method: &str, p: &[&str], q: &Query, b: &Value) -> R<()> {
         ("POST", ["locks"]) => ("agent project name about", "", ""),
         ("POST", ["locks", "acquire"]) => ("agent name wait ttl global", "", ""),
         ("POST", ["locks", "release"]) => ("agent name global", "", ""),
+        ("POST", ["locks", "enable" | "disable"]) => ("project name global", "", ""),
         ("POST", ["locks", "free"]) => ("project name via", "", ""),
         ("POST", ["configs"]) | ("PUT", ["configs", _]) => ("name settings via", "", ""),
         ("PUT", ["projects", _, "config"]) => ("config custom via", "", ""),
@@ -1444,6 +1445,12 @@ fn route(app: &Arc<App>, method: &str, p: &[&str], q: &Query, b: &Value) -> R<Re
                 app.release(int(b, "agent")?, &text(b, "name")?)?;
             }
             J(json!({}))
+        }
+        ("POST", ["locks", action @ ("enable" | "disable")]) => {
+            let enabled = *action == "enable";
+            let changed =
+                app.set_lock_enabled(int(b, "project")?, &text(b, "name")?, enabled, "user")?;
+            J(json!({"disabled":!enabled,"changed":changed}))
         }
         ("POST", ["locks", "free"]) => {
             let project = int(b, "project")?;

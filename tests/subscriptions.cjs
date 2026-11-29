@@ -800,6 +800,12 @@ test('shared lock form, project selection and scoped list', {skip:process.env.AC
     const shared = await api('GET', `/p/${project.id}/global-locks/by-name?name=Test%20device`);
     assert.ok(shared.holder_project_label.startsWith(other.name+' · '));
     await panel.getByText(`Held by ${shared.holder_project_label} / agent #8`, {exact:false}).waitFor();
+    page.once('dialog',d=>d.accept());
+    await panel.getByRole('button',{name:'Disable',exact:true}).click();
+    await panel.getByText(`Disabled · Held by ${shared.holder_project_label} / agent #8`, {exact:false}).waitFor();
+    const otherView = await api('GET', `/p/${other.id}/global-locks/by-name?name=Test%20device`);
+    assert.equal(otherView.disabled,true);
+    assert.equal(otherView.holder,8);
     for(const width of [1280,390]){
       await page.setViewportSize({width,height:800});
       assert.ok(await panel.evaluate(el=>el.getBoundingClientRect().right<=innerWidth));
@@ -807,6 +813,9 @@ test('shared lock form, project selection and scoped list', {skip:process.env.AC
     }
     page.once('dialog',d=>d.accept());
     await panel.getByRole('button',{name:'Free',exact:true}).click();
+    await panel.getByText(/Disabled · No holder/).waitFor();
+    page.once('dialog',d=>d.accept());
+    await panel.getByRole('button',{name:'Enable',exact:true}).click();
     await panel.getByText(/Available · Maximum lease/).waitFor();
   }finally{await browser.close();}
 }));
@@ -880,4 +889,60 @@ test('lock reads accept exact names and global holder labels follow project name
   await api('GET',`/p/${duplicate.id}/global-locks/by-name?name=${encodeURIComponent(name)}`,undefined,404);
   await api('POST',`/projects/${duplicate.id}/remove`,{});
   assert.equal(await label(),other.name);
+}));
+
+test('disabled project and shared locks preserve watches until an enabled lock becomes free', async () => fixture(async ({cli, api, project, other}) => {
+  const name = 'maintenance device';
+  const run = async (args, agent) => {
+    const result = await cli(['--json', ...args], agent);
+    assert.equal(result.status, 0, result.stderr);
+    return JSON.parse(result.stdout);
+  };
+  for (const global of [false, true]) {
+    const scope = global ? ['--global'] : [];
+    const waiter = global ? 4 : 2, subscriber = global ? 5 : 3;
+    const toggle = action => run(['lock', action, name, ...scope]);
+    const watch = (...args) => run(['watch','--lock',name,...scope,'--timeout','0s',...args]);
+    await run(['lock','new',name,'--about','A test resource', ...scope, ...(global ? ['--projects','all'] : [])]);
+    await run(['lock','acquire',name,...scope],1);
+    const waiting = await run(['wait','--idle','--timeout','1h','--lock',name,...scope],waiter);
+    const baseline = await watch();
+    assert.equal(baseline.lock_available, false);
+    assert.deepEqual(await toggle('disable'), {disabled:true, changed:true});
+    assert.deepEqual(await toggle('disable'), {disabled:true, changed:false});
+    const held = await run(['lock','read',name,...scope],1);
+    assert.equal(held.disabled,true);
+    assert.equal(held.holder,1);
+    assert.notEqual((await cli(['lock','enable',name,...scope],1)).status,0);
+    await api('POST','/locks/enable',{agent:1,global,name},400);
+    await api('POST','/locks/enable',{global:'false',name},400);
+    await api('POST','/locks/enable',{project:project.id,global,name:'unknown lock'},404);
+    if (global) {
+      const peer = await api('GET',`/p/${other.id}/global-locks/by-name?name=maintenance%20device`);
+      assert.equal(peer.disabled,true);
+      assert.equal(peer.holder_project,project.id);
+    }
+    await run(['lock','release',name,...scope],1);
+    const absent = await watch();
+    assert.equal(absent.lock_available,false);
+    assert.deepEqual((await watch('--after',String(baseline.cursor))).events,[]);
+    const stillWaiting = await run(['subscription',String(waiting.id)],waiter);
+    assert.equal(stillWaiting.state,'active',JSON.stringify({global,stillWaiting}));
+    const persistent = await run(['subscribe','--lock',name,...scope],subscriber);
+    assert.deepEqual(await toggle('enable'),{disabled:false, changed:true});
+    assert.deepEqual(await toggle('enable'),{disabled:false, changed:false});
+    const ready = await run(['watch','--lock',name,...scope,'--after',String(absent.cursor),'--timeout','3s']);
+    assert.equal(ready.events.length,1);
+    assert.equal((await watch()).lock_available,true);
+    await until(async () => (await run(['subscription',String(waiting.id)],waiter)).state === 'resolved','availability resolved the original wait');
+    assert.match((await hook(api,subscriber)).text,/became available/);
+    await run(['unsubscribe',String(persistent.id)],subscriber);
+    await run(['lock','acquire',name,...scope],1);
+    await toggle('disable');
+    const heldCursor = (await watch()).cursor;
+    await toggle('enable');
+    assert.deepEqual((await watch('--after',String(heldCursor))).events,[]);
+    await run(['lock','release',name,...scope],1);
+    assert.equal((await run(['watch','--lock',name,...scope,'--after',String(heldCursor),'--timeout','3s'])).events.length,1);
+  }
 }));

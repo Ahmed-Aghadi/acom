@@ -371,6 +371,12 @@ fn ceiling(st: &St) -> R<i64> {
         .query_row("SELECT coalesce(max(id),0) FROM events", [], |r| r.get(0))?)
 }
 
+// Release events predating lock disabling always made a local lock available.
+pub(super) const LOCAL_LOCK_AVAILABLE_EVENT: &str =
+    "coalesce(json_extract(details,'$.global'),0)=0 AND
+     kind IN ('lock.released','lock.expired','lock.enabled') AND
+     coalesce(json_extract(details,'$.available'),kind<>'lock.enabled')=1";
+
 pub(super) fn events(
     st: &St,
     owner: i64,
@@ -386,7 +392,7 @@ pub(super) fn events(
         None => (false, json!([])),
     };
     let u = watch.usage.as_ref();
-    App::event_rows(st, "SELECT id,at,kind,agent,thread,lock,
+    App::event_rows(st, &format!("SELECT id,at,kind,agent,thread,lock,
       CASE WHEN length(CAST(details AS BLOB))>4096 THEN json_object('summary','Details shortened; read this event with acom history') ELSE details END details
       FROM events WHERE project=?1 AND id>?2 AND id<=?3 AND (?13 IS NULL OR at<?13) AND (
        (((?4 AND agent<>?5) OR EXISTS(SELECT 1 FROM json_each(?6) WHERE value=events.agent)) AND (
@@ -395,12 +401,12 @@ pub(super) fn events(
          OR (kind='agent.failed' AND EXISTS(SELECT 1 FROM json_each(?7) WHERE value='crashed'))
          OR (kind='agent.replaced' AND EXISTS(SELECT 1 FROM json_each(?7) WHERE value='replaced'))
          OR (kind='agent.status' AND ?8)))
-       OR (lock=?15 AND ((?16 AND kind='shared-lock.available') OR (NOT ?16 AND coalesce(json_extract(details,'$.global'),0)=0 AND kind IN ('lock.released','lock.expired'))))
+       OR (lock=?15 AND ((?16 AND kind='shared-lock.available') OR (NOT ?16 AND {LOCAL_LOCK_AVAILABLE_EVENT})))
        OR (json_extract(details,'$.provider')=?9 AND json_extract(details,'$.window')=?10 AND (
          (kind='usage.reset-due' AND ?11='reset-due') OR (kind='usage.observed' AND (
           (?11='above' AND json_extract(details,'$.used')>?12 AND (json_extract(details,'$.before_used') IS NULL OR json_extract(details,'$.before_used')<=?12))
           OR (?11='below' AND json_extract(details,'$.used')<?12 AND (json_extract(details,'$.before_used') IS NULL OR json_extract(details,'$.before_used')>=?12)))))))
-      ORDER BY id LIMIT ?14",
+      ORDER BY id LIMIT ?14"),
       params![st.agent(owner)?.project,after,through,all,owner,ids.to_string(),json!(watch.states).to_string(),watch.status_text,
         u.map(|u|u.provider.as_str()),u.map(|u|u.window.as_str()),u.map(|u|u.condition.as_str()),u.and_then(|u|u.percent),deadline,limit,watch.lock.as_ref().map(|l| &l.name),watch.lock.as_ref().is_some_and(|l| l.global)])
 }

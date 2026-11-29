@@ -124,6 +124,14 @@ pub(crate) fn validate_state(path: &Path) -> R<Connection> {
             }
         }
     }
+    let orphan_lock_control: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_foreign_key_check('lock_controls'))",
+        [],
+        |r| r.get(0),
+    )?;
+    if orphan_lock_control {
+        return Err(bad("archive contains settings for a missing project lock"));
+    }
     let invalid_access: bool = db.query_row(
         "SELECT EXISTS(SELECT 1 FROM thread_access a WHERE (a.private=1 AND a.joinable=1)
          OR ((a.private=1 OR a.joinable=0) AND EXISTS(
@@ -350,6 +358,33 @@ mod tests {
         assert_eq!(page["items"][0]["mark"], "handled");
         assert!(page["items"][0]["notified_at"].is_null());
         assert!(page["items"][0]["fetched_at"].is_null());
+    }
+
+    #[test]
+    fn imported_project_lock_stays_disabled_and_requires_its_original_resource() {
+        let stage = crate::archive::Stage::new(&std::env::temp_dir()).unwrap();
+        let path = stage.0.join("acom.db");
+        let app = App::open(stage.0.clone(), "http://localhost:1".into()).unwrap();
+        app.lock()
+            .db
+            .execute_batch(
+                "INSERT INTO projects(id,path,name,created_at) VALUES(1,'/example','Example',0)",
+            )
+            .unwrap();
+        app.new_lock(1, "device", "Test device").unwrap();
+        app.set_lock_enabled(1, "device", false, "user").unwrap();
+        let mut archived = validate_state(&path).unwrap();
+        prepare_import(&mut archived, "/restored", "Restored", None, "user").unwrap();
+        assert!(App::lock_row(&app.lock(), 1, "device").unwrap().disabled);
+        archived
+            .execute_batch("PRAGMA foreign_keys=OFF; UPDATE lock_controls SET name='nonexistent';")
+            .unwrap();
+        assert!(
+            validate_state(&path)
+                .unwrap_err()
+                .1
+                .contains("missing project lock")
+        );
     }
 
     #[test]

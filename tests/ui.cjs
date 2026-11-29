@@ -165,7 +165,7 @@ async function fixture(run) {
       items.push(row);
       if (Buffer.byteLength(JSON.stringify(envelope(items))) > budget) {
         items.pop();
-        if (!items.length) items.push({id:row.id,truncated:true,...Object.fromEntries(['project','thread','sender','at','kind','state','stopping','is_waiting','has_diagnostics','holder_stopping','user_member','unread','messages','private','joinable','owner','created_by','replacement','replacement_pending','replacement_start_pending','agent','mode','deadline','total_tokens','token_usage_state','token_usage_fields'].filter(k => row[k] != null).map(k => [k,row[k]]))});
+        if (!items.length) items.push({id:row.id,truncated:true,...Object.fromEntries(['project','thread','sender','at','kind','state','stopping','is_waiting','has_diagnostics','holder_stopping','disabled','user_member','unread','messages','private','joinable','owner','created_by','replacement','replacement_pending','replacement_start_pending','agent','mode','deadline','total_tokens','token_usage_state','token_usage_fields'].filter(k => row[k] != null).map(k => [k,row[k]]))});
         break;
       }
     }
@@ -326,7 +326,7 @@ async function fixture(run) {
       if(data.delays?.[id])await new Promise(resolve=>setTimeout(resolve,data.delays[id]));
       return send(bounded(effective(project),params));
     }
-    if(req.method==='GET' && /^\/(projects|configs|agents|threads|locks|activity)$/.test(pathname)) {
+    if(req.method==='GET' && /^\/(projects|configs|agents|threads|locks|global-locks|activity)$/.test(pathname)) {
       const key=pathname.slice(1),project=params.get('project') || data.projects[0]?.id;
       if(key==='agents') {
         const category=params.get('category')||'all', search=params.get('search')||'',state=params.get('state'),reason=params.get('pause_reason'),parsed=agentQueryFixture(search);
@@ -364,7 +364,7 @@ async function fixture(run) {
       Object.assign(item,{state:'canceled',completed_at:Math.floor(Date.now()/1000),completion:{kind:'notice',summary:'Canceled by user'}});
       return send({id:item.id,state:item.state});
     }
-    if(req.method==='GET' && /^\/(projects|configs|locks|activity)\/[^/]+$/.test(pathname)) {
+    if(req.method==='GET' && /^\/(projects|configs|locks|global-locks|activity)\/[^/]+$/.test(pathname)) {
       const [key,id]=pathname.slice(1).split('/'),project=params.get('project') || data.projects[0]?.id;
       return send(bounded(collection(key,project).find(row=>row.id===(['projects','configs'].includes(key)?id:Number(id))),params));
     }
@@ -482,6 +482,13 @@ async function fixture(run) {
         if(!data.pauseStopping)releaseLocks(agent.id,agent.project);
       }
       return send(data.pauseAllResult||bulkResponse(eligible,eligible));
+    }
+    if (req.method === 'POST' && ['/locks/disable','/locks/enable'].includes(pathname)) {
+      const locks = data[body.global ? 'global-locks' : 'locks'] || [];
+      const lock = locks.find(row => (!row.project || row.project === scopeProject) && row.name === body.name);
+      if (!lock) return send({status:404,error:'No such lock'});
+      lock.disabled = pathname === '/locks/disable';
+      return send({disabled:lock.disabled});
     }
     if (req.url === '/locks/free') {
       const lock=(data.locks || []).find(lock=>lock.project===body.project&&lock.name===body.name);
@@ -7962,4 +7969,70 @@ test('a slow receipt check does not hold up newly arrived messages',async()=>fix
     await page.evaluate(()=>{void refreshThread();});
     await page.locator('[data-message="2"]').waitFor({timeout:2500});
   }finally{held.release();await held.remove();}
+}));
+
+test('project and cross-project locks can be disabled and enabled independently of the lease', async () => fixture(async (page,data) => {
+  const project = projectId(1), name = 'Device & tools';
+  data.locks = [{id:1,project,name,about:'Local test device',holder:null,disabled:false}];
+  data['global-locks'] = [{id:1,name,about:'Shared test device',holder:2,holder_project:projectId(2),holder_project_label:'other',expires_at:3600,max_ttl:900,project_count:2,disabled:true}];
+  await manualPolling(page); await reloadPage(page);
+  const local = page.locator('#locks'), shared = page.locator('#global-lock-list');
+  await page.locator('#global-lock-panel summary').click();
+  const enable = region => region.getByRole('button',{name:'Enable',exact:true});
+  const disable = region => region.getByRole('button',{name:'Disable',exact:true});
+  const free = region => region.getByRole('button',{name:'Free',exact:true});
+  assert.equal(await disable(local).count(),1);
+  assert.equal(await free(local).count(),0);
+  await enable(shared).waitFor();
+  assert.equal(await free(shared).count(),1);
+  assert.match(await shared.textContent(),/Disabled.*Held by other \/ agent #2/s);
+  const prompts = [];
+  page.on('dialog',async dialog => {
+    prompts.push(dialog.message());
+    if (prompts.length === 1) await dialog.dismiss(); else await dialog.accept();
+  });
+  await disable(local).click();
+  assert.equal(data.requests.length,0,'cancel leaves the lock enabled');
+  await disable(local).focus(); await page.keyboard.press('Enter'); await enable(local).waitFor();
+  await page.waitForFunction(()=>document.activeElement === document.querySelector('#locks [data-action="enable-lock"]'));
+  assert.match(await local.textContent(),/Disabled/i);
+  await enable(shared).click(); await disable(shared).waitFor();
+  assert.equal(await free(shared).count(),1,'the holder survives enabling a held lock');
+  await disable(shared).click(); await enable(shared).waitFor();
+  assert.match(await shared.textContent(),/Disabled.*Held by other \/ agent #2/s);
+  assert.match(prompts.at(-1),/all participating projects/i);
+  await enable(local).click(); await disable(local).waitFor();
+  assert.deepEqual(data.requests.map(r=>[r.url,r.body.name,!!r.body.global]),[
+    ['/locks/disable',name,false],['/locks/enable',name,true],['/locks/disable',name,true],['/locks/enable',name,false],
+  ]);
+  for (const width of [1440,390]) {
+    await page.setViewportSize({width,height:850});
+    assert.ok(await enable(shared).evaluate(b=>b.getBoundingClientRect().right<=innerWidth));
+    if (process.env.ACOM_UI_SCREENSHOT_DIR) {
+      fs.mkdirSync(process.env.ACOM_UI_SCREENSHOT_DIR,{recursive:true});
+      await local.locator('..').screenshot({path:path.join(process.env.ACOM_UI_SCREENSHOT_DIR,`lock-policy-${width}.png`)});
+    }
+  }
+}));
+
+
+test('oversized lock previews support availability changes in both scopes', async () => fixture(async (page,data) => {
+  const about = 'x'.repeat(19000), project = projectId(1);
+  data.locks = [{id:1,project,name:'Local & test',about,disabled:false}];
+  data['global-locks'] = [{id:1,name:'Shared test',about,disabled:true}];
+  await manualPolling(page); await reloadPage(page);
+  await page.locator('#global-lock-panel summary').click();
+  await page.getByRole('button',{name:'Load full lock'}).waitFor();
+  await page.getByRole('button',{name:'Read shared lock #1'}).waitFor();
+  const prompts = [];
+  page.on('dialog',async dialog => { prompts.push(dialog.message()); await dialog.accept(); });
+  for (const [panel,before,after] of [['#locks','Disable','Enable'],['#global-lock-list','Enable','Disable']]) {
+    await page.locator(panel).getByRole('button',{name:before,exact:true}).click();
+    await page.locator(panel).getByRole('button',{name:after,exact:true}).waitFor();
+  }
+  assert.match(prompts[0],/Local & test.*Queued acquisitions are canceled/);
+  assert.match(prompts[1],/Shared test.*all participating projects/);
+  assert.deepEqual(data.requests.map(({url,body})=>[url,body.name,!!body.global]),[
+    ['/locks/disable','Local & test',false],['/locks/enable','Shared test',true],
+  ]);
 }));

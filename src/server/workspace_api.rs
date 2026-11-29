@@ -69,7 +69,7 @@ fn local_input(
     if method == "POST"
         && matches!(
             path,
-            ["agents"] | ["threads"] | ["locks"] | ["locks", "free"]
+            ["agents"] | ["threads"] | ["locks"] | ["locks", "free" | "enable" | "disable"]
         )
         && body.get("project").is_none()
         && body["agent"].as_i64().unwrap_or(0) == 0
@@ -400,6 +400,13 @@ fn route_inner(ws: &Arc<Workspace>, method: &str, p: &[&str], q: &Query, b: &Val
                     max,
                 )?;
                 return Ok(J(json!({"created":true})));
+            }
+            if let ["locks", action @ ("enable" | "disable")] = local {
+                archive_body(&Query(&query), &body, &["project", "global", "name"])?;
+                let enabled = *action == "enable";
+                let changed =
+                    ws.set_shared_lock_enabled(project, &text(&body, "name")?, enabled, "user")?;
+                return Ok(J(json!({"disabled":!enabled,"changed":changed})));
             }
             if local == ["locks", "free"] {
                 archive_body(&Query(&query), &body, &["project", "global", "name"])?;

@@ -5,10 +5,10 @@ use std::time::{Duration, Instant};
 #[derive(ClapArgs)]
 #[command(
     about = "Wait for project lifecycle changes, messages or lock availability without consuming agent notifications",
-    after_help = "With no filters, watches all lifecycle changes and messages. --agents/--states/--status-text select lifecycle events; --messages/--thread select messages. A --lock filter checks availability on the initial snapshot and matches releases after a cursor. Filters combine with OR. States filter transition destinations, not current states. Messages include their IDs, not bodies; use acom read ID. Oversized event stubs can be read with acom history EVENT_ID.\n\nWithout --after, starts at the current event cursor. --after 0 replays retained history. Reuse the returned cursor with the same project and filters. A timeout returns an empty events array and a cursor. This command never marks messages read or handled, and never acknowledges agent notifications."
+    after_help = "With no filters, watches all lifecycle changes and messages. --agents/--states/--status-text select lifecycle events; --messages/--thread select messages. A --lock filter checks availability on the initial snapshot and matches transitions to enabled and free after a cursor. Filters combine with OR. States filter transition destinations, not current states. Messages include their IDs, not bodies; use acom read ID. Oversized event stubs can be read with acom history EVENT_ID.\n\nWithout --after, starts at the current event cursor. --after 0 replays retained history. Reuse the returned cursor with the same project and filters. A timeout returns an empty events array and a cursor. This command never marks messages read or handled, and never acknowledges agent notifications."
 )]
 pub struct Args {
-    /// Return if this project lock is free, or on its next release.
+    /// Return when this lock is enabled and free.
     #[arg(long)]
     lock: Option<String>,
     /// Watch the shared lock of this name across participating projects.

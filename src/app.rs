@@ -685,6 +685,9 @@ CREATE TABLE IF NOT EXISTS marks (agent_id INTEGER NOT NULL, message_id INTEGER 
 CREATE TABLE IF NOT EXISTS locks (project INTEGER NOT NULL, name TEXT NOT NULL, about TEXT NOT NULL, created_at INTEGER NOT NULL,
   holder INTEGER, acquired_at INTEGER, expires_at INTEGER,
   PRIMARY KEY (project, name));
+CREATE TABLE IF NOT EXISTS lock_controls (project INTEGER NOT NULL, name TEXT NOT NULL,
+  disabled INTEGER NOT NULL CHECK(disabled IN (0,1)), generation INTEGER NOT NULL CHECK(generation>0),
+  PRIMARY KEY(project,name), FOREIGN KEY(project,name) REFERENCES locks(project,name) ON DELETE CASCADE);
 CREATE TABLE IF NOT EXISTS notices (id INTEGER PRIMARY KEY, agent_id INTEGER NOT NULL, text TEXT NOT NULL, at INTEGER NOT NULL, shown INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS notices_agent ON notices(agent_id,id);
 CREATE INDEX IF NOT EXISTS notices_delivery ON notices(agent_id,shown,id);
@@ -790,11 +793,14 @@ CREATE TRIGGER IF NOT EXISTS lock_created AFTER INSERT ON locks BEGIN
   INSERT INTO events(project,at,kind,actor,agent,lock,details)
     VALUES(NEW.project,unixepoch(),'lock.created','acom',NEW.holder,NEW.name,json_object('about',NEW.about));
 END;
-CREATE TRIGGER IF NOT EXISTS lock_released AFTER UPDATE OF holder ON locks
+DROP TRIGGER IF EXISTS lock_released;
+CREATE TRIGGER lock_released AFTER UPDATE OF holder ON locks
 WHEN OLD.holder IS NOT NULL AND OLD.holder IS NOT NEW.holder BEGIN
   INSERT INTO events(project,at,kind,actor,agent,lock,details)
     VALUES(OLD.project,unixepoch(),CASE WHEN OLD.expires_at<=unixepoch() THEN 'lock.expired' ELSE 'lock.released' END,
-      'acom',OLD.holder,OLD.name,json_object('acquired_at',OLD.acquired_at,'expires_at',OLD.expires_at));
+      'acom',OLD.holder,OLD.name,json_object('acquired_at',OLD.acquired_at,'expires_at',OLD.expires_at,
+        'available',json(CASE WHEN EXISTS(SELECT 1 FROM lock_controls WHERE project=OLD.project AND name=OLD.name AND disabled=1)
+                              THEN 'false' ELSE 'true' END)));
 END;
 CREATE TRIGGER IF NOT EXISTS lock_changed AFTER UPDATE OF expires_at ON locks
 WHEN NEW.holder IS NOT NULL AND OLD.holder=NEW.holder
@@ -861,6 +867,7 @@ fn initialize_views(db: &Connection) -> R<()> {
         "user_reads",
         "marks",
         "locks",
+        "lock_controls",
         "activity",
         "events",
         "notices",
@@ -1042,6 +1049,13 @@ pub fn rows(db: &Connection, sql: &str, p: impl rusqlite::Params) -> R<Vec<Value
         Ok(Value::Object(m))
     })?;
     Ok(it.collect::<Result<_, _>>()?)
+}
+
+struct LocalLock {
+    holder: Option<i64>,
+    acquired_at: i64,
+    disabled: bool,
+    generation: i64,
 }
 
 impl St {
@@ -1563,20 +1577,59 @@ impl St {
 
     // ---------- locks ----------
 
+    fn set_local_lock_enabled(
+        &mut self,
+        project: i64,
+        name: &str,
+        enabled: bool,
+        by: &str,
+    ) -> R<bool> {
+        let changed = self.atomic(|st| {
+            let lease = App::lock_row(st, project, name)?;
+            let disabled = !enabled;
+            if lease.disabled == disabled {
+                return Ok(false);
+            }
+            st.db.execute(
+                "INSERT INTO lock_controls(project,name,disabled,generation) VALUES(?1,?2,?3,1)
+                 ON CONFLICT(project,name) DO UPDATE SET disabled=excluded.disabled,generation=generation+1",
+                params![project,name,disabled],
+            )?;
+            let action = if enabled { "enabled" } else { "disabled" };
+            st.db.execute(
+                "INSERT INTO events(project,at,kind,actor,agent,lock,details) VALUES(?1,?2,?3,?4,?5,?6,?7)",
+                params![project,now(),format!("lock.{action}"),by,lease.holder,name,json!({"available":enabled && lease.holder.is_none()}).to_string()],
+            )?;
+            if !enabled && let Some(holder) = lease.holder {
+                st.notice(holder, &format!("Lock `{name}` was disabled. Finish using it and release it. Your current lease still expires and cannot be renewed while disabled."))?;
+            }
+            st.log(Some(project), by, &format!("{action} lock {name}"))?;
+            Ok(true)
+        })?;
+        if changed && !enabled {
+            self.queues.remove(&(project, name.to_owned()));
+        }
+        Ok(changed)
+    }
+
     fn release_lock(&mut self, project: i64, name: &str, why: Option<&str>) -> R<()> {
         self.atomic(|st| {
-            let holder: Option<i64> = st.db.query_row(
-                "SELECT holder FROM locks WHERE project=?1 AND name=?2",
-                params![project, name],
-                |r| r.get(0),
-            )?;
+            let lease = App::lock_row(st, project, name)?;
             st.db.execute(
                 "UPDATE locks SET holder=NULL, acquired_at=NULL, expires_at=NULL
                  WHERE project=?1 AND name=?2",
                 params![project, name],
             )?;
-            if let (Some(h), Some(why)) = (holder, why) {
-                st.notice(h, &format!("You no longer hold lock `{name}`: {why}. Acquire it again if you still need it."))?;
+            if let (Some(h), Some(why)) = (lease.holder, why) {
+                let next = if lease.disabled {
+                    "It remains disabled."
+                } else {
+                    "Acquire it again if you still need it."
+                };
+                st.notice(
+                    h,
+                    &format!("You no longer hold lock `{name}`: {why}. {next}"),
+                )?;
             }
             Ok(())
         })
@@ -4968,12 +5021,13 @@ impl App {
         Ok(())
     }
 
-    fn lock_row(st: &St, project: i64, name: &str) -> R<(Option<i64>, i64)> {
+    fn lock_row(st: &St, project: i64, name: &str) -> R<LocalLock> {
         st.db
             .query_row(
-                "SELECT holder, coalesce(acquired_at,0) FROM locks WHERE project=?1 AND name=?2",
+                "SELECT l.holder,coalesce(l.acquired_at,0),coalesce(c.disabled,0),coalesce(c.generation,0)
+                 FROM locks l LEFT JOIN lock_controls c USING(project,name) WHERE l.project=?1 AND l.name=?2",
                 params![project, name],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| Ok(LocalLock {holder:r.get(0)?, acquired_at:r.get(1)?, disabled:r.get(2)?, generation:r.get(3)?}),
             )
             .optional()?
             .ok_or_else(|| {
@@ -4981,6 +5035,16 @@ impl App {
                     "no lock {name}; create it first with `acom lock new`"
                 ))
             })
+    }
+
+    pub fn set_lock_enabled(&self, project: i64, name: &str, enabled: bool, by: &str) -> R<bool> {
+        let changed = self
+            .lock()
+            .set_local_lock_enabled(project, name, enabled, by)?;
+        if changed {
+            self.cv.notify_all();
+        }
+        Ok(changed)
     }
 
     /// Take a lock in the agent's project, waiting in a first-come-first-served queue
@@ -5002,8 +5066,21 @@ impl App {
                 q.retain(|&a| a != agent);
             }
         };
+        let mut queued_generation = None;
         loop {
             let ready = (|| -> R<Option<String>> {
+                let mut lease = Self::lock_row(&st, project, name)?;
+                if queued_generation.is_some_and(|generation| generation != lease.generation) {
+                    // Disable removed this queue. A later request by the same agent can
+                    // already be in a new queue, so do not remove its entry on return.
+                    queued_generation = None;
+                    return Err(conflict(format!(
+                        "lock {name} was disabled while you were waiting"
+                    )));
+                }
+                if lease.disabled {
+                    return Err(conflict(format!("lock {name} is disabled")));
+                }
                 if st.shutting_down || st.stopping_agents.contains(&agent) {
                     return Err(conflict(
                         "the server or your worker is stopping, so you left the queue",
@@ -5027,8 +5104,10 @@ impl App {
                         "lock TTL must be 1–{max} seconds; use --ttl within the project's maximum"
                     )));
                 }
-                st.expire_locks()?;
-                let (holder, since) = Self::lock_row(&st, project, name)?;
+                if st.expire_locks()? {
+                    lease = Self::lock_row(&st, project, name)?;
+                }
+                let holder = lease.holder;
                 let expires = Some(now() + ttl as i64);
                 let until = |e: Option<i64>| {
                     e.map(|e| format!(", expires {}", hhmm(e)))
@@ -5054,7 +5133,10 @@ impl App {
                     let by = match holder {
                         Some(h) => {
                             let n = st.agent(h).map(|a| a.name).unwrap_or_default();
-                            format!("held by agent {h} \"{n}\" since {}", hhmm(since))
+                            format!(
+                                "held by agent {h} \"{n}\" since {}",
+                                hhmm(lease.acquired_at)
+                            )
                         }
                         None => format!(
                             "free, but agent {} is ahead of you in the queue",
@@ -5063,17 +5145,22 @@ impl App {
                     };
                     return Err(conflict(format!("{name} is {by}")));
                 }
+                queued_generation = Some(lease.generation);
                 Ok(None)
             })();
             match ready {
                 Ok(None) => {}
                 Ok(Some(text)) => {
-                    leave(&mut st);
+                    if queued_generation.is_some() {
+                        leave(&mut st);
+                    }
                     self.cv.notify_all();
                     return Ok(text);
                 }
                 Err(error) => {
-                    leave(&mut st);
+                    if queued_generation.is_some() {
+                        leave(&mut st);
+                    }
                     self.cv.notify_all();
                     return Err(error);
                 }
@@ -5104,7 +5191,7 @@ impl App {
         }
         st.expire_locks()?;
         let project = st.agent(agent)?.project;
-        let (holder, _) = Self::lock_row(&st, project, name)?;
+        let holder = Self::lock_row(&st, project, name)?.holder;
         if holder != Some(agent) {
             return Err(conflict(format!("you don't hold {name}")));
         }
@@ -5115,7 +5202,7 @@ impl App {
 
     pub fn free(&self, project: i64, name: &str, by: &str) -> R<()> {
         let mut st = self.lock();
-        let (holder, _) = Self::lock_row(&st, project, name)?;
+        let holder = Self::lock_row(&st, project, name)?.holder;
         let Some(holder) = holder else {
             return Err(conflict(format!("{name} isn't held")));
         };
@@ -5141,18 +5228,14 @@ impl App {
         let st = self.lock();
         let mut v = rows(
             &st.db,
-            "SELECT l.project, l.name, l.about, l.holder, a.name holder_name, a.state holder_state,
-                    l.acquired_at, l.expires_at
-             FROM locks l LEFT JOIN agents a ON a.id=l.holder
-             WHERE ?1 IS NULL OR l.project=?1 ORDER BY l.project, l.name",
+            &format!(
+                "{} WHERE ?1 IS NULL OR l.project=?1 ORDER BY l.project,l.name",
+                Self::lock_sql()
+            ),
             [project],
         )?;
         for l in &mut v {
-            let key = (
-                l["project"].as_i64().unwrap(),
-                l["name"].as_str().unwrap().to_string(),
-            );
-            l["queue"] = json!(st.queues.get(&key).cloned().unwrap_or_default());
+            Self::attach_queue(&st, l);
         }
         Ok(v)
     }
@@ -6101,6 +6184,7 @@ impl App {
                 "DELETE FROM thread_exclusions WHERE thread_id IN (SELECT id FROM threads WHERE project=?1)",
                 "DELETE FROM messages WHERE thread_id IN (SELECT id FROM threads WHERE project=?1)",
                 "DELETE FROM threads WHERE project=?1",
+                "DELETE FROM lock_controls WHERE project=?1",
                 "DELETE FROM locks WHERE project=?1",
                 "DELETE FROM events WHERE project=?1",
                 "DELETE FROM activity WHERE project=?1",
@@ -6476,10 +6560,11 @@ impl App {
 
     fn lock_sql() -> &'static str {
         "SELECT l.rowid id,l.project,l.name,l.about,l.holder,a.name holder_name,a.state holder_state,
-         l.acquired_at,l.expires_at FROM locks l LEFT JOIN agents a ON a.id=l.holder"
+         l.acquired_at,l.expires_at,coalesce(c.disabled,0) disabled FROM locks l LEFT JOIN agents a ON a.id=l.holder LEFT JOIN lock_controls c ON c.project=l.project AND c.name=l.name"
     }
 
     fn attach_queue(st: &St, item: &mut Value) {
+        item["disabled"] = json!(item["disabled"] == 1);
         let key = (
             item["project"].as_i64().unwrap(),
             item["name"].as_str().unwrap().to_string(),
@@ -6515,7 +6600,7 @@ impl App {
         let mut page = self.select_page(
             &st,
             &q,
-            &["locks", "agents"],
+            &["locks", "lock_controls", "agents"],
             &format!(
                 "locks:{project:?}:{}",
                 fingerprint(format!("{:?}", st.queues))
@@ -6796,7 +6881,7 @@ impl App {
                     "member_intervals",
                 ],
             ),
-            ("locks", vec!["locks", "agents"]),
+            ("locks", vec!["locks", "lock_controls", "agents"]),
             ("activity", vec!["activity"]),
         ] {
             let scope = match name {
@@ -6828,6 +6913,7 @@ impl App {
                 "member_intervals",
                 "user_reads",
                 "locks",
+                "lock_controls",
                 "thread_access",
                 "closed_threads",
                 "thread_owners",
@@ -8029,6 +8115,191 @@ mod tests {
         app.put_config(id, Some("updated"), Settings::default(), "user")
             .unwrap();
         assert_eq!(app.config_view(id).unwrap()["name"], "updated");
+    }
+
+    #[test]
+    fn existing_project_locks_report_enabled_by_default() {
+        let app = app_with_two_projects();
+        app.new_lock(1, "device", "Use the device").unwrap();
+        let record = app
+            .lock_view(LockLookup::Name("device".into()), Some(1))
+            .unwrap();
+        assert_eq!(record["disabled"], false);
+        assert_eq!(
+            app.locks_page(Some(1), PageQuery::default()).unwrap()["items"][0]["disabled"],
+            false
+        );
+    }
+
+    #[test]
+    fn disabling_a_project_lock_preserves_the_lease_and_cancels_existing_waiters() {
+        let app = app_with_two_projects();
+        app.lock()
+            .db
+            .execute("UPDATE agents SET project=1,state='working'", [])
+            .unwrap();
+        app.new_lock(1, "device", "Device").unwrap();
+        app.acquire(1, "device", 0, Some(90)).unwrap();
+        let original = lock(&app.lock(), "device");
+        let before = app.locks_page(Some(1), PageQuery::default()).unwrap()["revision"].clone();
+        let waiting = app.clone();
+        let waiter = std::thread::spawn(move || waiting.acquire(2, "device", 20, None));
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !app
+            .lock()
+            .queues
+            .get(&(1, "device".into()))
+            .is_some_and(|q| q.contains(&2))
+        {
+            assert!(Instant::now() < deadline, "acquisition did not queue");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(app.set_lock_enabled(1, "device", false, "user").unwrap());
+        assert!(!app.set_lock_enabled(1, "device", false, "user").unwrap());
+        assert_eq!(lock(&app.lock(), "device"), original);
+        let view = app
+            .lock_view(LockLookup::Name("device".into()), Some(1))
+            .unwrap();
+        assert_eq!(view["disabled"], true);
+        assert_eq!(view["holder"], 1);
+        assert_eq!(view["queue"], json!([]));
+        assert_ne!(
+            app.overview(Some(1), None).unwrap()["revisions"]["locks"],
+            before
+        );
+        for agent in [1, 2] {
+            let error = app.acquire(agent, "device", 0, Some(10)).unwrap_err();
+            assert_eq!(error.0, 409);
+            assert!(error.1.contains("disabled"));
+        }
+        let notices = rows(
+            &app.lock().db,
+            "SELECT text FROM notices WHERE agent_id=1",
+            [],
+        )
+        .unwrap();
+        assert_eq!(notices.len(), 1);
+        assert!(notices[0]["text"].as_str().unwrap().contains("disabled"));
+        assert!(app.set_lock_enabled(1, "device", true, "user").unwrap());
+        app.release(1, "device").unwrap();
+        let error = waiter.join().unwrap().unwrap_err();
+        assert_eq!(error.0, 409);
+        assert!(error.1.contains("disabled"));
+        assert!(app.acquire(2, "device", 0, None).is_ok());
+    }
+
+    #[test]
+    fn project_lock_waiter_cannot_rejoin_or_disturb_a_new_queue_after_reenable() {
+        let app = app_with_two_projects();
+        app.lock()
+            .db
+            .execute("UPDATE agents SET project=1,state='working'", [])
+            .unwrap();
+        app.new_lock(1, "device", "Device").unwrap();
+        app.acquire(1, "device", 0, None).unwrap();
+        let waiting = app.clone();
+        let waiter = std::thread::spawn(move || waiting.acquire(2, "device", 10, None));
+        let key = (1, "device".to_owned());
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !app.lock().queues.contains_key(&key) {
+            assert!(Instant::now() < deadline, "acquisition did not queue");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // Model all three operations beating the sleeping request to the mutex.
+        {
+            let mut st = app.lock();
+            st.set_local_lock_enabled(1, "device", false, "user")
+                .unwrap();
+            st.set_local_lock_enabled(1, "device", true, "user")
+                .unwrap();
+            st.release_lock(1, "device", None).unwrap();
+            st.queues.insert(key.clone(), vec![2]); // a fresh request by the same agent
+        }
+        app.cv.notify_all();
+        assert!(waiter.join().unwrap().unwrap_err().1.contains("disabled"));
+        let st = app.lock();
+        assert_eq!(st.queues.get(&key), Some(&vec![2]));
+        assert_eq!(lock(&st, "device").0, None);
+    }
+
+    #[test]
+    fn disabled_project_lock_availability_tracks_release_expiry_and_enable() {
+        let app = app_with_two_projects();
+        let watch = LockWatch {
+            name: "device".into(),
+            global: false,
+        };
+        let available = || app.lock().lock_available(1, &watch).unwrap();
+        let last_event = || {
+            rows(&app.lock().db,
+            "SELECT kind,json_extract(details,'$.available') available FROM events WHERE lock='device' ORDER BY id DESC LIMIT 1",
+            []).unwrap().remove(0)
+        };
+        app.lock()
+            .db
+            .execute("UPDATE agents SET state='working' WHERE id=1", [])
+            .unwrap();
+        app.new_lock(1, "device", "Device").unwrap();
+        assert!(available());
+        for expire in [false, true] {
+            app.acquire(1, "device", 0, None).unwrap();
+            app.set_lock_enabled(1, "device", false, "user").unwrap();
+            assert!(!available());
+            app.set_lock_enabled(1, "device", true, "user").unwrap();
+            assert_eq!(last_event(), json!({"kind":"lock.enabled","available":0}));
+            assert!(!available());
+            app.set_lock_enabled(1, "device", false, "user").unwrap();
+            if expire {
+                app.lock()
+                    .db
+                    .execute("UPDATE locks SET expires_at=0", [])
+                    .unwrap();
+                assert!(app.lock().expire_locks().unwrap());
+                assert_eq!(last_event(), json!({"kind":"lock.expired","available":0}));
+            } else {
+                app.free(1, "device", "user").unwrap();
+                assert_eq!(last_event(), json!({"kind":"lock.released","available":0}));
+            }
+            assert!(!available());
+            app.set_lock_enabled(1, "device", true, "user").unwrap();
+            assert!(available());
+            assert_eq!(last_event(), json!({"kind":"lock.enabled","available":1}));
+        }
+    }
+
+    #[test]
+    fn failed_disable_rolls_back_the_policy_and_holder_notice() {
+        let app = app_with_two_projects();
+        hold(&app.lock(), "device", 1, Some(now() + 60));
+        app.lock()
+            .db
+            .execute_batch(
+                "CREATE TEMP TRIGGER reject_switch_log BEFORE INSERT ON activity
+            BEGIN SELECT RAISE(ABORT,'switch rejected'); END;",
+            )
+            .unwrap();
+        let error = app
+            .set_lock_enabled(1, "device", false, "user")
+            .unwrap_err();
+        assert_eq!(error.0, 500);
+        let st = app.lock();
+        assert!(!App::lock_row(&st, 1, "device").unwrap().disabled);
+        for table in ["lock_controls", "notices"] {
+            assert!(
+                rows(&st.db, &format!("SELECT * FROM {table}"), [])
+                    .unwrap()
+                    .is_empty()
+            );
+        }
+        assert!(
+            rows(
+                &st.db,
+                "SELECT id FROM events WHERE kind='lock.disabled'",
+                []
+            )
+            .unwrap()
+            .is_empty()
+        );
     }
 
     #[test]

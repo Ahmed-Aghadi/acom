@@ -222,9 +222,23 @@
     .global-lock-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 0; }
     .global-lock-row > div { min-width: 0; overflow-wrap: anywhere; }
     .global-lock-row .meta { white-space: normal; }
-    .global-lock-row button { flex: none; }
+    .lock-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+    .global-lock-row .lock-actions { flex: none; }
+    @media (max-width: 600px) {
+      .global-lock-row { align-items: start; flex-direction: column; }
+    }
     #locks { overflow-x: auto; }
     #locks table { min-width: 640px; }
+    @media (max-width: 600px) {
+      #locks table { min-width: 0; }
+      #locks thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+      #locks tbody, #locks tr { display: block; }
+      #locks tr { padding: 12px 16px; border-bottom: 1px solid var(--line); }
+      #locks td { display: block; padding: 2px 0; border: 0; overflow-wrap: anywhere; }
+      #locks td[data-label]::before { content: attr(data-label) " "; color: var(--muted); }
+      #locks td.no-lock-time { display: none; }
+      #locks td:last-child { padding-top: 8px; }
+    }
     .activity { max-height: 600px; overflow: auto; }
     .event { position: relative; display: grid; grid-template-columns: 64px minmax(0,1fr); gap: 12px; padding: 16px 20px; border-bottom: 1px solid var(--line); font-size: 13px; overflow-wrap: anywhere; }
     .event time { padding-top: 2px; color: var(--muted); font: 12px/1.5 var(--mono); }
@@ -1926,6 +1940,49 @@
       </div>`;
     }
 
+    const pendingLockChanges = new Set();
+    function lockButtons(lock, shared) {
+      const action = lock.disabled ? 'enable' : 'disable';
+      const project = state.selectedProject;
+      const key = `${project}:${shared}:${lock.id}`;
+      const toggle = `<button type="button" class="small" data-action="${action}-lock" data-lock-id="${lock.id}" data-project="${esc(project)}" data-shared="${shared}"${pendingLockChanges.has(key) ? ' disabled' : ''}>${lock.disabled ? 'Enable' : 'Disable'}</button>`;
+      const free = lock.holder ? `<button type="button" class="small danger" data-action="${shared ? 'free-global-lock' : 'free-lock'}" data-name="${esc(lock.name)}"${lock.holder_stopping ? ' disabled title="Processes are still stopping; locks release after cleanup."' : ''}>Free</button>` : '';
+      return `<div class="lock-actions">${toggle}${free}</div>`;
+    }
+
+    async function changeLockAvailability(button) {
+      const {project, lockId} = button.dataset, shared = button.dataset.shared === 'true';
+      const disable = button.dataset.action === 'disable-lock';
+      const collection = shared ? 'global-locks' : 'locks';
+      const currentLock = () => project === state.selectedProject && state[collection]?.find(item => item.id === Number(lockId));
+      let lock = currentLock();
+      const key = `${project}:${shared}:${lockId}`;
+      if (!lock || !!lock.disabled === disable || pendingLockChanges.has(key)) return;
+      const restoreFocus = document.activeElement === button;
+      pendingLockChanges.add(key);
+      renderLocks();
+      try {
+        if (lock.truncated) {
+          lock = await record(projectPath(`/${collection}/${lockId}`, project), undefined, currentLock);
+          const latest = currentLock();
+          if (!lock || !latest || !!latest.disabled === disable || !!lock.disabled === disable) return;
+        }
+        const scope = shared ? ' for all participating projects' : '';
+        const detail = disable ? 'Queued acquisitions are canceled. New leases and renewals are blocked. Any holder keeps its current lease.' :
+          (lock.holder ? 'The current holder keeps its lease.' : 'Agents waiting for availability can be notified.');
+        if (!confirm(`${disable ? 'Disable' : 'Enable'} lock “${lock.name}”${scope}? ${detail}`)) return;
+        const result = await mutate(`/locks/${disable ? 'disable' : 'enable'}`, shared ? {global:true, name:lock.name} : {project, name:lock.name}, project);
+        if (result.disabled !== disable) throw new Error('Lock change unconfirmed. Check the lock before retrying.');
+      } finally {
+        pendingLockChanges.delete(key);
+        renderLocks();
+        if (restoreFocus && project === state.selectedProject && document.activeElement === document.body) {
+          const panel = $(shared ? '#global-lock-list' : '#locks');
+          panel.querySelector(`[data-lock-id="${lockId}"]`)?.focus({preventScroll:true});
+        }
+      }
+    }
+
     function renderLocks() {
       $('#new-global-lock').disabled = !state.selectedProject;
       if ($('#global-lock-panel').open) {
@@ -1933,16 +1990,16 @@
         const current = page?.scope===collectionPath('global-locks') && page.revision;
         const items = current ? page.items : [];
         setHTML($('#global-lock-list'), items.length ? items.map(l=>l.truncated
-          ? `<p><button class="small" data-record="global-locks" data-record-id="${l.id}">Read shared lock #${l.id}</button></p>`
-          : `<div class="global-lock-row"><div><strong>${esc(l.name)}</strong> · ${esc(l.about)}<div class="meta">${l.holder ? `Held by <span title="${esc(l.holder_project)}">${esc(l.holder_project_label)}</span> / agent #${l.holder} · expires ${when(l.expires_at)}` : 'Available'} · Maximum lease ${fmt(l.max_ttl)}s · ${l.project_count==null?'All projects':`${fmt(l.project_count)} project${l.project_count===1?'':'s'}`}</div></div>${l.holder ? `<button class="small danger" data-action="free-global-lock" data-name="${esc(l.name)}">Free</button>` : ''}</div>`).join('') : `<p class="meta">${current?'No cross-project locks available to this project.':'Loading…'}</p>`);
+          ? `<div class="global-lock-row"><div><button class="small" data-record="global-locks" data-record-id="${l.id}">Read shared lock #${l.id}</button>${l.disabled ? ' <span class="pill">Disabled</span>' : ''}</div>${lockButtons(l,true)}</div>`
+          : `<div class="global-lock-row"><div><strong>${esc(l.name)}</strong> · ${esc(l.about)}<div class="meta">${l.disabled ? 'Disabled · ' : ''}${l.holder ? `Held by <span title="${esc(l.holder_project)}">${esc(l.holder_project_label)}</span> / agent #${l.holder} · expires ${when(l.expires_at)}` : l.disabled ? 'No holder' : 'Available'} · Maximum lease ${fmt(l.max_ttl)}s · ${l.project_count==null?'All projects':`${fmt(l.project_count)} project${l.project_count===1?'':'s'}`}</div></div>${lockButtons(l, true)}</div>`).join('') : `<p class="meta">${current?'No cross-project locks available to this project.':'Loading…'}</p>`);
       }
       const localCount = state.pages.locks?.total ?? state.locks.length;
       setText($('#lock-count'), `${localCount} project lock${localCount === 1 ? '' : 's'}`);
       if (!state.locks.length) { setHTML($('#locks'), emptyState('lock', 'No locks', 'Agents create locks when they need exclusive access to shared work.')); return; }
-      setHTML($('#locks'), `<table><thead><tr><th>Name</th><th>Purpose</th><th>Holder</th><th>Since</th><th>Expires</th><th></th></tr></thead><tbody>${state.locks.map(l => l.truncated ? `<tr><td colspan="6">Lock #${l.id}${l.holder_stopping ? ' · Releasing after stop' : ''} · Details exceed the preview budget. <button type="button" class="small" data-record="locks" data-record-id="${l.id}">Load full lock</button></td></tr>` : `<tr>
-        <td><code>${esc(l.name)}</code></td><td>${esc(l.about)}</td>
-        <td>${l.holder ? `#${l.holder} ${esc(l.holder_name || '')}` : 'free'}${l.queue?.length ? `<div class="meta">queue: ${l.queue.map(x => `#${x}`).join(', ')}</div>` : ''}</td>
-        <td>${when(l.acquired_at)}</td><td>${l.holder_stopping ? 'Releasing after stop' : l.expires_at ? when(l.expires_at) : '—'}</td><td>${l.holder ? `<button class="small danger" data-action="free-lock" data-name="${esc(l.name)}"${l.holder_stopping ? ' disabled title="Processes are still stopping; locks release after cleanup."' : ''}>Free</button>` : ''}</td>
+      setHTML($('#locks'), `<table><thead><tr><th>Name</th><th>Purpose</th><th>Status</th><th>Since</th><th>Expires</th><th>Actions</th></tr></thead><tbody>${state.locks.map(l => l.truncated ? `<tr><td colspan="5">Lock #${l.id}${l.disabled ? ' <span class="pill">Disabled</span>' : ''}${l.holder_stopping ? ' · Releasing after stop' : ''} · Details exceed the preview budget. <button type="button" class="small" data-record="locks" data-record-id="${l.id}">Load full lock</button></td><td>${lockButtons(l,false)}</td></tr>` : `<tr>
+        <td><code>${esc(l.name)}</code>${l.disabled ? ' <span class="pill">Disabled</span>' : ''}</td><td>${esc(l.about)}</td>
+        <td>${l.holder ? `Held by #${l.holder} ${esc(l.holder_name || '')}` : l.disabled ? 'No holder' : 'Available'}${l.queue?.length ? `<div class="meta">queue: ${l.queue.map(x => `#${x}`).join(', ')}</div>` : ''}</td>
+        <td data-label="Since" class="${l.acquired_at == null ? 'no-lock-time' : ''}">${when(l.acquired_at)}</td><td data-label="Expires" class="${!l.expires_at && !l.holder_stopping ? 'no-lock-time' : ''}">${l.holder_stopping ? 'Releasing after stop' : l.expires_at ? when(l.expires_at) : '—'}</td><td>${lockButtons(l, false)}</td>
       </tr>`).join('')}</tbody></table>`);
     }
 
@@ -3755,6 +3812,8 @@
           await refreshAgentDetails();
         } else if (['pause','keep-paused','resume','close','reopen'].includes(action.dataset.action)) {
           await agentTransition(action, id);
+        } else if (action.dataset.action === 'disable-lock' || action.dataset.action === 'enable-lock') {
+          await changeLockAvailability(action);
         } else if (action.dataset.action === 'free-global-lock') {
           if (confirm(`Free shared lock “${action.dataset.name}” for all participating projects?`)) await mutate('/locks/free',{global:true,name:action.dataset.name});
         } else if (action.dataset.action === 'free-lock') {

@@ -210,6 +210,7 @@ User commands (they act on the project the current folder is in):
   close <ID> / reopen <ID>
   lock new <name> --global --projects all|UUID,... --about <text> [--max-ttl <dur>]
                                           Create a cross-project lock
+  lock disable|enable <name> [--global]   Block or allow new acquisitions and renewals
   lock free <name> [--global]             Release a lock whoever holds it
 
 Selectors: active, working, idle, paused, done, closed, crashed, replaced, group:<name>.
@@ -1957,6 +1958,18 @@ enum LockCmd {
         #[arg(long)]
         global: bool,
         name: String,
+    },
+    /// Block new acquisitions and renewals, keeping the current lease.
+    Disable {
+        name: String,
+        #[arg(long)]
+        global: bool,
+    },
+    /// Allow agents to acquire or renew this lock again.
+    Enable {
+        name: String,
+        #[arg(long)]
+        global: bool,
     },
     Free {
         #[arg(long)]
@@ -3775,6 +3788,7 @@ fn main() {
                     l["about"].as_str().unwrap_or("")
                 );
                 match l["holder"].as_i64() {
+                    None if l["disabled"] == true => println!("    disabled · no holder"),
                     None => println!("    free"),
                     Some(h) => {
                         let holder = if global {
@@ -3788,7 +3802,13 @@ fn main() {
                                 l["holder_name"].as_str().unwrap_or_default()
                             )
                         };
-                        let mut s = format!("    held by {holder} since {}", t(&l["acquired_at"]));
+                        let state = if l["disabled"] == true {
+                            "disabled · "
+                        } else {
+                            ""
+                        };
+                        let mut s =
+                            format!("    {state}held by {holder} since {}", t(&l["acquired_at"]));
                         if l["holder_stopping"] == true {
                             s += ", releasing after worker stops";
                         } else if l["expires_at"].is_i64() {
@@ -4028,6 +4048,30 @@ fn main() {
                     return;
                 }
                 println!("released {}", short_label(&name));
+            }
+            LockCmd::Disable { ref name, global } | LockCmd::Enable { ref name, global } => {
+                if my_id().is_some() {
+                    die("only the project owner can disable or enable a lock");
+                }
+                let disabled = matches!(cmd, LockCmd::Disable { .. });
+                let action = if disabled { "disable" } else { "enable" };
+                let result = post(
+                    &format!("/locks/{action}"),
+                    json!({"name":name,"global":global}),
+                );
+                let Some(changed) = result["changed"]
+                    .as_bool()
+                    .filter(|_| result["disabled"].as_bool() == Some(disabled))
+                else {
+                    die("invalid lock state response; read the lock to check its state");
+                };
+                if !output_json(&result) {
+                    println!(
+                        "{}: {}{action}d",
+                        short_label(name),
+                        if changed { "" } else { "already " }
+                    );
+                }
             }
             LockCmd::Free { name, global } => {
                 let mut body = user_body(json!({"name":name}));

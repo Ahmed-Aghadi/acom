@@ -7,7 +7,8 @@ enum Claim {
 
 const VISIBLE: &str =
     "(l.projects IS NULL OR EXISTS(SELECT 1 FROM json_each(l.projects) WHERE value=?1))";
-const FIELDS: &str = "l.id,l.name,l.about,l.holder_project,l.holder,l.acquired_at,l.expires_at,l.max_ttl,l.generation,json_array_length(l.projects) project_count";
+const FIELDS: &str = "l.id,l.name,l.about,l.holder_project,l.holder,l.acquired_at,l.expires_at,l.max_ttl,l.generation,json_array_length(l.projects) project_count,
+ EXISTS(SELECT 1 FROM global.disabled_shared_locks d WHERE d.lock_id=l.id) disabled";
 
 pub enum LockLookup {
     Id(i64),
@@ -81,7 +82,8 @@ impl ProjectNames {
         format!("{name} · {}", &id[..length])
     }
 
-    fn label_holder(&self, lock: &mut Value) {
+    fn format_lock(&self, lock: &mut Value) {
+        lock["disabled"] = json!(lock["disabled"] == 1);
         if let Some(id) = lock["holder_project"].as_str() {
             lock["holder_project_label"] = json!(self.label(id));
         }
@@ -123,9 +125,11 @@ impl St {
     pub(super) fn lock_available(&self, project: i64, lock: &LockWatch) -> R<bool> {
         lock.validate()?;
         if lock.global {
-            Ok(self.shared_row(&lock.name)?["holder"].is_null())
+            let row = self.shared_row(&lock.name)?;
+            Ok(row["disabled"] == 0 && row["holder"].is_null())
         } else {
-            Ok(App::lock_row(self, project, &lock.name)?.0.is_none())
+            let lease = App::lock_row(self, project, &lock.name)?;
+            Ok(lease.holder.is_none() && !lease.disabled)
         }
     }
 
@@ -176,7 +180,10 @@ impl St {
             if let Some(reason) = why {
                 st.notice(agent, &format!("You no longer hold global lock {name}: {reason}."))?;
             }
-            accounts::record(st, "shared-lock.available", json!({"name":name}))
+            if lease["disabled"] == 0 {
+                accounts::record(st, "shared-lock.available", json!({"name":name}))?;
+            }
+            Ok(())
         })
     }
 
@@ -280,14 +287,14 @@ impl App {
         let mut page = self.select_page(
             &st,
             &q,
-            &["shared_locks"],
+            &["shared_locks", "disabled_shared_locks"],
             &format!("global-locks:{}", names.revision),
             &format!("SELECT {FIELDS} FROM global.shared_locks l WHERE {VISIBLE}"),
             &[self.project_key().map(String::from).into()],
             true,
         )?;
         for lock in &mut page.items {
-            names.label_holder(lock);
+            names.format_lock(lock);
         }
         transaction.commit()?;
         page.finish(&q)
@@ -308,7 +315,7 @@ impl App {
         self.project_names
             .read()
             .unwrap_or_else(|e| e.into_inner())
-            .label_holder(&mut row);
+            .format_lock(&mut row);
         row["projects"] = match row["projects"].as_str() {
             Some(ids) => serde_json::from_str(ids)
                 .map_err(|_| Fail(500, "invalid saved global lock scope".into()))?,
@@ -317,15 +324,48 @@ impl App {
         Ok(row)
     }
 
-    pub fn shared_holder(&self, name: &str) -> R<(String, i64)> {
+    pub(crate) fn set_shared_lock_enabled(&self, name: &str, enabled: bool, by: &str) -> R<bool> {
+        let mut st = self.lock();
+        st.atomic(|st| {
+            let row = st.shared_row(name)?;
+            if (row["disabled"] == 0) == enabled {
+                return Ok(false);
+            }
+            // The workspace selected the holder's engine so its notice and the
+            // shared switch commit together. A concurrent handoff needs a fresh owner lookup.
+            if row["holder_project"].as_str().is_some_and(|owner| Some(owner) != st.project_key.as_deref()) {
+                return Err(conflict("global lock holder changed; retry the update"));
+            }
+            let id = row["id"].as_i64().unwrap();
+            if enabled {
+                st.db.execute("DELETE FROM global.disabled_shared_locks WHERE lock_id=?1",[id])?;
+            } else {
+                st.db.execute("INSERT INTO global.disabled_shared_locks(lock_id) VALUES(?1)",[id])?;
+                st.db.execute("DELETE FROM global.shared_lock_queue WHERE lock_id=?1",[id])?;
+                if let Some(holder) = row["holder"].as_i64() {
+                    st.notice(holder, &format!("Global lock {name} was disabled. Finish using the resource and release it. You cannot renew while it is disabled."))?;
+                }
+            }
+            let kind = if enabled { "lock.enabled" } else { "lock.disabled" };
+            accounts::record(st, kind, json!({"global":true,"name":name,"by":by,
+                "holder_project":row["holder_project"],"holder":row["holder"]}))?;
+            if enabled && row["holder"].is_null() {
+                accounts::record(st, "shared-lock.available", json!({"name":name}))?;
+            }
+            Ok(true)
+        })
+    }
+
+    pub(crate) fn shared_lease(&self, name: &str) -> R<Option<(String, i64)>> {
         let row = self.lock().shared_row(name)?;
-        Ok((
-            row["holder_project"]
-                .as_str()
-                .ok_or_else(|| conflict("global lock is free"))?
-                .into(),
-            row["generation"].as_i64().unwrap(),
-        ))
+        Ok(row["holder_project"]
+            .as_str()
+            .map(|project| (project.to_owned(), row["generation"].as_i64().unwrap())))
+    }
+
+    pub fn shared_holder(&self, name: &str) -> R<(String, i64)> {
+        self.shared_lease(name)?
+            .ok_or_else(|| conflict("global lock is free"))
     }
 
     pub fn free_shared(&self, name: &str, generation: i64, by: &str) -> R<()> {
@@ -388,6 +428,16 @@ impl App {
                     return Err(conflict("your working turn changed or stopped"));
                 }
                 let row = st.shared_row(name)?;
+                if row["disabled"] == 1 { return Err(conflict(format!("global lock {name} is disabled"))); }
+                // Disabling deletes all tickets. An older waiter must also fail if
+                // an enable or a new grant occurred before its thread ran again.
+                if let Some(ticket) = ticket {
+                    let queued: bool = st.db.query_row("SELECT EXISTS(SELECT 1 FROM global.shared_lock_queue WHERE id=?1)",[ticket],|r|r.get(0))?;
+                    if !queued {
+                        let reason = if Instant::now() >= deadline { "the wait timed out" } else { "the lock was disabled" };
+                        return Err(conflict(format!("stopped waiting for global lock {name}: {reason}")));
+                    }
+                }
                 let max = u64::from(st.settings_for(Some(1)).max_lock_ttl_secs).min(row["max_ttl"].as_u64().unwrap());
                 let ttl = ttl.unwrap_or(max);
                 if ttl == 0 || ttl > max {
