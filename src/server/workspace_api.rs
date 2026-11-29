@@ -412,6 +412,9 @@ fn route_inner(ws: &Arc<Workspace>, method: &str, p: &[&str], q: &Query, b: &Val
         let reply = route(&engine, method, local, &Query(&query), &body)?;
         return Ok(match reply {
             J(value) => J(engine.public_value(value)),
+            Reply::Delivered(value, confirm) => {
+                Reply::Delivered(engine.public_value(value), confirm)
+            }
             other => other,
         });
     }
@@ -683,6 +686,10 @@ mod tests {
                 .collect::<Vec<_>>();
             match route_workspace(&self.ws, method, &parts, &Query(query), &body)? {
                 Reply::Json(value) => Ok(value),
+                Reply::Delivered(value, confirm) => {
+                    confirm()?;
+                    Ok(value)
+                }
                 _ => Err(bad("expected JSON")),
             }
         }

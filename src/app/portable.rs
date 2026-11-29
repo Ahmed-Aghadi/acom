@@ -93,7 +93,8 @@ pub(crate) fn validate_state(path: &Path) -> R<Connection> {
                 | "launched_by" | "predecessor" | "ancestor" | "replacement" => Some("agents"),
                 "thread" | "thread_id" => Some("threads"),
                 "project" => Some("projects"),
-                "message_id" if name == "marks" => Some("messages"),
+                "message_id" if matches!(name, "marks" | "message_receipts") => Some("messages"),
+                "delivery_id" if name == "wait_message_receipts" => Some("update_deliveries"),
                 "subscription" => Some("subscriptions"),
                 _ => None,
             };
@@ -122,6 +123,37 @@ pub(crate) fn validate_state(path: &Path) -> R<Connection> {
                 }
             }
         }
+    }
+    let invalid_access: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM thread_access a WHERE (a.private=1 AND a.joinable=1)
+         OR ((a.private=1 OR a.joinable=0) AND EXISTS(
+             SELECT 1 FROM thread_filters f WHERE f.thread_id=a.thread_id)))",
+        [],
+        |row| row.get(0),
+    )?;
+    if invalid_access {
+        return Err(bad("archive contains an invalid thread access policy"));
+    }
+    let invalid_recipient: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM message_receipts r JOIN messages m ON m.id=r.message_id
+         WHERE r.agent_id=m.sender OR (r.notified_at IS NULL AND r.fetched_at IS NULL)
+         OR NOT EXISTS(SELECT 1 FROM member_intervals i WHERE i.thread_id=m.thread_id
+           AND i.agent_id=r.agent_id AND m.id>i.start_after AND (i.end_after IS NULL OR m.id<=i.end_after)))",
+        [], |row| row.get(0),
+    )?;
+    if invalid_recipient {
+        return Err(bad("archive contains invalid message recipient evidence"));
+    }
+    let invalid_range: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM wait_message_receipts r JOIN update_deliveries d ON d.id=r.delivery_id
+         WHERE d.text IS NULL OR r.after_id<0 OR r.through_id<=r.after_id
+         OR NOT EXISTS(SELECT 1 FROM messages m WHERE m.thread_id=r.thread_id AND m.id=r.through_id))",
+        [], |row| row.get(0),
+    )?;
+    if invalid_range {
+        return Err(bad(
+            "archive contains an invalid message notification delivery range",
+        ));
     }
     check_stored_schema(&db)?;
     tokens::validate_archive(&db)?;
@@ -222,7 +254,7 @@ pub(crate) fn prepare_import(
         UPDATE locks SET holder=NULL,acquired_at=NULL,expires_at=NULL;
         UPDATE agent_retries SET handled=1,blocked='Imported snapshot; recovery is suspended until an explicit owner action';
         DELETE FROM agent_continuations; DELETE FROM agent_handoffs; DELETE FROM agent_starts;
-        DELETE FROM active_recording_origin;
+        DELETE FROM active_recording_origin; DELETE FROM message_chunk_ranges;
         UPDATE subscription_updates SET delivered=1 WHERE delivered=0 AND subscription IN
             (SELECT id FROM subscriptions WHERE json_extract(watch,'$.lock.global')=1);
         DELETE FROM wait_watch_cursors WHERE json_extract(filter,'$.lock.global')=1;
@@ -289,6 +321,111 @@ mod tests {
             assert!(error.1.contains("value types"), "{statement}: {}", error.1);
         }
     }
+    #[test]
+    fn opening_an_existing_store_preserves_messages_without_inventing_receipts() {
+        let stage = crate::archive::Stage::new(&std::env::temp_dir()).unwrap();
+        let open = || App::open(stage.0.clone(), "http://localhost:1".into()).unwrap();
+        let app = open();
+        app.lock().db.execute_batch("
+            INSERT INTO projects(id,path,name,created_at) VALUES(1,'/example','Example',0);
+            INSERT INTO agents(id,project,name,task,harness,model,effort,state,launched_by,launched_at)
+                VALUES(1,1,'reader','task','claude','m','low','closed',0,0);
+            INSERT INTO threads VALUES(1,1,'Notes',0,0);
+            INSERT INTO members(thread_id,agent_id) VALUES(1,1);
+            INSERT INTO messages VALUES(1,1,0,'Earlier message',0);
+            UPDATE members SET last_notified=1;
+            INSERT INTO marks VALUES(1,1,'handled');
+            DROP TABLE closed_threads;
+            DROP TABLE message_receipts;
+            DROP TABLE wait_message_receipts;
+            DROP TABLE message_chunk_ranges;
+        ").unwrap();
+        drop(app);
+
+        let app = open();
+        assert_eq!(app.thread_metadata(1, None).unwrap()["closed"], false);
+        let message = app.message_for_thread(1, None, None).unwrap();
+        assert_eq!(message["text"], "Earlier message");
+        let page = app.message_receipts(1, PageQuery::default()).unwrap();
+        assert_eq!(page["items"][0]["mark"], "handled");
+        assert!(page["items"][0]["notified_at"].is_null());
+        assert!(page["items"][0]["fetched_at"].is_null());
+    }
+
+    #[test]
+    fn archived_private_threads_cannot_enable_self_join_or_live_filters() {
+        let stage = crate::archive::Stage::new(&std::env::temp_dir()).unwrap();
+        let app = App::open(stage.0.clone(), "http://localhost:1".into()).unwrap();
+        let path = stage.0.join("acom.db");
+        app.lock()
+            .db
+            .execute_batch(
+                "
+            INSERT INTO projects(id,path,name,created_at) VALUES(1,'/example','Example',0);
+            INSERT INTO threads VALUES(1,1,'Notes',0,0);
+            INSERT INTO thread_access VALUES(1,1,1);
+        ",
+            )
+            .unwrap();
+        assert!(
+            validate_state(&path)
+                .unwrap_err()
+                .1
+                .contains("thread access")
+        );
+        app.lock()
+            .db
+            .execute_batch(
+                "
+            UPDATE thread_access SET joinable=0;
+            INSERT INTO thread_filters VALUES(1,json_array('idle'),'[]',json_array('idle'));
+        ",
+            )
+            .unwrap();
+        assert!(
+            validate_state(&path)
+                .unwrap_err()
+                .1
+                .contains("thread access")
+        );
+    }
+
+    #[test]
+    fn archived_message_evidence_belongs_to_an_actual_recipient() {
+        let stage = crate::archive::Stage::new(&std::env::temp_dir()).unwrap();
+        let app = App::open(stage.0.clone(), "http://localhost:1".into()).unwrap();
+        let path = stage.0.join("acom.db");
+        app.lock().db.execute_batch("
+            INSERT INTO projects(id,path,name,created_at) VALUES(1,'/example','Example',0);
+            INSERT INTO agents(id,project,name,task,harness,model,effort,state,launched_by,launched_at)
+                VALUES(1,1,'reader','task','claude','m','low','idle',0,0),
+                      (2,1,'other','task','claude','m','low','idle',0,0);
+            INSERT INTO threads VALUES(1,1,'Notes',0,0);
+            INSERT INTO members(thread_id,agent_id) VALUES(1,1);
+            INSERT INTO messages VALUES(1,1,0,'Notes',0);
+            INSERT INTO members(thread_id,agent_id) VALUES(1,2);
+            DELETE FROM members WHERE agent_id=1;
+            INSERT INTO message_receipts VALUES(1,1,NULL,3);
+        ").unwrap();
+        validate_state(&path).unwrap();
+        app.lock()
+            .db
+            .execute("INSERT INTO message_receipts VALUES(1,2,3,NULL)", [])
+            .unwrap();
+        let error = validate_state(&path).unwrap_err();
+        assert!(error.1.contains("recipient"), "{error:?}");
+        app.lock()
+            .db
+            .execute_batch(
+                "
+            DELETE FROM message_receipts WHERE agent_id=2;
+            INSERT INTO wait_message_receipts VALUES(9,1,1,0,1);
+        ",
+            )
+            .unwrap();
+        assert!(validate_state(&path).unwrap_err().1.contains("delivery"));
+    }
+
     #[test]
     fn zero_or_negative_entities_and_nonuser_references_are_rejected() {
         for statement in [

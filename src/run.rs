@@ -387,6 +387,7 @@ fn stdout_line(app: &Arc<App>, id: i64, harness: &str, model: &str, line: &str) 
 /// A child waiting for its prompt. Until the surrounding transaction commits,
 /// dropping this value stops and reaps it without delivering the task.
 pub(crate) struct PreparedTurn {
+    notifications: Vec<crate::app::NotificationRange>,
     child: Option<Child>,
     input: Option<String>,
     harness: String,
@@ -492,7 +493,7 @@ pub(crate) fn prepare_turn(
     st.set_state(id, "working")?;
     st.db
         .execute("DELETE FROM agent_starts WHERE agent_id=?1", [id])?;
-    let updates = st.take_turn_updates(id)?;
+    let (updates, notifications) = st.take_turn_updates(id)?;
     let summary = st.coordination_summary(id, true)?;
     let prompt = [prompt.to_string(), updates, summary]
         .into_iter()
@@ -629,6 +630,7 @@ pub(crate) fn prepare_turn(
         return Err(e);
     }
     Ok(PreparedTurn {
+        notifications,
         child: Some(child),
         input,
         harness: a.harness,
@@ -673,8 +675,17 @@ pub(crate) fn activate_turn(app: &Arc<App>, st: &mut St, id: i64, mut turn: Prep
         &format!("turn {} started", turns + 1),
     );
     if let (Some(text), Some(mut stdin)) = (turn.input.take(), child.stdin.take()) {
+        let app = app.clone();
+        let notifications = std::mem::take(&mut turn.notifications);
         thread::spawn(move || {
-            let _ = stdin.write_all(text.as_bytes());
+            let sent = stdin.write_all(text.as_bytes()).is_ok();
+            drop(stdin);
+            if sent
+                && !notifications.is_empty()
+                && let Err(error) = app.confirm_notifications(id, &notifications)
+            {
+                eprintln!("couldn't record prompt notification receipts: {}", error.1);
+            }
         });
     }
     let app = app.clone();

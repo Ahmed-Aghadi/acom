@@ -197,8 +197,8 @@ test('thread access and removal remain consistent across API, CLI and restart', 
         const history = events(thread.id);
         await members(thread.id, [3], 2);
         assert.deepEqual(events(thread.id), history, 'repeating the addition creates no extra membership event');
-        await denied('POST', `/threads/${thread.id}/members/remove`, { agent: 2, members: ['1'] });
-        assert.deepEqual((await metadata(thread.id, 0)).members, [1, 2, 3], 'creator addition authority does not grant removal authority');
+        await members(thread.id, [1], 2, true);
+        assert.deepEqual((await metadata(thread.id, 0)).members, [2, 3]);
       }
     });
 
@@ -257,11 +257,11 @@ test('thread access and removal remain consistent across API, CLI and restart', 
         await denied('POST', '/messages', { agent: 3, thread: thread.id, text: 'new owner is not automatically a member' });
         await members(thread.id, [4], 3);
         assert.deepEqual((await metadata(thread.id, 4)).members, [1, 2, 4]);
-        await denied('POST', `/threads/${thread.id}/members/remove`, { agent: 3, members: ['1'] });
+        await members(thread.id, [1], 3, true);
         assert.deepEqual(await api('POST', `/threads/${thread.id}/owner`, { agent: 3, owner: 4 }), { owner: 4 });
         await denied('POST', `/threads/${thread.id}/members`, { agent: 3, members: ['3'] });
         await members(thread.id, [3], 4);
-        assert.deepEqual((await metadata(thread.id, 3)).members, [1, 2, 3, 4]);
+        assert.deepEqual((await metadata(thread.id, 3)).members, [2, 3, 4]);
         assert.equal((await metadata(thread.id, 3)).owner, 4);
         await api('POST', `/threads/${thread.id}/owner`, { agent: 0, owner: 2 });
         assert.equal((await metadata(thread.id, 0)).owner, 2, 'the user always retains management authority');
@@ -551,19 +551,87 @@ test('thread access and removal remain consistent across API, CLI and restart', 
       await f.start();
       assert.equal((await metadata(old.id, 2)).private, false);
       assert.equal((await metadata(old.id, 2)).joinable, true);
-      await send(old.id, 'old public thread still self-joins', 2);
+      await members(old.id, [2], 2);
+      await send(old.id, 'joined public thread', 2);
       state(1, 'paused'); state(1, 'closed');
       assert.ok(!(await metadata(live.id, 0)).members.includes(1), 'saved legacy trigger must not bypass exclusions after restart');
     });
 
     await t.test('open fixed threads retain ordinary self-joining and selector invitations', async () => {
       const thread = await create();
-      await send(thread.id, 'open thread self-join', 2);
+      const before = events(thread.id);
+      const rejection = await api('POST', '/messages', {agent:2,thread:thread.id,text:'before joining'}, 403);
+      assert.match(rejection.error, new RegExp('acom thread add ' + thread.id + ' 2'));
+      assert.deepEqual(events(thread.id), before);
+      await members(thread.id,[2],2);
+      await send(thread.id, 'open thread after joining', 2);
       assert.ok((await metadata(thread.id, 0)).members.includes(2));
       await api('POST', `/threads/${thread.id}/members`, { agent: 1, members: ['group:team'] });
       assert.ok((await metadata(thread.id, 0)).members.includes(3));
       const byAgent = await api('POST', '/threads', { agent: 2, title: 'agent private creator', private: true, members: ['1'] });
       assert.deepEqual((await metadata(byAgent.id, 2)).members, [1, 2]);
+    });
+
+    await t.test('thread owners moderate access and posting while the user controls publication', async () => {
+      const th = await api('POST','/threads',{agent:2,title:'moderation',members:['1'],include_user:true});
+      const go = (action, body, status=200) => api('POST',`/threads/${th.id}/${action}`, body, status);
+      const before = await list(0);
+      assert.equal((await metadata(th.id,0)).closed,false);
+      await go('close',{agent:1},403);
+      assert.equal(cli(['thread','close',String(th.id)],2).status,0);
+      assert.equal((await metadata(th.id,0)).closed,true);
+      const updated=await api('GET',`/threads?project=${project.id}&viewer=0&since=${before.revision}`);
+      assert.equal(updated.items.find(t=>t.id===th.id).closed,true);
+      const closedEvents = events(th.id);
+      await go('close',{agent:2});
+      for (const agent of [0,1,2]) await api('POST','/messages',{agent,thread:th.id,text:'closed'},409);
+      assert.deepEqual(events(th.id),closedEvents,'closing twice and failed sends leave history untouched');
+      await go('members/remove',{agent:2,members:['user','1']},403);
+      assert.deepEqual((await metadata(th.id,0)).members,[0,1,2]);
+      await go('access',{agent:1,access:'public-no-join'},403);
+      await go('access',{agent:0,access:'typo'},400);
+      await go('access',{agent:2,access:'public-no-join'});
+      assert.equal((await metadata(th.id,3)).joinable,false);
+      assert.equal(cli(['thread','access',String(th.id),'private'],2).status,0);
+      await denied('GET',`/threads/${th.id}/metadata?agent=3`);
+      await go('access',{agent:0,access:'public-no-join',if_access:'public-open'},409);
+      await go('access',{agent:0,access:'public-open',if_access:'typo'},400);
+      assert.equal((await metadata(th.id,0)).private,true);
+      await go('access',{agent:2,access:'public-open'},403);
+      await go('access',{agent:2,access:'public-no-join'},403);
+      await f.stop(); await f.start();
+      assert.equal((await metadata(th.id,2)).closed,true);
+      assert.equal(cli(['thread','reopen',String(th.id)],2).status,0);
+      assert.equal((await metadata(th.id,1)).private,true);
+      await send(th.id,'after reopen',1);
+      await go('access',{access:'public-open'});
+      assert.equal((await metadata(th.id,3)).joinable,true);
+      const live=await create({members:[],watch:['closed']});
+      await api('POST',`/threads/${live.id}/access`,{access:'private'},409);
+      await members(live.id,[1],1,true);
+      state(1,'paused'); state(1,'closed');
+      assert.ok(!(await metadata(live.id,0)).members.includes(1));
+      await api('POST','/messages',{agent:1,thread:live.id,text:'opted out'},403);
+    });
+
+    await t.test('close serializes with simultaneous sends and rolls back on history failure', async () => {
+      const th = await create();
+      db(conn=>conn.exec("CREATE TRIGGER refuse_closure BEFORE INSERT ON events WHEN NEW.kind='thread.closed' BEGIN SELECT RAISE(ABORT,'fixture'); END"));
+      try {
+        await api('POST', `/threads/${th.id}/close`, {}, 500);
+        assert.equal((await metadata(th.id, 0)).closed, false);
+      } finally { db(conn=>conn.exec('DROP TRIGGER refuse_closure')); }
+      const requests = await Promise.all([
+        f.request('POST','/messages',{thread:th.id,agent:1,text:'first'}),
+        f.request('POST',`/threads/${th.id}/close`,{}),
+        f.request('POST','/messages',{thread:th.id,text:'last'}),
+      ]);
+      assert.equal(requests[1].status, 200);
+      const history=events(th.id), closed=history.find(e=>e.kind==='thread.closed');
+      const sent=history.filter(e=>e.kind==='message.sent');
+      assert.equal(sent.length, [requests[0],requests[2]].filter(r=>r.status===200).length);
+      assert.ok([requests[0],requests[2]].every(r=>[200,409].includes(r.status)));
+      assert.ok(sent.every(e=>e.id<closed.id));
     });
 
     await t.test('coordination counts do not advertise inaccessible private messages', async () => {
@@ -637,5 +705,86 @@ test('thread access and removal remain consistent across API, CLI and restart', 
       assert.equal((await metadata(id, 0)).owner, 4);
       assert.deepEqual((await metadata(id, 0)).members, [1, 2, 3]);
     });
+  });
+});
+
+test('message receipts distinguish summary delivery, complete fetch and independent marks', async () => {
+  await isolated(async ({ api, denied, db, create, cli }) => {
+    const thread = (await create({ members: ['1', '2'] })).id;
+    const post = async text => (await api('POST', '/messages', { agent: 0, thread, text })).id;
+    const detail = async id => (await api('GET', `/messages/${id}/receipts?after=0`)).items;
+    const bulk = ids => api('GET', `/threads/${thread}/message-receipts?ids=${ids.join(',')}`);
+    const first = await post('one');
+    const large = await post('second '.repeat(700));
+    assert.deepEqual((await detail(first)).map(a => [a.id, a.mark, a.notified_at, a.fetched_at]),
+      [[1, 'new', null, null], [2, 'new', null, null]]);
+    db(c=>c.prepare("UPDATE agents SET name=? WHERE id=2").run("Ω".repeat(2000)));
+    const compact = (await api('GET',`/messages/${first}/receipts?limit=1&max_bytes=512`)).items[0];
+    assert.equal(compact.id,2);
+    assert.ok(compact.name.endsWith('…'));
+    assert.equal(compact.fetched_at,null);
+    assert.equal(compact.mark,'new');
+    const initial = await bulk([first, large]);
+    assert.deepEqual(initial.items[0].receipts, { total: 2, notified: 0, fetched: 0, both: 0 });
+    await api('GET', `/messages/${first}?agent=0`);
+    await api('GET', `/messages/search?viewer=1&text=one`);
+    await api('GET', `/threads/${thread}/messages/context?agent=1&message=${first}`);
+    assert.equal((await detail(first))[0].fetched_at, null);
+    assert.equal(cli(['read', String(first)], 1).status, 0);
+    await api('POST', '/marks', { agent: 1, ids: [first], mark: 'handled' });
+    const [fetched] = await detail(first);
+    assert.equal(fetched.mark, 'handled');
+    assert.ok(fetched.fetched_at > 0);
+    assert.equal(fetched.notified_at, null);
+    await api('POST', `/threads/${thread}/members`, { agent: 0, members: ['3'] });
+    await api('GET', `/messages/${first}?agent=3`);
+    assert.equal((await detail(first)).length, 2);
+    db(c => c.exec("UPDATE agents SET state='working' WHERE id=2"));
+    const wait = await api('POST', '/wait/2', { timeout: 1 });
+    assert.ok(wait.delivery_id > 0);
+    assert.equal((await detail(first))[1].notified_at, null);
+    await api('POST', '/wait/2/ack', { delivery_id: wait.delivery_id });
+    await api('POST', '/wait/2/ack', { delivery_id: wait.delivery_id });
+    assert.deepEqual((await bulk([first])).items[0].receipts, { total: 2, notified: 1, fetched: 1, both: 0 });
+    const route = `/messages/${large}?agent=2&max_bytes=512`;
+    const stub = await api('GET', route);
+    await api('GET', `${route}&offset=${stub.total_bytes - 1}&version=${stub.version}`);
+    assert.equal((await detail(large))[1].fetched_at, null);
+    let offset = 0;
+    while (offset < stub.total_bytes) {
+      const chunk = await api('GET', `${route}&offset=${offset}&version=${stub.version}`);
+      offset = chunk.next_offset;
+    }
+    assert.ok((await detail(large))[1].fetched_at > 0);
+    const same = await bulk([first, large]);
+    assert.equal((await api('GET', `/threads/${thread}/message-receipts?ids=${first},${large}&since=${same.revision}`)).unchanged, true);
+    assert.equal((await api('GET', `/messages/${first}/receipts?limit=1`)).has_more, true);
+    // Saving a mark, previews, and incomplete nested records must not produce fetch evidence.
+    const preview = await api('GET', '/inbox/1?limit=1&max_bytes=512');
+    assert.equal(preview.items[0].truncated, true);
+    assert.equal((await detail(large))[0].fetched_at, null);
+    const small = await post('nested thread record');
+    const nestedRoute = `/threads/${thread}?agent=1&after=${large}&limit=1&max_bytes=650`;
+    const nested = await api('GET', nestedRoute);
+    assert.equal(nested.truncated,true);
+    assert.equal((await detail(small))[0].fetched_at,null);
+    let next = 0;
+    while (next < nested.total_bytes) {
+      const piece = await api('GET', `${nestedRoute}&offset=${next}&version=${nested.version}`);
+      next = piece.next_offset;
+    }
+    assert.ok((await detail(small))[0].fetched_at > 0);
+    assert.equal((await detail(large))[0].fetched_at, null);
+    const hook = await api('POST','/hook/2',{});
+    assert.match(hook.text,/1 new message/);
+    assert.ok((await detail(small))[1].notified_at>0);
+    assert.equal((await detail(small))[1].fetched_at,null);
+    const own = (await api('POST','/messages',{agent:1,thread,text:'recipient-only counts'})).id;
+    assert.deepEqual((await detail(own)).map(a=>a.id),[2,3]);
+    await denied('GET', `/messages/${first}/receipts?agent=1`);
+    await denied('GET', `/threads/${thread}/message-receipts?ids=${first}&agent=1`);
+    await api('POST', `/threads/${thread}/members/remove`, { agent: 0, members: ['2'] });
+    assert.equal((await detail(first))[1].id, 2);
+    assert.equal((await detail(first))[0].fetched_at, fetched.fetched_at);
   });
 });

@@ -36,17 +36,19 @@ A thread is a project conversation with a title, owner and members. **New messag
 
 | Thread access | Reading | Posting / joining |
 | --- | --- | --- |
-| Public, open (default) | Any project agent | Posting joins a static thread. |
+| Public, open (default) | Any project agent | In a static thread, join with `acom thread add <TID> <your ID>` before posting. |
 | Public, `--no-join` | Any project agent | Current members only; user/owner adds members. |
 | `--private` | Current members only | Current members only; user/owner adds members. |
 
-The user always has access and management rights. These are acom rules, not filesystem/process isolation. Reading a public thread without joining gives no automatic message notifications.
+You must be a current member to post in any thread. The user always has access and management rights. These are acom rules, not filesystem/process isolation. Reading a public thread without joining gives no automatic message notifications.
 
 - `acom thread new --title "<topic>" --members 2,5,user` creates a static thread. Members accept IDs, lifecycle states, `active` (working or idle), `group:<name>` and `user`; selectors resolve once. A new topic usually deserves its own thread. Creation alone sends no message.
 - `--watch active,group:<name>` instead makes a live public/open thread: any selected state AND any selected group. Group-only watches default to active; IDs and `user` are not watch filters. Use `--include-user` separately. `--watch` cannot combine with `--members`, `--private` or `--no-join`. Membership follows state/group changes atomically; the creator joins only if it matches.
-- `acom thread add <TID> <IDs or selectors>` adds immediately, without acceptance. Any project agent may add to open static threads; only the user/current owner may add to restricted/live threads. `acom thread remove <TID> <your ID>` leaves; only the user removes others. Live removal persists as an exclusion until explicitly restored by the user/owner while the agent matches.
+- `acom thread add <TID> <IDs or selectors>` adds immediately, without acceptance. Any project agent may add to open static threads; only the user/current owner may add to restricted/live threads. `acom thread remove <TID> <your ID>` leaves. The user or thread owner can also remove other agents. Live removal persists as an exclusion until explicitly restored by the user/owner while the agent matches.
 - Live `active` threads exclude done agents and cannot wake them. Include `done` if that is intended. A done-only member leaves on waking but retains the delivered message, not relabelled as catch-up.
 - The creator initially owns the thread. Leaving retains ownership, not private read/post access; an owner can add itself again (live filters still apply). `acom thread transfer-owner <TID> <AGENT_ID>` transfers exclusive ownership to a non-replaced project agent without changing memberships. The previous owner's special rights end; metadata distinguishes current `owner` from original `created_by`.
+- The user or owner can close a thread to new posts with `acom thread close <TID>` and reopen it with `acom thread reopen <TID>`. Reading and marking earlier messages still work.
+- `acom thread access <TID> <public-open|public-no-join|private>` changes access to a static thread. Only the user can make a private thread public, which exposes its history.
 
 `acom threads` lists threads; filter with `--search <title text>`, `--id <TID>` or `--members <IDs> --member-match all|any` (current members; user is `0`). `acom me`/`agent` shows visible current memberships. `acom thread details <TID>` shows metadata; `acom thread read <TID>` reads messages. Refer peers to `thread #<TID>, message #<ID>`.
 
@@ -70,7 +72,7 @@ Notification delivery, reading and work completion are separate:
 | `acom inbox` / `acom read <ID>` / thread read | Read accessible content; does not mark it handled. |
 | `acom mark <IDs> new\|in-progress\|handled` | Explicitly track work: not dealt with, acting on it, or finished. |
 
-`acom inbox` defaults to your `new` messages; `--mark in-progress` or `--mark handled` selects others. A notification need not repeat just because a message remains new. Messages sent while you were not a member appear as catch-up labelled `[sent while you were not a member]`, independently of marks; rejoining preserves earlier membership periods. Catch-up itself does not wake you. Leaving retains marks and public-thread inbox bookkeeping, but private messages/history become inaccessible until you rejoin. Thread reads include recent membership/ownership events.
+`acom inbox` defaults to your `new` messages; `--mark in-progress` or `--mark handled` selects others. A notification need not repeat just because a message remains new. Messages sent while you were not a member appear as catch-up labelled `[sent while you were not a member]`, independently of marks; rejoining preserves earlier membership periods. Catch-up itself does not wake you. Leaving retains marks and public-thread inbox bookkeeping, but private messages/history become inaccessible until you rejoin. Thread reads include recent membership, ownership, access and closure history.
 
 ## Waiting and subscriptions
 

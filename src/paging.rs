@@ -201,6 +201,7 @@ fn stub(item: &Value) -> Value {
         "deadline",
         "private",
         "joinable",
+        "closed",
         "owner",
         "created_by",
         "total_tokens",

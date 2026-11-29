@@ -231,6 +231,7 @@ impl App {
                 "members",
                 "thread_filters",
                 "thread_access",
+                "closed_threads",
                 "thread_owners",
                 "thread_exclusions",
                 "user_reads",
@@ -363,6 +364,7 @@ impl App {
                     "user_member",
                     "private",
                     "joinable",
+                    "closed",
                     "owner",
                     "created_by",
                 ] {

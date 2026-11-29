@@ -1879,3 +1879,35 @@ test('retained notices and large mutation receipts stay bounded without replay',
     });
   });
 });
+
+test('CLI thread history displays the recorded action and actor once', async () => {
+  await mock((req, res) => {
+    req.resume();
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({
+      id: 4, title: 'Discussion', members: [], messages: { items: [] },
+      events: [{id: 72, at: 10, kind: 'thread.closed', actor: 'agent 4', agent: 4,
+        details: {}, summary: 'Agent #4 closed the thread'}],
+    }));
+  }, async fixture => {
+    const result = await cli(['thread', 'read', '4'], fixture);
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /event #72[^\n]*Agent #4 closed the thread/);
+  });
+});
+
+test('thread moderation commands reject unconfirmed changes in text and JSON mode', async () => {
+  await mock((req, res) => {
+    req.resume();
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end('{}');
+  }, async fixture => {
+    for (const args of [['access','4','private'], ['close','4'], ['reopen','4'], ['transfer-owner','4','2']]) {
+      for (const flags of [[], ['--json']]) {
+        const result = await cli([...flags,'thread',...args], fixture);
+        assert.notEqual(result.status, 0);
+        assert.match(result.stderr, /(?:check thread details|inspect the thread) before retrying/);
+      }
+    }
+  });
+});

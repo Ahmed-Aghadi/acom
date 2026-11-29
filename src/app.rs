@@ -18,6 +18,8 @@ mod controls;
 mod diagnostics;
 mod drafts;
 mod globals;
+mod message_receipts;
+pub(crate) use message_receipts::{FetchEvidence, NotificationRange};
 mod message_search;
 pub(crate) mod metric_history;
 mod owner_watch;
@@ -25,6 +27,7 @@ pub(crate) mod portable;
 mod shared_locks;
 pub use shared_locks::{LockLookup, ProjectNames};
 mod subscriptions;
+mod thread_history;
 mod thread_sort;
 pub(crate) mod tokens;
 pub use agent_query::ParsedAgentQuery;
@@ -666,6 +669,7 @@ CREATE TABLE IF NOT EXISTS agents (
   session_started INTEGER NOT NULL DEFAULT 0, seen_model TEXT, problem TEXT);
 CREATE TABLE IF NOT EXISTS threads (id INTEGER PRIMARY KEY, project INTEGER NOT NULL, title TEXT NOT NULL, created_by INTEGER NOT NULL, created_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS thread_access (thread_id INTEGER PRIMARY KEY, private INTEGER NOT NULL CHECK(private IN (0,1)), joinable INTEGER NOT NULL CHECK(joinable IN (0,1)));
+CREATE TABLE IF NOT EXISTS closed_threads (thread_id INTEGER PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS thread_owners (thread_id INTEGER PRIMARY KEY, agent_id INTEGER NOT NULL CHECK(agent_id>0));
 CREATE TABLE IF NOT EXISTS thread_exclusions (thread_id INTEGER NOT NULL, agent_id INTEGER NOT NULL, PRIMARY KEY(thread_id,agent_id));
 CREATE TABLE IF NOT EXISTS members (thread_id INTEGER NOT NULL, agent_id INTEGER NOT NULL, last_notified INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (thread_id, agent_id));
@@ -674,6 +678,9 @@ CREATE INDEX IF NOT EXISTS messages_thread ON messages(thread_id, id);
 CREATE INDEX IF NOT EXISTS messages_recent ON messages(thread_id, at DESC, id DESC);
 CREATE TABLE IF NOT EXISTS user_reads (thread_id INTEGER PRIMARY KEY, message_id INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS user_drafts (thread_id INTEGER PRIMARY KEY, text TEXT NOT NULL, version TEXT NOT NULL, updated_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS message_receipts (message_id INTEGER NOT NULL, agent_id INTEGER NOT NULL, notified_at INTEGER, fetched_at INTEGER, PRIMARY KEY(message_id,agent_id));
+CREATE TABLE IF NOT EXISTS wait_message_receipts (delivery_id INTEGER NOT NULL, agent_id INTEGER NOT NULL, thread_id INTEGER NOT NULL, after_id INTEGER NOT NULL, through_id INTEGER NOT NULL, PRIMARY KEY(delivery_id,thread_id));
+CREATE TABLE IF NOT EXISTS message_chunk_ranges (agent_id INTEGER NOT NULL, resource TEXT NOT NULL, version TEXT NOT NULL, start_byte INTEGER NOT NULL, end_byte INTEGER NOT NULL, PRIMARY KEY(agent_id,resource,version,start_byte));
 CREATE TABLE IF NOT EXISTS marks (agent_id INTEGER NOT NULL, message_id INTEGER NOT NULL, mark TEXT NOT NULL, PRIMARY KEY (agent_id, message_id));
 CREATE TABLE IF NOT EXISTS locks (project INTEGER NOT NULL, name TEXT NOT NULL, about TEXT NOT NULL, created_at INTEGER NOT NULL,
   holder INTEGER, acquired_at INTEGER, expires_at INTEGER,
@@ -841,12 +848,14 @@ fn initialize_views(db: &Connection) -> R<()> {
         "agents",
         "agent_token_usage",
         "context_observations",
+        "message_receipts",
         "threads",
         "messages",
         "members",
         "member_intervals",
         "thread_filters",
         "thread_access",
+        "closed_threads",
         "thread_owners",
         "thread_exclusions",
         "user_reads",
@@ -1681,22 +1690,27 @@ impl St {
 
     /// Recover an unacknowledged wait receipt at startup, then drain fresh updates.
     /// Startup's surrounding transaction restores the receipt if spawning fails.
+    #[cfg(test)]
     pub fn take_updates(&mut self, agent: i64) -> R<String> {
-        self.take_updates_inner(agent, false)
+        Ok(self.take_updates_inner(agent, false)?.0)
     }
 
-    pub fn take_turn_updates(&mut self, agent: i64) -> R<String> {
+    pub fn take_turn_updates(&mut self, agent: i64) -> R<(String, Vec<NotificationRange>)> {
         self.take_updates_inner(agent, true)
     }
 
-    fn take_updates_inner(&mut self, agent: i64, starting: bool) -> R<String> {
+    fn take_updates_inner(
+        &mut self,
+        agent: i64,
+        starting: bool,
+    ) -> R<(String, Vec<NotificationRange>)> {
         subscriptions::process(self)?;
         let Some((id, previous)) = self.pending_delivery(agent)? else {
-            let (text, updates) = self.take_updates_batch(agent, 11000)?;
+            let (text, updates, ranges) = self.take_updates_batch(agent, 11000)?;
             if starting {
                 subscriptions::record_wake(self, agent, &updates)?;
             }
-            return Ok(text);
+            return Ok((text, ranges));
         };
         let mut delivered: Vec<i64> = rows(
             &self.db,
@@ -1712,32 +1726,48 @@ impl St {
             "[acom] Recovered delivery #{id} (same batch; ignore if already received).\n{previous}"
         );
         let remaining = 14900usize.saturating_sub(json!({"text":previous}).to_string().len());
-        let (fresh, updates) = self.take_updates_batch(agent, remaining)?;
+        let (fresh, updates, mut ranges) = self.take_updates_batch(agent, remaining)?;
+        ranges.extend(self.wait_notification_ranges(id, agent)?);
+        self.db.execute(
+            "DELETE FROM wait_message_receipts WHERE delivery_id=?1",
+            [id],
+        )?;
         delivered.extend(updates);
         if starting {
             subscriptions::record_wake(self, agent, &delivered)?;
         }
-        Ok([previous, fresh]
-            .into_iter()
-            .filter(|s| !s.is_empty())
-            .collect::<Vec<_>>()
-            .join("\n"))
+        Ok((
+            [previous, fresh]
+                .into_iter()
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join("\n"),
+            ranges,
+        ))
     }
 
-    fn coordination_updates(&mut self, agent: i64) -> R<String> {
-        let updates = self.take_updates(agent)?;
+    fn coordination_updates(&mut self, agent: i64) -> R<(String, Vec<NotificationRange>)> {
+        let (updates, ranges) = self.take_updates_inner(agent, false)?;
         let summary = self.coordination_summary(agent, false)?;
-        Ok([updates, summary]
-            .into_iter()
-            .filter(|s| !s.is_empty())
-            .collect::<Vec<_>>()
-            .join("\n"))
+        Ok((
+            [updates, summary]
+                .into_iter()
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join("\n"),
+            ranges,
+        ))
     }
 
     /// Never includes message content: only bounded notices, counts and senders.
-    fn take_updates_batch(&mut self, agent: i64, max_bytes: usize) -> R<(String, Vec<i64>)> {
+    fn take_updates_batch(
+        &mut self,
+        agent: i64,
+        max_bytes: usize,
+    ) -> R<(String, Vec<i64>, Vec<NotificationRange>)> {
+        let mut ranges = Vec::new();
         if max_bytes < 512 {
-            return Ok((String::new(), Vec::new()));
+            return Ok((String::new(), Vec::new(), ranges));
         }
         // Reserve room for the remaining-notice and message-count lines below.
         let has_subscription_updates: bool = self.db.query_row(
@@ -1811,6 +1841,16 @@ impl St {
                 if count == 1 { "" } else { "s" },
                 sender_list(&senders)
             ));
+            let mut groups=self.db.prepare(&format!("SELECT m.thread_id,b.last_notified,max(m.id) {eligible} GROUP BY m.thread_id,b.last_notified"))?;
+            ranges = groups
+                .query_map([agent], |r| {
+                    Ok(NotificationRange {
+                        thread: r.get(0)?,
+                        after: r.get(1)?,
+                        through: r.get(2)?,
+                    })
+                })?
+                .collect::<Result<_, _>>()?;
             self.mark_notified(agent)?;
         }
         let remaining =
@@ -1819,7 +1859,7 @@ impl St {
         if !updates.is_empty() {
             lines.push(updates);
         }
-        Ok((lines.join("\n"), ids))
+        Ok((lines.join("\n"), ids, ranges))
     }
 
     /// Nonzero coordination counts only. Consumed with the turn-start transaction,
@@ -3620,11 +3660,19 @@ impl App {
 
     fn inherit_memberships(st: &St, id: i64, new: i64) -> R<()> {
         controls::inherit(st, id, new)?;
+        let before: i64 = st
+            .db
+            .query_row("SELECT coalesce(max(id),0) FROM events", [], |r| r.get(0))?;
         st.db.execute(
             "INSERT OR IGNORE INTO members(thread_id,agent_id,last_notified)
             SELECT b.thread_id,?2,b.last_notified FROM members b WHERE b.agent_id=?1
               AND NOT EXISTS(SELECT 1 FROM thread_filters f WHERE f.thread_id=b.thread_id)",
             params![id, new],
+        )?;
+        st.db.execute(
+            "UPDATE events SET details=json_object('reason','replacement','predecessor',?3)
+            WHERE id>?1 AND agent=?2 AND kind='thread.joined'",
+            params![before, new, id],
         )?;
         st.db.execute("INSERT INTO marks(agent_id,message_id,mark) SELECT ?2,message_id,mark FROM marks WHERE agent_id=?1",params![id,new])?;
         let owned = rows(
@@ -3965,14 +4013,19 @@ impl App {
         Ok(lines.join("\n"))
     }
 
+    #[cfg(test)]
     pub fn hook(&self, id: i64) -> R<String> {
+        Ok(self.hook_delivery(id)?.0)
+    }
+
+    pub fn hook_delivery(&self, id: i64) -> R<(String, Vec<NotificationRange>)> {
         let mut st = self.lock();
         if st.shutting_down
             || st.agent(id)?.state != "working"
             || st.waiting_updates.contains_key(&id)
             || st.pending_delivery(id)?.is_some()
         {
-            return Ok(String::new());
+            return Ok((String::new(), Vec::new()));
         }
         st.atomic(|st| st.coordination_updates(id))
     }
@@ -4051,7 +4104,7 @@ impl App {
                     if !watched.is_empty() {
                         subscriptions::foreground_updates(st, id, now())?;
                     }
-                    let (updates, subscription_updates) =
+                    let (updates, subscription_updates,ranges) =
                         st.take_updates_batch(id, if watch.is_some() { 8000 } else { 11000 })?;
                     let lock_changed: bool = st.db.query_row(
                         "SELECT EXISTS(SELECT 1 FROM events WHERE agent=?1
@@ -4086,6 +4139,9 @@ impl App {
                         params![id, text],
                     )?;
                     let delivery = st.db.last_insert_rowid();
+                    for range in ranges {
+                        st.db.execute("INSERT INTO wait_message_receipts(delivery_id,agent_id,thread_id,after_id,through_id) VALUES(?1,?2,?3,?4,?5)",params![delivery,id,range.thread,range.after,range.through])?;
+                    }
                     for update in subscription_updates {
                         st.db.execute(
                             "UPDATE subscription_updates SET delivery_id=?2 WHERE id=?1",
@@ -4124,7 +4180,7 @@ impl App {
         if delivery <= 0 {
             return Err(bad("delivery_id must be positive"));
         }
-        let st = self.lock();
+        let mut st = self.lock();
         st.agent(id)?;
         let owner: Option<i64> = st
             .db
@@ -4148,10 +4204,18 @@ impl App {
         if current == Some(delivery) {
             // Keep the latest receipt ID, but discard its body. ACK retries are
             // idempotent until a later batch replaces this bounded record.
-            st.db.execute(
-                "UPDATE update_deliveries SET text=NULL WHERE agent_id=?1",
-                [id],
-            )?;
+            st.atomic(|st| {
+                st.confirm_notifications(id, &st.wait_notification_ranges(delivery, id)?)?;
+                st.db.execute(
+                    "DELETE FROM wait_message_receipts WHERE delivery_id=?1",
+                    [delivery],
+                )?;
+                st.db.execute(
+                    "UPDATE update_deliveries SET text=NULL WHERE agent_id=?1",
+                    [id],
+                )?;
+                Ok(())
+            })?;
             self.cv.notify_all();
             return Ok(());
         }
@@ -4320,7 +4384,7 @@ impl App {
                 json!({"title":title.trim(),"watch":watch,"private":private,"joinable":joinable}),
             )?;
             for id in &ids {
-                Self::join_member(st, tid, *id)?;
+                Self::join_member(st, tid, *id, if watch.is_empty() || *id==0 {Some((by, "at creation"))} else {None})?;
             }
             Ok(tid)
         })?;
@@ -4367,12 +4431,33 @@ impl App {
         )?)
     }
 
-    fn join_member(st: &St, tid: i64, agent: i64) -> R<()> {
+    fn join_member(st: &St, tid: i64, agent: i64, attribution: Option<(i64, &str)>) -> R<()> {
         // Historical messages remain catch-up, never a new notification on join.
-        st.db.execute(
+        let changed = st.db.execute(
             "INSERT OR IGNORE INTO members(thread_id,agent_id,last_notified)
             VALUES(?1,?2,(SELECT coalesce(max(id),0) FROM messages WHERE thread_id=?1))",
             params![tid, agent],
+        )?;
+        if changed != 0
+            && let Some((by, reason)) = attribution
+        {
+            Self::attribute_membership(st, tid, agent, "thread.joined", by, reason)?;
+        }
+        Ok(())
+    }
+
+    fn attribute_membership(
+        st: &St,
+        tid: i64,
+        agent: i64,
+        kind: &str,
+        by: i64,
+        reason: &str,
+    ) -> R<()> {
+        st.db.execute(
+            "UPDATE events SET actor=?4,details=json_object('reason',?5) WHERE id=(
+                SELECT id FROM events WHERE thread=?1 AND agent=?2 AND kind=?3 ORDER BY id DESC LIMIT 1)",
+            params![tid, agent, kind, who(by), reason],
         )?;
         Ok(())
     }
@@ -4404,10 +4489,23 @@ impl App {
         }
         st.atomic(|st| {
             for id in &ids {
-                st.db.execute("DELETE FROM thread_exclusions WHERE thread_id=?1 AND agent_id=?2", params![tid,id])?;
-                let before:i64=st.db.query_row("SELECT coalesce(max(id),0) FROM events",[],|r|r.get(0))?;
-                Self::join_member(st, tid, *id)?;
-                st.db.execute("UPDATE events SET actor=?4,details=json_object('reason',?5) WHERE id>?1 AND thread=?2 AND agent=?3 AND kind='thread.joined'",params![before,tid,id,who(by),if live {"restored to live filters"}else{"member added"}])?;
+                st.db.execute(
+                    "DELETE FROM thread_exclusions WHERE thread_id=?1 AND agent_id=?2",
+                    params![tid, id],
+                )?;
+                Self::join_member(
+                    st,
+                    tid,
+                    *id,
+                    Some((
+                        by,
+                        if live {
+                            "restored to live filters"
+                        } else {
+                            "member added"
+                        },
+                    )),
+                )?;
             }
             Ok(())
         })?;
@@ -4464,7 +4562,11 @@ impl App {
 
     pub fn remove_members(&self, tid: i64, members: &[String], by: i64) -> R<Vec<i64>> {
         let mut st = self.lock();
-        let project = Self::require_thread_read(&st, tid, by)?;
+        let project = Self::thread_scope(&st, tid, by)?;
+        let owner = Self::thread_owner(&st, tid)?;
+        if by != owner {
+            Self::require_thread_read(&st, tid, by)?;
+        }
         if members
             .iter()
             .flat_map(|s| s.split(','))
@@ -4473,24 +4575,39 @@ impl App {
             return Err(bad("remove members by ID or user, not selectors"));
         }
         let ids = Self::resolve(&st, project, members)?;
-        if by > 0 && ids.iter().any(|id| *id != by) {
+        if by > 0 && (ids.contains(&0) || by != owner && ids.iter().any(|id| *id != by)) {
             return Err(Fail(
                 403,
-                "only the user can remove other members; you may leave yourself".into(),
+                "agents may leave themselves; only the user or thread owner may remove other agents, and only the user may remove the user".into(),
             ));
         }
         let live = Self::is_live(&st, tid)?;
         st.atomic(|st| {
             for id in &ids {
-                if live && *id>0 {
-                    st.db.execute("INSERT OR IGNORE INTO thread_exclusions(thread_id,agent_id) VALUES(?1,?2)",params![tid,id])?;
+                if live && *id > 0 {
+                    st.db.execute(
+                        "INSERT OR IGNORE INTO thread_exclusions(thread_id,agent_id) VALUES(?1,?2)",
+                        params![tid, id],
+                    )?;
                 }
-                let before:i64=st.db.query_row("SELECT coalesce(max(id),0) FROM events",[],|r|r.get(0))?;
-                st.db.execute(
+                let changed = st.db.execute(
                     "DELETE FROM members WHERE thread_id=?1 AND agent_id=?2",
                     params![tid, id],
                 )?;
-                st.db.execute("UPDATE events SET actor=?4,details=json_object('reason',?5) WHERE id>?1 AND thread=?2 AND agent=?3 AND kind='thread.left'",params![before,tid,id,who(by),if live {"removed; excluded from live filters"}else{"member removed"}])?;
+                if changed != 0 {
+                    Self::attribute_membership(
+                        st,
+                        tid,
+                        *id,
+                        "thread.left",
+                        by,
+                        if live {
+                            "removed; excluded from live filters"
+                        } else {
+                            "member removed"
+                        },
+                    )?;
+                }
             }
             Ok(())
         })?;
@@ -4498,17 +4615,19 @@ impl App {
     }
 
     pub fn user_membership(&self, tid: i64, joined: bool) -> R<()> {
-        let st = self.lock();
-        Self::thread_project(&st, tid)?;
-        if joined {
-            Self::join_member(&st, tid, 0)?;
-        } else {
-            st.db.execute(
+        self.lock().atomic(|st| {
+            Self::thread_project(st, tid)?;
+            if joined {
+                Self::join_member(st, tid, 0, Some((0, "member added")))?;
+            } else if st.db.execute(
                 "DELETE FROM members WHERE thread_id=?1 AND agent_id=0",
                 [tid],
-            )?;
-        }
-        Ok(())
+            )? != 0
+            {
+                Self::attribute_membership(st, tid, 0, "thread.left", 0, "member removed")?;
+            }
+            Ok(())
+        })
     }
 
     fn thread_project(st: &St, tid: i64) -> R<i64> {
@@ -4526,6 +4645,91 @@ impl App {
             [tid],
             |r| r.get(0),
         ).optional()?.ok_or_else(|| not_found(format!("no thread {tid}")))
+    }
+
+    fn require_thread_manager(st: &St, tid: i64, by: i64) -> R<i64> {
+        let project = Self::thread_scope(st, tid, by)?;
+        if by != 0 && by != Self::thread_owner(st, tid)? {
+            Self::require_thread_read(st, tid, by)?;
+            return Err(Fail(
+                403,
+                "only the user or thread owner can manage this thread".into(),
+            ));
+        }
+        Ok(project)
+    }
+
+    pub fn set_thread_access(
+        &self,
+        tid: i64,
+        by: i64,
+        access: &str,
+        if_access: Option<&str>,
+    ) -> R<()> {
+        self.lock().atomic(|st| {
+            let project = Self::require_thread_manager(st, tid, by)?;
+            let (private, joinable) = match access {
+                "public-open" => (false, true),
+                "public-no-join" => (false, false),
+                "private" => (true, false),
+                _ => return Err(bad("access must be public-open, public-no-join or private")),
+            };
+            let (was_private, was_joinable) = Self::thread_access(st, tid)?;
+            let previous = if was_private { "private" } else if was_joinable { "public-open" } else { "public-no-join" };
+            if let Some(observed) = if_access {
+                if !matches!(observed, "public-open" | "public-no-join" | "private") { return Err(bad("invalid if_access")); }
+                if observed != previous { return Err(conflict("thread access changed; refresh before applying changes")); }
+            }
+            if (was_private, was_joinable) == (private, joinable) { return Ok(()); }
+            if was_private && by != 0 {
+                return Err(Fail(403, "only the user can make a private thread public".into()));
+            }
+            if Self::is_live(st, tid)? {
+                return Err(conflict("live threads must stay public and use their live filters"));
+            }
+            st.db.execute("INSERT INTO thread_access(thread_id,private,joinable) VALUES(?1,?2,?3)
+                ON CONFLICT(thread_id) DO UPDATE SET private=excluded.private,joinable=excluded.joinable",
+                params![tid,private,joinable])?;
+            st.event(project, Some(by), Some(tid), "thread.access-changed", &who(by), json!({"from":previous,"to":access}))?;
+            Ok(())
+        })
+    }
+
+    fn thread_closed(st: &St, tid: i64) -> R<bool> {
+        Ok(st.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM closed_threads WHERE thread_id=?1)",
+            [tid],
+            |r| r.get(0),
+        )?)
+    }
+
+    pub fn set_thread_closed(&self, tid: i64, by: i64, closed: bool) -> R<()> {
+        self.lock().atomic(|st| {
+            let project = Self::require_thread_manager(st, tid, by)?;
+            let changed = st.db.execute(
+                if closed {
+                    "INSERT OR IGNORE INTO closed_threads(thread_id) VALUES(?1)"
+                } else {
+                    "DELETE FROM closed_threads WHERE thread_id=?1"
+                },
+                [tid],
+            )?;
+            if changed != 0 {
+                st.event(
+                    project,
+                    Some(by),
+                    Some(tid),
+                    if closed {
+                        "thread.closed"
+                    } else {
+                        "thread.reopened"
+                    },
+                    &who(by),
+                    json!({}),
+                )?;
+            }
+            Ok(())
+        })
     }
 
     fn thread_access(st: &St, tid: i64) -> R<(bool, bool)> {
@@ -4563,10 +4767,16 @@ impl App {
 
     fn attach_thread_access(st: &St, thread: &mut Value) -> R<()> {
         let tid = thread["id"].as_i64().unwrap();
-        let (private, joinable) = Self::thread_access(st, tid)?;
+        let (private, joinable, owner, closed): (bool, bool, i64, bool) = st.db.query_row(
+            "SELECT coalesce(a.private,0),coalesce(a.joinable,1),coalesce(o.agent_id,t.created_by),c.thread_id IS NOT NULL
+             FROM threads t LEFT JOIN thread_access a ON a.thread_id=t.id
+             LEFT JOIN thread_owners o ON o.thread_id=t.id LEFT JOIN closed_threads c ON c.thread_id=t.id WHERE t.id=?1",
+            [tid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )?;
         thread["private"] = json!(private);
         thread["joinable"] = json!(joinable);
-        thread["owner"] = json!(Self::thread_owner(st, tid)?);
+        thread["owner"] = json!(owner);
+        thread["closed"] = json!(closed);
         Ok(())
     }
 
@@ -4606,26 +4816,24 @@ impl App {
         text: &str,
     ) -> R<(i64, Vec<(i64, String)>)> {
         let mut st = self.lock();
-        let project = Self::require_thread_read(&st, tid, sender)?;
-        if text.trim().is_empty() {
-            return Err(bad("the message is empty"));
-        }
-        let (_, joinable) = Self::thread_access(&st, tid)?;
-        let member: bool = st.db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM members WHERE thread_id=?1 AND agent_id=?2)",
-            params![tid, sender],
-            |r| r.get(0),
-        )?;
-        if sender > 0 && !joinable && !member {
-            return Err(Fail(
-                403,
-                "this thread does not allow self-joining; ask the user or thread owner to add you"
-                    .into(),
-            ));
-        }
         let mid = st.atomic(|st| {
-            // Posting cannot override a live audience's eligibility.
-            if sender==0 || !Self::is_live(st,tid)? { Self::join_member(st,tid,sender)?; }
+            let project = Self::require_thread_read(st, tid, sender)?;
+            if text.trim().is_empty() { return Err(bad("the message is empty")); }
+            if Self::thread_closed(st, tid)? { return Err(conflict("this thread is closed to new messages")); }
+            if sender == 0 {
+                Self::join_member(st, tid, 0, Some((0, "posted")))?;
+            } else {
+                let member: bool = st.db.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM members WHERE thread_id=?1 AND agent_id=?2)",
+                    params![tid,sender], |r| r.get(0))?;
+                if !member {
+                    let can_add = !Self::is_live(st, tid)? && (Self::thread_access(st, tid)?.1 || Self::thread_owner(st, tid)? == sender);
+                    let message = if can_add {
+                        format!("join before posting: acom thread add {tid} {sender}")
+                    } else { "only current members can post; ask the user or thread owner about membership".into() };
+                    return Err(Fail(403, message));
+                }
+            }
             st.db.execute("INSERT INTO messages(id,thread_id,sender,text,at) VALUES((SELECT max((SELECT id FROM view_ids WHERE name='messages'),coalesce(max(id),0))+1 FROM messages),?1,?2,?3,?4)", params![tid, sender, text, now()])?;
             let mid=st.db.last_insert_rowid();
             if sender>0 { st.db.execute("INSERT OR REPLACE INTO marks(agent_id,message_id,mark) VALUES(?1,?2,'handled')",params![sender,mid])?; }
@@ -5888,6 +6096,7 @@ impl App {
                 "DELETE FROM user_reads WHERE thread_id IN (SELECT id FROM threads WHERE project=?1)",
                 "DELETE FROM thread_filters WHERE thread_id IN (SELECT id FROM threads WHERE project=?1)",
                 "DELETE FROM thread_access WHERE thread_id IN (SELECT id FROM threads WHERE project=?1)",
+                "DELETE FROM closed_threads WHERE thread_id IN (SELECT id FROM threads WHERE project=?1)",
                 "DELETE FROM thread_owners WHERE thread_id IN (SELECT id FROM threads WHERE project=?1)",
                 "DELETE FROM thread_exclusions WHERE thread_id IN (SELECT id FROM threads WHERE project=?1)",
                 "DELETE FROM messages WHERE thread_id IN (SELECT id FROM threads WHERE project=?1)",
@@ -6238,6 +6447,7 @@ impl App {
                 "members",
                 "thread_filters",
                 "thread_access",
+                "closed_threads",
                 "thread_owners",
                 "thread_exclusions",
                 "user_reads",
@@ -6579,6 +6789,7 @@ impl App {
                     "members",
                     "thread_filters",
                     "thread_access",
+                    "closed_threads",
                     "thread_owners",
                     "thread_exclusions",
                     "user_reads",
@@ -6618,6 +6829,7 @@ impl App {
                 "user_reads",
                 "locks",
                 "thread_access",
+                "closed_threads",
                 "thread_owners",
                 "thread_exclusions",
                 "activity",
@@ -6699,14 +6911,7 @@ impl App {
         let mut page = self.select_page(
             &st,
             &q,
-            &[
-                "messages",
-                "members",
-                "member_intervals",
-                "thread_access",
-                "user_reads",
-                "marks",
-            ],
+            Self::message_page_tables(actor),
             &format!("messages:{tid}:{actor}"),
             &sql,
             &[tid.into()],
@@ -6726,15 +6931,7 @@ impl App {
         }
         t["messages"] = page.finish(&q)?;
         t["catchup"] = json!(catchup);
-        let mut events = Self::event_rows(
-            &st,
-            "SELECT * FROM events WHERE thread=?1 AND kind IN ('thread.joined','thread.left','thread.owner-changed') ORDER BY id DESC LIMIT 51",
-            [tid],
-        )?;
-        t["events_more"] = json!(events.len() > 50);
-        events.truncate(50);
-        events.reverse();
-        t["events"] = json!(events);
+        Self::attach_thread_history(&st, tid, &mut t)?;
         Ok(t)
     }
 
@@ -6750,14 +6947,7 @@ impl App {
         let mut page = self.select_page(
             &st,
             &q,
-            &[
-                "messages",
-                "members",
-                "member_intervals",
-                "thread_access",
-                "user_reads",
-                "marks",
-            ],
+            Self::message_page_tables(actor),
             &format!("messages:{tid}:{actor}"),
             &sql,
             &[tid.into()],
@@ -6805,15 +6995,7 @@ impl App {
             .map(|v| v["id"].clone())
             .collect::<Vec<_>>()
         );
-        let mut events = Self::event_rows(
-            &st,
-            "SELECT * FROM events WHERE thread=?1 AND kind IN ('thread.joined','thread.left','thread.owner-changed') ORDER BY id DESC LIMIT 51",
-            [tid],
-        )?;
-        t["events_more"] = json!(events.len() > 50);
-        events.truncate(50);
-        events.reverse();
-        t["events"] = json!(events);
+        Self::attach_thread_history(&st, tid, &mut t)?;
         let read = Self::user_read_cursor(&st, tid)?;
         t["last_read"] = json!(read);
         t["unread"] = json!(Self::user_unread(&st, tid)?);
@@ -7109,15 +7291,7 @@ impl App {
         }
         t["messages"] = json!(messages);
         t["watch"] = Self::thread_watch(&st, tid)?;
-        let mut events = Self::event_rows(
-            &st,
-            "SELECT * FROM events WHERE thread=?1 AND kind IN ('thread.joined','thread.left','thread.owner-changed') ORDER BY id DESC LIMIT 51",
-            [tid],
-        )?;
-        t["events_more"] = json!(events.len() > 50);
-        events.truncate(50);
-        events.reverse();
-        t["events"] = json!(events);
+        Self::attach_thread_history(&st, tid, &mut t)?;
         t["last_read"] = json!(Self::user_read_cursor(&st, tid)?);
         t["unread"] = json!(Self::user_unread(&st, tid)?);
         Ok(t)
@@ -7221,6 +7395,9 @@ impl App {
                 |r| r.get(0),
             )?;
             m["outside_membership"] = json!(!inside);
+            if a == 0 && m.get("text").is_some() {
+                m["receipts"] = st.receipt_summary(mid, tid, m["sender"].as_i64().unwrap())?;
+            }
             if a > 0 {
                 let mark: Option<String> = st
                     .db
@@ -10818,6 +10995,7 @@ mod tests {
             .new_thread(0, Some(1), "waiting", &["1".into()], true, &[])
             .unwrap();
         let (_, user) = app.post(0, tid, "user message").unwrap();
+        app.add_members(tid, &["3".into()], 3).unwrap();
         let (_, peer) = app.post(3, tid, "peer message").unwrap();
         assert!(
             user.iter()
@@ -13966,6 +14144,50 @@ mod tests {
     }
 
     #[test]
+    fn message_notification_requires_a_successful_prompt_write() {
+        for accepts_input in [true, false] {
+            let app = waiting_client_app();
+            let client = app.home.join("bin/codex");
+            let script = if accepts_input {
+                "#!/bin/sh\n/bin/cat >/dev/null\n"
+            } else {
+                "#!/bin/sh\nexit 1\n"
+            };
+            std::fs::write(client, script).unwrap();
+            // Exceed the pipe capacity so a child that never reads cannot
+            // accidentally accept the complete prompt into a kernel buffer.
+            let (thread, _) = app
+                .new_thread(0, Some(1), "prompt evidence", &["1".into()], true, &[])
+                .unwrap();
+            {
+                let st = app.lock();
+                st.db
+                    .execute(
+                        "UPDATE agents SET task=?1 WHERE id=1",
+                        ["x".repeat(2 * 1024 * 1024)],
+                    )
+                    .unwrap();
+            }
+            let (message, _) = app.post(0, thread, "trigger").unwrap();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                let st = app.lock();
+                let recorded:bool=st.db.query_row("SELECT EXISTS(SELECT 1 FROM message_receipts WHERE message_id=?1 AND agent_id=1 AND notified_at IS NOT NULL)",[message],|row|row.get(0)).unwrap();
+                if accepts_input && recorded {
+                    break;
+                }
+                if !st.procs.contains_key(&1) && !accepts_input {
+                    assert!(!recorded);
+                    break;
+                }
+                drop(st);
+                assert!(Instant::now() < deadline, "prompt receipt did not settle");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+    }
+
+    #[test]
     fn failed_start_commit_reaps_unprompted_child_and_rolls_back_coordination() {
         let app = waiting_client_app();
         let (tid, _) = app
@@ -14358,6 +14580,7 @@ mod tests {
             "user_reads",
             "thread_filters",
             "thread_access",
+            "closed_threads",
             "thread_owners",
             "thread_exclusions",
             "messages",

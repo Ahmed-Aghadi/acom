@@ -134,7 +134,12 @@ fn handle(app: &Arc<Workspace>, mut req: tiny_http::Request) {
             .collect();
         workspace_api::route_workspace(app, &method, &segs, &Query(query), &b)
     });
+    let mut confirm = None;
     let (code, body, ctype) = match res {
+        Ok(Reply::Delivered(value, after)) => {
+            confirm = Some(after);
+            (200, value.to_string(), "application/json")
+        }
         Ok(Reply::Html(h)) => (200, h.to_string(), "text/html; charset=utf-8"),
         Ok(Reply::Text(t)) => (200, t.to_string(), "text/plain; charset=utf-8"),
         Ok(Reply::Script(s)) => (200, s.to_string(), "text/javascript; charset=utf-8"),
@@ -142,14 +147,27 @@ fn handle(app: &Arc<Workspace>, mut req: tiny_http::Request) {
         Err(Fail(code, msg)) => (code, error_body(&msg), "application/json"),
     };
     let header = tiny_http::Header::from_bytes("Content-Type", ctype).unwrap();
-    let _ = req.respond(
-        tiny_http::Response::from_string(body)
-            .with_status_code(code)
-            .with_header(header)
-            .with_header(
-                tiny_http::Header::from_bytes("X-Content-Type-Options", "nosniff").unwrap(),
-            ),
-    );
+    let response = tiny_http::Response::from_string(body)
+        .with_status_code(code)
+        .with_header(header)
+        .with_header(tiny_http::Header::from_bytes("X-Content-Type-Options", "nosniff").unwrap());
+    if let Some(confirm) = confirm {
+        // Request::respond deliberately suppresses client disconnect errors.
+        // Receipt evidence needs the result of both the write and its flush.
+        let version = req.http_version().clone();
+        let headers = req.headers().to_vec();
+        let mut writer = req.into_writer();
+        let written = response
+            .raw_print(&mut writer, version, &headers, false, None)
+            .and_then(|()| std::io::Write::flush(&mut writer));
+        if written.is_ok()
+            && let Err(error) = confirm()
+        {
+            eprintln!("couldn't record message receipts: {}", error.1);
+        }
+    } else {
+        let _ = req.respond(response);
+    }
 }
 
 fn request_body(app: &App, req: &mut tiny_http::Request, method: &str) -> R<Value> {
@@ -314,6 +332,7 @@ fn same_origin(app: &App, req: &tiny_http::Request, method: &str) -> bool {
 
 enum Reply {
     Json(Value),
+    Delivered(Value, Box<dyn FnOnce() -> R<()>>),
     Html(&'static str),
     Text(&'static str),
     Script(&'static str),
@@ -538,6 +557,8 @@ fn validate_request(method: &str, p: &[&str], q: &Query, b: &Value) -> R<()> {
             PAGE,
         ),
         ("GET", ["agent-query"]) => ("", "search", RECORD),
+        ("GET", ["messages", _, "receipts"]) => ("", "", PAGE),
+        ("GET", ["threads", _, "message-receipts"]) => ("", "ids since", ""),
         ("GET", ["messages", "search"]) => (
             "",
             "project viewer text id thread threads sender from to",
@@ -617,6 +638,8 @@ fn validate_request(method: &str, p: &[&str], q: &Query, b: &Value) -> R<()> {
         ("POST", ["threads", _, "members"] | ["threads", _, "members", "remove"]) => {
             ("agent members", "", "")
         }
+        ("POST", ["threads", _, "access"]) => ("agent access if_access", "", ""),
+        ("POST", ["threads", _, "close" | "reopen"]) => ("agent", "", ""),
         ("POST", ["threads", _, "owner"]) => ("agent owner", "", ""),
         ("POST", ["threads", _, "user"]) => ("agent joined", "", ""),
         ("POST", ["folders"]) => ("parent name", "", ""),
@@ -868,6 +891,28 @@ fn record(app: &App, value: Value, q: &Query) -> R<Value> {
     )
 }
 
+fn message_reply(
+    app: &Arc<App>,
+    actor: Option<i64>,
+    source: Value,
+    bounds: Option<(String, &Query)>,
+) -> R<Reply> {
+    let evidence = crate::app::FetchEvidence::from_source(actor.unwrap_or(0), &source);
+    let (response, evidence) = if let Some((resource, q)) = bounds {
+        let response = record(app, source, q)?;
+        let evidence = evidence.and_then(|e| e.bounded(&response, resource));
+        (response, evidence)
+    } else {
+        (source, evidence)
+    };
+    Ok(if let Some(evidence) = evidence {
+        let app = Arc::clone(app);
+        Reply::Delivered(response, Box::new(move || app.confirm_fetch(evidence)))
+    } else {
+        Reply::Json(response)
+    })
+}
+
 fn route(app: &Arc<App>, method: &str, p: &[&str], q: &Query, b: &Value) -> R<Reply> {
     use Reply::Json as J;
     if let Some(reply) = metrics_api::route_metrics(app, method, p, q, b) {
@@ -1089,7 +1134,20 @@ fn route(app: &Arc<App>, method: &str, p: &[&str], q: &Query, b: &Value) -> R<Re
             J(json!({ "ids": app.resume_all(opt_int(b, "project"), &user(b))? }))
         }
         ("POST", ["resume-restart"]) => J(app.resume_restart(opt_int(b, "project"), &user(b))?),
-        ("POST", ["hook", a]) => J(json!({ "text": app.hook(id(a)?)? })),
+        ("POST", ["hook", a]) => {
+            let agent = id(a)?;
+            let (text, ranges) = app.hook_delivery(agent)?;
+            let value = json!({"text":text});
+            if ranges.is_empty() {
+                J(value)
+            } else {
+                let app = Arc::clone(app);
+                Reply::Delivered(
+                    value,
+                    Box::new(move || app.confirm_notifications(agent, &ranges)),
+                )
+            }
+        }
         ("POST", ["wait", a]) => {
             let timeout = u64::try_from(int(b, "timeout")?)
                 .map_err(|_| bad("wait timeout must be 1–3600 seconds"))?;
@@ -1152,18 +1210,25 @@ fn route(app: &Arc<App>, method: &str, p: &[&str], q: &Query, b: &Value) -> R<Re
             )?;
             J(json!({ "id": tid, "members": members, "private": private, "joinable": joinable }))
         }
-        ("GET", ["threads", t]) => J(record(
-            app,
-            app.thread_page(id(t)?, q.int("agent")?, page(q)?)?,
-            q,
-        )?),
+        ("GET", ["threads", t]) => {
+            let actor = q.int("agent")?;
+            let tid = id(t)?;
+            let source = app.thread_page(tid, actor, page(q)?)?;
+            message_reply(app, actor, source, Some((format!("thread:{tid}"), q)))?
+        }
         ("GET", ["threads", t, "metadata"]) => J(record(
             app,
             app.thread_metadata(id(t)?, q.int("agent")?)?,
             q,
         )?),
         ("GET", ["threads", t, "messages"]) => {
-            J(app.messages_page(id(t)?, q.int("agent")?, page(q)?)?)
+            let actor = q.int("agent")?;
+            message_reply(
+                app,
+                actor,
+                app.messages_page(id(t)?, actor, page(q)?)?,
+                None,
+            )?
         }
         ("GET", ["threads", t, "messages", "context"]) => J(app.message_context_page(
             id(t)?,
@@ -1190,6 +1255,21 @@ fn route(app: &Arc<App>, method: &str, p: &[&str], q: &Query, b: &Value) -> R<Re
         ("POST", ["threads", t, "members", "remove"]) => J(
             json!({ "members": app.remove_members(id(t)?, &list(b, "members"), opt_int(b, "agent").unwrap_or(0))? }),
         ),
+        ("POST", ["threads", t, "access"]) => {
+            let access = text(b, "access")?;
+            app.set_thread_access(
+                id(t)?,
+                identity(b, "agent")?,
+                &access,
+                b.get("if_access").and_then(Value::as_str),
+            )?;
+            J(json!({"access":access}))
+        }
+        ("POST", ["threads", t, action @ ("close" | "reopen")]) => {
+            let closed = *action == "close";
+            app.set_thread_closed(id(t)?, identity(b, "agent")?, closed)?;
+            J(json!({"closed":closed}))
+        }
         ("POST", ["threads", t, "owner"]) => {
             let owner = int(b, "owner")?;
             app.transfer_thread_owner(id(t)?, owner, identity(b, "agent")?)?;
@@ -1265,13 +1345,30 @@ fn route(app: &Arc<App>, method: &str, p: &[&str], q: &Query, b: &Value) -> R<Re
             },
             page(q)?,
         )?),
-        ("GET", ["messages", m]) => J(record(
-            app,
-            app.message_for_thread(id(m)?, q.int("agent")?, q.int("thread")?)?,
-            q,
+        ("GET", ["threads", t, "message-receipts"]) => J(app.thread_receipts(
+            id(t)?,
+            &q.get("ids").ok_or_else(|| bad("ids is required"))?,
+            q.get("since").as_deref(),
         )?),
+        ("GET", ["messages", m, "receipts"]) => J(app.message_receipts(id(m)?, page(q)?)?),
+        ("GET", ["messages", m]) => {
+            let actor = q.int("agent")?;
+            let mid = id(m)?;
+            message_reply(
+                app,
+                actor,
+                app.message_for_thread(mid, actor, q.int("thread")?)?,
+                Some((format!("message:{mid}"), q)),
+            )?
+        }
         ("GET", ["inbox", a]) => {
-            J(app.inbox_page(id(a)?, q.get("mark").as_deref().unwrap_or("new"), page(q)?)?)
+            let agent = id(a)?;
+            message_reply(
+                app,
+                Some(agent),
+                app.inbox_page(agent, q.get("mark").as_deref().unwrap_or("new"), page(q)?)?,
+                None,
+            )?
         }
         ("POST", ["marks"]) => {
             let ids: Vec<i64> = b["ids"]

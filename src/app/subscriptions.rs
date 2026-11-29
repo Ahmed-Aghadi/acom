@@ -1778,7 +1778,7 @@ mod subscription_delivery_tests {
             assert!(pending(&st, 3).unwrap());
             assert_eq!(row(&st, subscription).unwrap()["agent"], 3);
             let failed: R<()> = st.atomic(|st| {
-                let text = st.take_turn_updates(3)?;
+                let (text, _) = st.take_turn_updates(3)?;
                 assert!(text.contains(&format!("Recovered delivery #{delivery}")));
                 assert!(text.contains(&format!("Subscription #{subscription}")));
                 Err(bad("subscription startup rollback fixture"))
@@ -1799,7 +1799,7 @@ mod subscription_delivery_tests {
                     .unwrap(),
                 0
             );
-            let text = st.atomic(|st| st.take_turn_updates(3)).unwrap();
+            let (text, _) = st.atomic(|st| st.take_turn_updates(3)).unwrap();
             assert!(text.contains(&format!("Recovered delivery #{delivery}")));
             assert!(!pending(&st, 3).unwrap());
             assert_eq!(

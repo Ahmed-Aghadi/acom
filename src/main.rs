@@ -146,7 +146,9 @@ Agent commands (your ID comes from ACOM_ID; they act on your project):
   thread read <TID>                       A bounded page of thread messages
   thread details <TID>                   Thread metadata, without message bodies
   thread add <TID> <ID or selector,...>   Add members
-  thread remove <TID> <IDs,user>          Leave (your own ID); the user may remove others
+  thread remove <TID> <IDs,user>          Leave; the user or thread owner can remove agents
+  thread access <TID> <public-open|public-no-join|private>
+  thread close <TID> | thread reopen <TID>  Disable or enable posting
   thread transfer-owner <TID> <AGENT_ID>  Transfer ownership; membership stays unchanged
   history [ID] [--agent ID | --all-agents] [--thread TID] [--lock name] [--kind kind]
           [--before ID | --after ID] [--limit N] [--max-bytes N]
@@ -1884,6 +1886,17 @@ enum ThreadCmd {
         id: i64,
         members: String,
     },
+    Access {
+        id: i64,
+        #[arg(value_parser = ["public-open", "public-no-join", "private"])]
+        access: String,
+    },
+    Close {
+        id: i64,
+    },
+    Reopen {
+        id: i64,
+    },
     TransferOwner {
         id: i64,
         #[arg(value_name = "AGENT_ID", value_parser = clap::value_parser!(i64).range(1..))]
@@ -2221,13 +2234,18 @@ fn viewer_query(key: &str) -> String {
     my_id().map(|id| format!("&{key}={id}")).unwrap_or_default()
 }
 
-fn thread_access(thread: &Value) -> &'static str {
-    if thread["private"] == true {
+fn thread_access(thread: &Value) -> String {
+    let access = if thread["private"] == true {
         "private"
     } else if thread["joinable"] == false {
         "public · no self-join"
     } else {
         "public · open"
+    };
+    if thread["closed"] == true {
+        format!("{access} · closed to posts")
+    } else {
+        access.into()
     }
 }
 
@@ -3416,16 +3434,17 @@ fn main() {
                     );
                     for event in th["events"].as_array().into_iter().flatten() {
                         println!(
-                            "event #{} · {} · {} · {} · {}",
+                            "event #{} · {} · {}",
                             event["id"],
                             t(&event["at"]),
-                            event["kind"].as_str().unwrap_or(""),
-                            sender(&event["agent"]),
-                            event["details"]["reason"].as_str().unwrap_or("")
+                            event["summary"]
+                                .as_str()
+                                .or(event["kind"].as_str())
+                                .unwrap_or("")
                         );
                     }
                     if th["events_more"].as_bool() == Some(true) {
-                        println!("Older membership events: acom history --thread {id}");
+                        println!("Older thread events: acom history --thread {id}");
                     }
                     for msg in &messages {
                         if item_truncated(msg, &format!("acom read {}", msg["id"])) {
@@ -3510,18 +3529,48 @@ fn main() {
                     println!("removed {} from thread {id}", v["members"]);
                 }
             }
+            ThreadCmd::Access { id, access } => {
+                let result = post(
+                    &format!("/threads/{id}/access"),
+                    json!({"agent":my_id().unwrap_or(0),"access":access}),
+                );
+                if result["access"].as_str() != Some(&access) {
+                    die("invalid access response; check thread details before retrying");
+                }
+                if !output_json(&result) {
+                    println!("thread {id} access: {access}");
+                }
+            }
+            ThreadCmd::Close { id } | ThreadCmd::Reopen { id } => {
+                let closing = matches!(cmd, ThreadCmd::Close { .. });
+                let action = if closing { "close" } else { "reopen" };
+                let result = post(
+                    &format!("/threads/{id}/{action}"),
+                    json!({"agent":my_id().unwrap_or(0)}),
+                );
+                if result["closed"].as_bool() != Some(closing) {
+                    die("invalid thread state response; check thread details before retrying");
+                }
+                if !output_json(&result) {
+                    println!(
+                        "thread {id} {}",
+                        if closing { "closed" } else { "reopened" }
+                    );
+                }
+            }
             ThreadCmd::TransferOwner { id, owner } => {
                 let response = post(
                     &format!("/threads/{id}/owner"),
                     json!({"agent":my_id().unwrap_or(0), "owner":owner}),
                 );
-                if output_json(&response) {
-                    return;
+                if response["owner"].as_i64() != Some(owner) {
+                    die(
+                        "invalid ownership response; inspect the thread before retrying the transfer",
+                    );
                 }
-                let saved_owner = response["owner"].as_i64().filter(|id| *id > 0).unwrap_or_else(|| {
-                    die("invalid ownership response; inspect the thread before retrying the transfer")
-                });
-                println!("thread {id} ownership transferred to agent {saved_owner}");
+                if !output_json(&response) {
+                    println!("thread {id} ownership transferred to agent {owner}");
+                }
             }
         },
         Cmd::Send { thread, text } => {

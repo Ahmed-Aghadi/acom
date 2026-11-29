@@ -308,6 +308,13 @@
     .message-head > span { grid-column: 1; }
     .message-head > button { grid-column: 2; grid-row: 1 / 3; }
     .message.user .message-head { grid-column: 1; }
+    .message-head > .receipt-button { grid-row: auto; grid-column: 1/-1; justify-self: start; text-align: left; padding: 2px 0; min-height: 24px; font-size: 12px; line-height: 1.35; color: var(--muted); background: transparent; border: 0; }
+    .receipt-button:hover { text-decoration: underline; }
+    #receipt-items { margin: 12px 0; }
+    #receipt-items > div { border-top: 1px solid var(--line); padding: 10px 0; overflow-wrap: anywhere; }
+    #message-receipts-dialog .meta, #thread-access-note, #thread-readonly { white-space: normal; }
+    #thread-readonly { margin: 0; padding: 12px 16px; border-top: 1px solid var(--line); }
+    #thread-readonly button { margin-left: 8px; }
     .unread-divider { display: flex; align-items: center; gap: 12px; margin: 8px 0 24px; color: var(--danger); font-size: 12px; font-weight: 500; }
     .unread-divider::before, .unread-divider::after { content: ''; flex: 1; height: 1px; background: currentColor; }
     .message-head > span:first-child { font-weight: 500; color: var(--ink); }
@@ -769,6 +776,19 @@
     <div class="dialog-actions"><button type="button" data-close="remove-members-dialog">Cancel</button><button class="danger">Remove members</button></div>
   </form></dialog>
 
+  <dialog id="thread-access-dialog" aria-labelledby="thread-access-title"><form id="thread-access-form">
+    <h2 id="thread-access-title">Change thread access</h2>
+    <label for="change-access-mode">Thread access</label><select id="change-access-mode" name="access"><option value="public-open">Public · open to join</option><option value="public-no-join">Public · no self-join</option><option value="private">Private · members only</option></select>
+    <p class="meta" id="thread-access-note" role="status"></p>
+    <div class="dialog-actions"><button type="button" data-close="thread-access-dialog">Cancel</button><button class="primary">Save access</button></div>
+  </form></dialog>
+  <dialog id="message-receipts-dialog" aria-labelledby="message-receipts-title"><form method="dialog">
+    <h2 id="message-receipts-title">Message recipients</h2>
+    <p class="meta">Agent members when sent, excluding the sender. Notified means a message notice was delivered. Fetched means the complete message was retrieved. Work marks are set separately.</p>
+    <div id="receipt-items"></div><p class="meta" role="status" id="receipt-status"></p>
+    <div class="actions"><button type="button" id="receipt-prev" hidden>Previous recipients</button><button type="button" id="receipt-more" hidden>Next recipients</button><button type="button" id="receipt-retry" hidden>Retry</button></div>
+  </form></dialog>
+
   <dialog id="thread-owner-dialog" aria-labelledby="thread-owner-title"><form id="thread-owner-form"><h2 id="thread-owner-title">Change thread owner</h2><p class="meta" id="thread-owner-current"></p><label>New owner’s agent ID <input name="owner" type="number" min="1" step="1" list="thread-owner-options" required><datalist id="thread-owner-options"></datalist><span>Choose an agent from this project, or enter its ID. Ownership changes do not add or remove members.</span></label><button type="button" class="small" data-more="agents" hidden>Load more agents</button>
     <div class="dialog-actions"><button type="button" data-close="thread-owner-dialog">Cancel</button><button class="primary">Change owner</button></div>
   </form></dialog>
@@ -845,6 +865,7 @@
     function renderDraftStatus(entry) {
       const form=$('#message-form');
       if (!form||form.dataset.draftProject!==entry.project||Number(form.dataset.draftThread)!==entry.thread) return;
+      if ($('#copy-closed-draft')) $('#copy-closed-draft').hidden=!entry.text;
       let node=$('#draft-status');
       if (!node) {node=document.createElement('span');node.id='draft-status';node.className='draft-status';node.setAttribute('role','status');$('.composer-hint',form).append(node);}
       setHTML(node,entry.conflict?`Another saved draft differs. Your text is kept here. <button type="button" class="small" data-draft-use-saved${entry.remote?'':' disabled'}>Use saved draft</button><button type="button" class="small" data-draft-keep${entry.remote?'':' disabled'}>Keep this draft</button>`:entry.error?`${esc(entry.error)} <button type="button" class="small" data-draft-retry>Retry sync</button>`:entry.pending?'Saving draft…':entry.dirty?`Draft ${entry.cacheWarning?'kept in this tab':'saved in this browser'} · Sync pending`:!entry.loaded?'Loading saved draft…':entry.text?'Draft saved to server':'');
@@ -1555,6 +1576,10 @@
       saveVisibleDraft();
       closeThreadDialogs();
       messageSizes.disconnect();
+      receiptVisibility.disconnect();
+      visibleReceiptMessages.clear();
+      receiptScope = null;
+      recipientPage = null;
       state.selectedThread = null; state.thread = null; state.threadRequest++;
       messageTarget=null;
       const url=new URL(location.href);url.searchParams.delete('thread');url.searchParams.delete('message');history.replaceState(null,'',url);
@@ -1562,17 +1587,28 @@
       $('#thread-main').innerHTML = emptyState('chat', 'Select a thread', 'Open a conversation on the left, or create a new thread to bring your team together.');
     }
     function closeThreadDialogs() {
-      for (const id of ['members-dialog', 'remove-members-dialog', 'thread-owner-dialog']) {
+      for (const id of ['members-dialog', 'remove-members-dialog', 'thread-owner-dialog', 'thread-access-dialog', 'message-receipts-dialog']) {
         const dialog = document.getElementById(id);
         dialog._session = (dialog._session || 0) + 1;
         if (dialog.open) dialog.close('cancel');
       }
     }
+    function firstVisibleMessage(messages, top) {
+      const rows = messages.children;
+      let low = 0, high = rows.length;
+      while (low < high) {
+        const mid = Math.floor((low + high) / 2);
+        if (rows[mid].getBoundingClientRect().bottom <= top) low = mid + 1;
+        else high = mid;
+      }
+      const row = rows[low];
+      return row?.matches('[data-message],[data-pending-message]') ? row : row?.nextElementSibling;
+    }
     function rememberThreadScroll() {
       const messages = $('#messages');
       if (!messages?.getClientRects().length) return;
       const bounds = messages.getBoundingClientRect();
-      const anchor = [...messages.querySelectorAll('[data-message]')].find(node => node.getBoundingClientRect().bottom > bounds.top);
+      const anchor = firstVisibleMessage(messages,bounds.top);
       messages._followLatest = messages.scrollHeight - messages.scrollTop - messages.clientHeight < 36;
       messages._hiddenScroll = {top:messages.scrollTop, id:anchor?.dataset.message, offset:anchor ? anchor.getBoundingClientRect().top - bounds.top : 0};
     }
@@ -1928,7 +1964,7 @@
       const joined = t => typeof t.user_member === 'boolean' ? t.user_member : Array.isArray(t.members) ? t.members.includes(0) : null;
       const search = state.threadListFilter.search || state.threadListFilter.id;
       const threads = state.threads;
-      if (threads.length) keepThreadListReading(()=>syncViews($('#thread-list'),threads.map(t=>[`thread:${localKey(t.id,t.project)}`,`<button class="thread-row ${state.selectedThread === t.id ? 'active' : ''}" data-thread="${t.id}"${state.selectedThread === t.id ? ' aria-current="true"' : ''}><strong data-part="title">${esc(t.title || `Thread #${t.id}`)}</strong>${t.unread ? `<span data-part="unread" class="pill unread">${fmt(t.unread)} unread</span> ` : ''}<span data-part="participation" class="pill ${joined(t) ? 'idle' : ''}">${joined(t) == null ? 'Membership unavailable' : joined(t) ? 'You’re a member' : 'Agent-only'}</span><div data-part="summary" class="meta">Thread #${t.id} · ${threadAccess(t)} · ${t.messages == null ? 'Message count unavailable' : `${fmt(t.messages)} message${t.messages === 1 ? '' : 's'}`} · ${Array.isArray(t.members) ? memberNames(t.members) : 'Member list exceeds the preview budget'}</div><div data-part="last-message" class="meta">${t.last_at ? `Last message ${esc(when(t.last_at))}` : 'No messages yet'}</div></button>`])));
+      if (threads.length) keepThreadListReading(()=>syncViews($('#thread-list'),threads.map(t=>[`thread:${localKey(t.id,t.project)}`,`<button class="thread-row ${state.selectedThread === t.id ? 'active' : ''}" data-thread="${t.id}"${state.selectedThread === t.id ? ' aria-current="true"' : ''}><strong data-part="title">${esc(t.title || `Thread #${t.id}`)}</strong>${t.unread ? `<span data-part="unread" class="pill unread">${fmt(t.unread)} unread</span> ` : ''}<span data-part="participation" class="pill ${joined(t) ? 'idle' : ''}">${joined(t) == null ? 'Membership unavailable' : joined(t) ? 'You’re a member' : 'Agent-only'}</span><div data-part="summary" class="meta">Thread #${t.id} · ${t.closed ? 'Closed · ' : ''}${threadAccess(t)} · ${t.messages == null ? 'Message count unavailable' : `${fmt(t.messages)} message${t.messages === 1 ? '' : 's'}`} · ${Array.isArray(t.members) ? memberNames(t.members) : 'Member list exceeds the preview budget'}</div><div data-part="last-message" class="meta">${t.last_at ? `Last message ${esc(when(t.last_at))}` : 'No messages yet'}</div></button>`])));
       else setHTML($('#thread-list'),`<div class="empty">${search ? 'No threads match your search. Try another title or thread ID.' : state.pages.threads?.has_more ? 'No matching threads in this page. Load more to browse earlier threads.' : state.threadFilter === 'unread' ? 'No unread messages in this project' : state.threadFilter === 'mine' ? 'No threads you’ve joined. Choose All to browse agent conversations.' : 'No threads here yet'}</div>`);
     }
 
@@ -2050,7 +2086,7 @@
       if(!project)return;
       saveVisibleDraft();resetThread();state.selectedThread=thread;
       messageTarget=message==null?null:{thread,message,project};
-      $('#thread-main').innerHTML='<div class="thread-header"><button type="button" id="close-thread" aria-label="Close conversation" title="Close conversation; keep draft">×</button></div><div class="empty" role="status">Loading conversation…</div>';
+      $('#thread-main').innerHTML='<div class="thread-header"><button type="button" id="close-thread" aria-label="Dismiss conversation pane" title="Dismiss conversation pane">×</button></div><div class="empty" role="status">Loading conversation…</div>';
       $('[data-page=threads]').click();await refreshThread();
       if(project!==state.selectedProject||thread!==state.selectedThread)return;
       const url=new URL(location.href);url.searchParams.set('thread',thread);if(message!=null)url.searchParams.set('message',message);else url.searchParams.delete('message');history.replaceState(null,'',url);
@@ -2105,11 +2141,100 @@
         return messageMarkdown.renderer.render(tokens, messageMarkdown.options, env).trimEnd();
       } catch (_) { return plain(); }
     }
+    function receiptLabel(counts) {
+      if (!counts || (!counts.notified && !counts.fetched)) return 'Recipients';
+      const {total, notified, fetched, both} = counts;
+      const count = (n, label) => n === total ? `All ${fmt(total)} ${label}` : `${fmt(n)}/${fmt(total)} ${label}`;
+      if (!fetched) return count(notified,'notified');
+      if (!notified || (notified === both && notified === fetched)) return count(fetched,'fetched');
+      return `${count(notified,'notified')} · ${count(fetched,'fetched')}`;
+    }
+
+    const visibleReceiptMessages=new Set();
+    const receiptVisibility=new IntersectionObserver(entries=>{
+      for(const {target,isIntersecting} of entries) {
+        if(isIntersecting && target.isConnected)visibleReceiptMessages.add(target);
+        else visibleReceiptMessages.delete(target);
+      }
+    });
+    let receiptScope = null, recipientPage = null;
+    async function refreshVisibleReceipts(thread) {
+      if (receiptScope?.pending || !$('#messages')?.getClientRects().length) return;
+      const rows = [...visibleReceiptMessages].filter(node => node.isConnected && node.dataset.message);
+      if (!rows.length) return;
+      const scope = receiptScope ??= {pending:false, revisions:new Map()};
+      const activeKeys = new Set();
+      scope.pending = true;
+      try {
+        for (let start = 0; start < rows.length; start += 64) {
+          const group = rows.slice(start, start + 64);
+          const ids = group.map(row => Number(row.dataset.message)).sort((a,b) => a-b).join(',');
+          activeKeys.add(ids);
+          const page = await api(query(`/threads/${thread.id}/message-receipts`, {ids, since:scope.revisions.get(ids)}), {project:thread.project});
+          if (receiptScope !== scope) return;
+          if (page.unchanged) continue;
+          const counts = new Map(page.items.map(m => [m.id,m.receipts]));
+          for (const node of group) {
+            const id = Number(node.dataset.message);
+            if (counts.has(id) && node.isConnected) setText($('[data-message-receipts]',node), receiptLabel(counts.get(id)));
+          }
+          scope.revisions.set(ids,page.revision);
+        }
+        for (const key of scope.revisions.keys()) if (!activeKeys.has(key)) scope.revisions.delete(key);
+      } catch (_) {
+        scope.revisions.clear();
+      } finally {
+        scope.pending = false;
+      }
+    }
+
+    async function loadRecipientPage(direction='refresh') {
+      const view=recipientPage,dialog=$('#message-receipts-dialog');
+      if (!view || !dialog.open) return;
+      // A navigation click takes precedence over a background refresh.
+      if (view.pending && (direction === 'refresh' || view.pending !== 'refresh')) return;
+      const serial=view.serial=(view.serial||0)+1;
+      const current=()=>view===recipientPage && dialog.open && serial===view.serial;
+      const stack=view.pages.slice(),last=view.result;
+      if(direction==='next' && last?.has_more)stack.push(last.next_before);
+      if(direction==='prev' && stack.length>1)stack.pop();
+      const before=stack.at(-1);
+      view.pending=direction;
+      if(direction!=='refresh')for(const id of ['receipt-more','receipt-prev','receipt-retry'])document.getElementById(id).disabled=true;
+      try{
+        const result=await api(query(`/messages/${view.message}/receipts`,{before,limit:25,max_bytes:pageBytes,since:!before&&direction==='refresh'?last?.revision:null}),{project:view.project});
+        if(!current())return;
+        if(!result.unchanged) {
+          view.result=result;view.pages=stack;
+          const stamp = value => value == null ? 'No time recorded' : when(value);
+          const rows = result.items.map(recipient => {
+            const details = recipient.truncated ? 'Details exceed the preview budget.' :
+              `Notified: ${esc(stamp(recipient.notified_at))}<br>Fetched: ${esc(stamp(recipient.fetched_at))}<br>Work mark: ${esc(recipient.mark)}`;
+            return `<div data-recipient="${esc(recipient.id)}"><strong>#${esc(recipient.id)} ${esc(recipient.name || '')}</strong><div class="meta">${details}</div></div>`;
+          });
+          if (direction==='next'||direction==='prev') clearContent($('#receipt-items'));
+          setHTML($('#receipt-items'),rows.join(''));
+          $('#receipt-prev').hidden=stack.length===1;$('#receipt-more').hidden=!result.has_more;
+        }
+        const shown=view.result;
+        setText($('#receipt-status'),shown.total?`Page ${stack.length} · ${fmt(shown.total)} agent recipient${shown.total===1?'':'s'}`:'No agent recipients when sent.');
+        $('#receipt-retry').hidden=true;
+      }catch(error){
+        if(current()){setText($('#receipt-status'),error.message);$('#receipt-retry').hidden=false;}
+      }finally{
+        if(current()){
+          view.pending=null;
+          for(const id of ['receipt-more','receipt-prev','receipt-retry'])document.getElementById(id).disabled=false;
+        }
+      }
+    }
+
     function messageHtml(m, includeText = true) {
       const local = typeof m.id === 'string';
       const delivery = {sending:'Sending…',failed:'Failed · Not sent. Your text is kept here for retry.',unconfirmed:'Delivery unconfirmed · Check the conversation before retrying.'}[m.delivery] || '';
       const reference=local?'':`<span class="message-reference" data-message-id="${esc(m.id)}"><button type="button" data-copy-message-reference="${esc(m.id)}" title="Copy message reference">Message #${esc(m.id)}</button><button type="button" data-copy-message-link="${esc(m.id)}" aria-label="Copy message link" title="Copy message link">${svgIcon('link')}</button></span>`;
-      return `<div class="message ${Number(m.sender) === 0 ? 'user' : ''} ${m.delivery || ''}" ${local ? 'data-pending-message' : 'data-message'}="${esc(m.id)}"><div class="message-head"><span>${Number(m.sender) === 0 ? 'you' : `agent ${m.sender}`}${m.outside_membership ? ' · <span class="pill">Outside your membership</span>' : ''}</span><span>${when(m.at)}</span>${reference}<button type="button" class="copy-button small" data-copy-message="${esc(m.id)}" aria-label="Copy message" title="Copy message">${svgIcon('copy')}</button></div><div class="message-bubble"><div class="message-text">${includeText ? renderMessageText(m.text) : ''}</div>${delivery ? `<div class="message-delivery" role="status">${delivery}</div>` : ''}</div></div>`;
+      const receipts=local?'':`<button type="button" class="receipt-button" data-message-receipts="${esc(m.id)}" aria-haspopup="dialog" title="View recipient details for message #${esc(m.id)}">${esc(receiptLabel(m.receipts))}</button>`;
+      return `<div class="message ${Number(m.sender) === 0 ? 'user' : ''} ${m.delivery || ''}" ${local ? 'data-pending-message' : 'data-message'}="${esc(m.id)}"><div class="message-head"><span>${Number(m.sender) === 0 ? 'you' : `agent ${m.sender}`}${m.outside_membership ? ' · <span class="pill">Outside your membership</span>' : ''}</span><span>${when(m.at)}</span>${reference}<button type="button" class="copy-button small" data-copy-message="${esc(m.id)}" aria-label="Copy message" title="Copy message">${svgIcon('copy')}</button>${receipts}</div><div class="message-bubble"><div class="message-text">${includeText ? renderMessageText(m.text) : ''}</div>${delivery ? `<div class="message-delivery" role="status">${delivery}</div>` : ''}</div></div>`;
     }
     function messageText(id) {
       return state.thread?.messages.find(message => String(message.id) === id)?.text ?? [...outgoingMessages.values()].find(message => message.project===state.selectedProject&&message.thread===state.selectedThread&&(message.id === id || String(message.serverId) === id))?.text;
@@ -2145,7 +2270,8 @@
       }
       const visible = !!messages.getClientRects().length;
       const atBottom = visible ? messages.scrollHeight - messages.scrollTop - messages.clientHeight < 36 : messages._followLatest;
-      const anchor = messages.querySelector('[data-message], [data-pending-message]'), top = anchor?.getBoundingClientRect().top;
+      const anchor = visible && !atBottom ? firstVisibleMessage(messages,messages.getBoundingClientRect().top) : null;
+      const top = anchor?.getBoundingClientRect().top;
       const items = [...byId.values()].sort((a,b) => a.id - b.id);
       const nodes = new Map([...messages.children].filter(node => node.dataset.message || node.dataset.pendingMessage).map(node => [node.dataset.message || node.dataset.pendingMessage, node]));
       const inFlight = outgoing.filter(message => message.delivery === 'sending');
@@ -2171,6 +2297,7 @@
           else delivery?.remove();
           node._messageHeader = header;
           if (!local) {
+            receiptVisibility.observe(node);
             const before = [...messages.children].find(child => child !== node && (child.dataset.pendingMessage || Number(child.dataset.message) > message.id)) || null;
             if (node.nextElementSibling !== before) {
               const selection = getSelection();
@@ -2186,6 +2313,7 @@
           else messages.insertAdjacentHTML('beforeend', messageHtml(message));
           const added = before ? before.previousElementSibling : messages.lastElementChild;
           added._messageHeader = header;
+          if (!local)receiptVisibility.observe(added);
           messageSizes.observe(added); messageSizes.observe($('.message-head', added));
         }
       }
@@ -2254,10 +2382,10 @@
         if (!sameThread) {
           saveVisibleDraft();
           messageSizes.disconnect();
-          $('#thread-main').innerHTML = `<div class="thread-header"><div class="thread-title-row"><button type="button" id="back-to-threads" aria-label="All threads" title="All threads">←</button><h2>${esc(t.title)}</h2></div><p class="meta" id="thread-summary"></p><details id="thread-details"><summary aria-label="Thread details">Details</summary><div class="thread-details-content"><div class="meta" id="thread-metadata"></div><p class="meta launch-project" id="thread-watch" hidden></p><div class="actions"><button type="button" id="copy-thread">Copy reference</button><button type="button" id="thread-membership"></button><button type="button" id="add-thread-members">Add members</button><button type="button" id="remove-thread-members">Remove members</button><button type="button" id="change-thread-owner">Change owner</button></div><details id="thread-history" hidden><summary>Thread history</summary><div id="thread-events" role="region" aria-label="Thread history" tabindex="0"></div></details></div></details><button type="button" id="close-thread" aria-label="Close conversation" title="Close conversation; keep draft">×</button><p class="inline-error" id="thread-read-error" role="status" hidden></p></div>
+          $('#thread-main').innerHTML = `<div class="thread-header"><div class="thread-title-row"><button type="button" id="back-to-threads" aria-label="All threads" title="All threads">←</button><h2>${esc(t.title)}</h2></div><p class="meta" id="thread-summary"></p><details id="thread-details"><summary aria-label="Thread details">Details</summary><div class="thread-details-content"><div class="meta" id="thread-metadata"></div><p class="meta launch-project" id="thread-watch" hidden></p><div class="actions"><button type="button" id="copy-thread">Copy reference</button><button type="button" id="thread-membership"></button><button type="button" id="add-thread-members">Add members</button><button type="button" id="remove-thread-members">Remove members</button><button type="button" id="change-thread-owner">Change owner</button><button type="button" id="change-thread-access">Change access</button><button type="button" id="toggle-thread-closed"></button></div><details id="thread-history" hidden><summary>Thread history</summary><div id="thread-events" role="region" aria-label="Thread history" tabindex="0"></div></details></div></details><button type="button" id="close-thread" aria-label="Dismiss conversation pane" title="Dismiss conversation pane">×</button><p class="inline-error" id="thread-read-error" role="status" hidden></p></div>
             <div class="actions"><button type="button" class="small" id="thread-older">Load older messages</button><button type="button" class="small" id="thread-newer" hidden>Load newer messages</button><span class="meta launch-project" id="thread-catchup" role="status"></span><button type="button" class="small" id="thread-live" hidden>Jump to latest</button><button type="button" class="small" id="thread-unread" hidden></button></div>
             <div class="messages" id="messages" role="region" aria-label="Conversation messages" tabindex="0"><div class="empty">No messages yet</div></div>
-            <form class="composer" id="message-form" data-draft-project="${t.project}" data-draft-thread="${t.id}"><textarea name="text" aria-label="Message" placeholder="Message this thread" required></textarea><button class="primary"${pendingSends.has(draftKey(t.project, t.id)) ? ' disabled' : ''}>Send</button><span class="composer-hint">Enter for a new line · Ctrl / ⌘ + Enter to send</span></form>`;
+            <p id="thread-readonly" class="meta" hidden>This thread is closed to new messages.<button type="button" id="copy-closed-draft" class="small" hidden>Copy saved draft</button></p><form class="composer" id="message-form" data-draft-project="${t.project}" data-draft-thread="${t.id}"><textarea name="text" aria-label="Message" placeholder="Message this thread" required></textarea><button class="primary"${pendingSends.has(draftKey(t.project, t.id)) ? ' disabled' : ''}>Send</button><span class="composer-hint">Enter for a new line · Ctrl / ⌘ + Enter to send</span></form>`;
           $('.thread-layout').classList.add('conversation-open');
           $('#message-form textarea').value = threadDraft(t.project, t.id);
           const draft=draftEntry(t.project,t.id);renderDraftStatus(draft);void loadServerDraft(draft,true);
@@ -2289,7 +2417,7 @@
         if(!$('#thread-message-search'))$('.thread-title-row').insertAdjacentHTML('beforeend','<button type="button" class="small" id="thread-message-search">Find</button>');
         if(!$('#copy-thread-link'))$('#copy-thread').insertAdjacentHTML('afterend','<button type="button" id="copy-thread-link">Copy link</button>');
         const membership = Array.isArray(t.members) ? t.members.includes(0) ? 'You’re a member' : 'You’re viewing an agent-only thread' : 'Membership unavailable';
-        const summary = `Thread #${t.id} · ${threadAccess(t)}${t.watch?.length ? ' · Live' : ''} · ${Array.isArray(t.members) ? `${fmt(t.members.length)} member${t.members.length === 1 ? '' : 's'}` : 'Member count unavailable'} · ${membership}`;
+        const summary = `Thread #${t.id} · ${t.closed ? 'Closed · ' : ''}${threadAccess(t)}${t.watch?.length ? ' · Live' : ''} · ${Array.isArray(t.members) ? `${fmt(t.members.length)} member${t.members.length === 1 ? '' : 's'}` : 'Member count unavailable'} · ${membership}`;
         setText($('#thread-summary'), summary);
         $('#thread-summary').title = summary;
         setHTML($('#thread-metadata'), `Owner: ${esc(threadOwner(t))} · Members: ${memberNames(t.members)}`);
@@ -2297,13 +2425,17 @@
         setText($('#thread-membership'), t.members?.includes(0) ? 'Leave thread' : 'Join thread');
         $('#thread-membership').disabled = pendingMembership.has(localKey(t.id,t.project));
         const live = !!t.watch?.length;
+        $('#message-form').hidden = !!t.closed;
+        $('#thread-readonly').hidden = !t.closed;
+        $('#change-thread-access').hidden = live;
+        setText($('#toggle-thread-closed'), t.closed ? 'Reopen thread' : 'Close thread');
         $('#add-thread-members').hidden = live && !t.excluded_members?.length;
         setText($('#add-thread-members'), live ? 'Restore members' : 'Add members');
         $('#remove-thread-members').disabled = !t.members?.some(id => Number(id) !== 0);
         $('#thread-watch').hidden = !live;
         setText($('#thread-watch'), live ? `Live filters: ${t.watch.join(', ')}. Agent membership updates automatically.` : '');
         $('#thread-history').hidden = !live && !t.events?.length;
-        const events = [...(t.events || [])].sort((a,b) => a.id - b.id).map(e => `<div class="event"><time>${when(e.at)}</time><div>${e.kind === 'thread.owner-changed' ? `Owner changed: ${esc(who(e.details?.from))} → ${esc(who(e.details?.to))}` : `${who(e.agent)} ${e.kind === 'thread.joined' ? 'joined' : 'left'}`} · by ${esc(e.actor)}${e.details?.reason ? ` · ${esc(e.details.reason)}` : ''}</div></div>`).join('') || '<p class="meta">No thread changes yet.</p>';
+        const events = [...(t.events || [])].sort((a,b) => a.id - b.id).map(e => `<div class="event"><time>${when(e.at)}</time><div>${esc(e.summary || e.kind)}</div></div>`).join('') || '<p class="meta">No thread changes yet.</p>';
         const history = events + (t.events_more ? '<p class="meta">Earlier thread events are not shown.</p>' : '');
         setHTML($('#thread-events'), history);
         state.thread = t;
@@ -2324,6 +2456,8 @@
         state.thread.loadingNew = false;
         void loadServerDraft(draftEntry(project,selected));
         markThreadRead();
+        void loadRecipientPage();
+        void refreshVisibleReceipts(state.thread);
       } catch (error) {
         if (current()) {
           if (state.thread) { state.thread.loadingNew = false; setText($('#thread-catchup'), 'Message updates unavailable. Retrying automatically.'); }
@@ -2354,6 +2488,7 @@
         messages.insertAdjacentHTML('afterbegin', added.map(message => messageHtml(message)).join(''));
         for (const message of added) {
           const node = $(`[data-message="${message.id}"]`, messages);
+          receiptVisibility.observe(node);
           messageSizes.observe(node); messageSizes.observe($('.message-head', node));
         }
         state.thread.messages = [...added, ...state.thread.messages].sort((a,b) => a.id - b.id);
@@ -3318,6 +3453,18 @@
       if(event.target.closest('#agent-threads-view-all')){
         const id=selectedAgent;$('#agent-dialog').close();$('#thread-search').value='';$('#thread-search-id').value='';$('#thread-member-filter').value=String(id);$('#thread-member-match').value='all';state.threadFilter='all';storeValue('thread-filter','all');$('#thread-search-filters').open=true;renderThreadMemberPicker();$('[data-page=threads]').click();await applyThreadFilters();return;
       }
+      const receipts=event.target.closest('[data-message-receipts]');
+      if (receipts && state.thread) {
+        const id=Number(receipts.dataset.messageReceipts);
+        recipientPage={project:state.thread.project,message:id,pages:[null]};
+        setText($('#message-receipts-title'),`Message #${id} recipients`);
+        clearContent($('#receipt-items'));setText($('#receipt-status'),'Loading recipients…');
+        for(const id of ['receipt-more','receipt-prev','receipt-retry'])document.getElementById(id).hidden=true;
+        openDialog($('#message-receipts-dialog'));await loadRecipientPage();return;
+      }
+      if(event.target.closest('#receipt-more')){await loadRecipientPage('next');return;}
+      if(event.target.closest('#receipt-prev')){await loadRecipientPage('prev');return;}
+      if(event.target.closest('#receipt-retry')){await loadRecipientPage('retry');return;}
       const copyMessage = event.target.closest('[data-copy-message]');
       if (copyMessage) {
         const text = messageText(copyMessage.dataset.copyMessage);
@@ -3395,6 +3542,27 @@
       if(threadFilter) { state.threadFilter=threadFilter.dataset.threadFilter; storeValue('thread-filter',state.threadFilter); await applyThreadFilters(); return; }
       if (event.target.closest('#close-thread')) {
         resetThread(); renderThreads(); return;
+      }
+      if (event.target.closest('#copy-closed-draft')) {
+        if (state.thread?.closed) await copyText(threadDraft(state.thread.project,state.thread.id),'Draft',true);
+        return;
+      }
+      if (event.target.closest('#change-thread-access')) {
+        if (!state.thread || state.thread.watch?.length) return;
+        const form=$('#thread-access-form');
+        form.dataset.originalAccess=threadAccessMode(state.thread);
+        form.elements.access.value=form.dataset.originalAccess;
+        renderAccessChoice();openDialog($('#thread-access-dialog'));return;
+      }
+      const closure=event.target.closest('#toggle-thread-closed');
+      if (closure && state.thread) {
+        const {id,project,closed}=state.thread;
+        if (!closed && !confirm('Close this thread to new messages for everyone? You can reopen it later.')) return;
+        closure.disabled=true;
+        try {await mutate(`/threads/${id}/${closed?'reopen':'close'}`,{},project);}
+        catch(error){toast(error.message,true);}
+        finally{closure.disabled=false;}
+        return;
       }
       if(event.target.closest('#thread-membership')) {
         const thread = state.thread, id = state.selectedThread;
@@ -3546,7 +3714,7 @@
         const id = Number(thread.dataset.thread);
         if (id !== state.selectedThread) {
           resetThread(); state.selectedThread = id;
-          $('#thread-main').innerHTML = `<div class="thread-header"><button type="button" id="close-thread" aria-label="Close conversation" title="Close conversation; keep draft">×</button><h2>Thread #${id}</h2></div><div class="empty" role="status">Loading conversation…</div>`;
+          $('#thread-main').innerHTML = `<div class="thread-header"><button type="button" id="close-thread" aria-label="Dismiss conversation pane" title="Dismiss conversation pane">×</button><h2>Thread #${id}</h2></div><div class="empty" role="status">Loading conversation…</div>`;
         }
         $('.thread-layout').classList.add('conversation-open');
         restoreThreadScroll();
@@ -3886,6 +4054,36 @@
       try {await mutate(`/threads/${thread}/members/remove`,{members},project); if (submission.current() && thread === state.selectedThread && project === state.selectedProject) $('#remove-members-dialog').close();} catch(error) {if (submission.current()) toast(error.message,true);}
       finally {if(button && submission.latest()) button.disabled=false;}
     });
+    const threadAccessMode = t => t.private ? 'private' : t.joinable === false ? 'public-no-join' : 'public-open';
+    function renderAccessChoice() {
+      const form=$('#thread-access-form'), access=form.elements.access.value;
+      const publish=form.dataset.originalAccess==='private' && access!=='private';
+      const help = {
+        private:'Only members and the project user can read this thread.',
+        'public-no-join':'Project agents can read. The owner or user adds members.',
+        'public-open':'Project agents can read and join.',
+      };
+      setText($('#thread-access-note'), publish ? 'All project agents will be able to read the entire conversation, including existing messages.' : help[access]);
+      const save=$('button.primary',form);
+      setText(save,publish?'Make public':'Save access');
+      save.disabled=access===form.dataset.originalAccess;
+    }
+    $('#thread-access-form').elements.access.addEventListener('change',renderAccessChoice);
+    $('#thread-access-form').addEventListener('submit',async event=>{
+      event.preventDefault();
+      if(!$('#thread-access-dialog').open || !state.thread)return;
+      const form=event.currentTarget, {id,project}=state.thread, access=form.elements.access.value;
+      const submission=dialogSubmission(form), button=$('button.primary',form);
+      button.disabled=true;
+      try {await mutate(`/threads/${id}/access`,{access,if_access:form.dataset.originalAccess},project);if(submission.current())$('#thread-access-dialog').close();}
+      catch(error){
+        if(submission.current()) {
+          toast(error.message,true);
+          if(error.status===409){$('#thread-access-dialog').close();await refresh();}
+        }
+      }
+      finally{if(submission.current())renderAccessChoice();}
+    });
     $('#thread-owner-form').addEventListener('submit',async event=> {
       event.preventDefault(); const form = event.currentTarget, button = event.submitter, submission = dialogSubmission(form);
       const owner = Number(new FormData(form).get('owner')), thread = Number(form.dataset.ownerThread), project = form.dataset.ownerProject;
@@ -3920,7 +4118,7 @@
       const form = event.target, button = $('button', form);
       const { draftProject: project, draftThread: thread } = form.dataset, text = $('[name=text]', form).value;
       const key = draftKey(project, thread), edits = draftEdits.get(key) || 0;
-      if (pendingSends.has(key) || !text.trim()) return;
+      if (form.hidden || pendingSends.has(key) || !text.trim()) return;
       const previous = [...outgoingMessages.values()].filter(message => message.project === project && message.thread === Number(thread) && message.text === text && ['failed','unconfirmed'].includes(message.delivery));
       if (previous.some(message => message.delivery === 'unconfirmed') && !confirm('Delivery is unconfirmed. This message may already be saved. Have you checked the conversation and want to send it again?')) return;
       previous.forEach(message => outgoingMessages.delete(message.id));

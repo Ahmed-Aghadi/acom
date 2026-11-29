@@ -528,6 +528,12 @@ async function fixture(run) {
       if(req.method==='GET') {
         const metadata={...t,owner:t.owner ?? t.created_by ?? 0,messages:undefined,last_read:readOf(t),unread:unread(t),latest_message:Math.max(0,...t.messages.map(m=>m.id)),first_unread:unread(t)>0?t.messages.find(m=>m.sender!==0&&!m.outside_membership&&m.id>readOf(t)).id:null};
         if(pathname.endsWith('/metadata'))return send(bounded(metadata,params));
+        if(pathname.endsWith('/message-receipts')) {
+          const ids=params.get('ids').split(',').map(Number);
+          const revision=hash([ids,t.receipts_revision]);
+          if(params.get('since')===revision)return send({revision,unchanged:true});
+          return send({items:t.messages.filter(m=>ids.includes(m.id)).map(m=>({id:m.id,receipts:m.receipts})),revision});
+        }
         if(pathname.endsWith('/messages/context')) {
           const messages=[...t.messages].sort((a,b)=>a.id-b.id),target=Number(params.get('message')),index=messages.findIndex(message=>message.id===target);
           if(index<0)return send({status:404,error:'No such message in this thread'});
@@ -552,13 +558,17 @@ async function fixture(run) {
         const value=Math.max(readOf(t),body.message);(data.projectReads ||= {})[`${t.project}:${t.id}`]=value;data.reads[t.id]=value;
         return send({last_read:value,unread:unread(t)});
       }
+      if(req.url.endsWith('/access')) {
+        if(body.if_access && body.if_access!==(t.private?'private':t.joinable===false?'public-no-join':'public-open'))return send({status:409,error:'thread access changed; refresh before applying changes'});
+        t.private=body.access==='private';t.joinable=body.access==='public-open';return send({access:body.access});}
+      if(req.url.endsWith('/close')||req.url.endsWith('/reopen')) {t.closed=req.url.endsWith('/close');return send({closed:t.closed});}
       if(req.url.endsWith('/user')) t.members=body.joined ? [...new Set([0,...t.members])] : t.members.filter(id=>id!==0);
       if(req.url.endsWith('/members/remove')) {
         if(data.removeMembersFailure) return send({status:409,error:'Members could not be removed'});
         const ids=new Set(body.members.map(Number)), removed=t.members.filter(id=>ids.has(Number(id)));
         t.members=t.members.filter(id=>!ids.has(Number(id)));
         if(t.watch?.length)t.excluded_members=[...new Set([...(t.excluded_members || []),...body.members.map(Number)])];
-        for(const id of removed) (t.events ||= []).push({id:Math.max(0,...t.events.map(e=>e.id))+1,at:Date.now()/1000,kind:'thread.left',agent:Number(id),actor:'user',details:{reason:'Removed by user'}});
+        for(const id of removed) (t.events ||= []).push({id:Math.max(0,...t.events.map(e=>e.id))+1,at:Date.now()/1000,kind:'thread.left',agent:Number(id),actor:'user',summary:`User removed agent #${id}`,details:{reason:'member removed'}});
       }
       if(req.url.endsWith('/members')) {
         t.members=[...new Set([...t.members,...body.members])];
@@ -570,7 +580,7 @@ async function fixture(run) {
         const from=t.owner ?? t.created_by ?? 0;
         t.owner=body.owner;
         if(from!==body.owner) {
-          (t.events ||= []).push({id:Math.max(0,...t.events.map(e=>e.id))+1,at:Date.now()/1000,kind:'thread.owner-changed',agent:body.owner,actor:'user',details:{from,to:body.owner}});
+          (t.events ||= []).push({id:Math.max(0,...t.events.map(e=>e.id))+1,at:Date.now()/1000,kind:'thread.owner-changed',agent:body.owner,actor:'user',summary:`User transferred ownership to Agent #${body.owner}`,details:{from,to:body.owner}});
         }
         return send({owner:t.owner});
       }
@@ -590,6 +600,10 @@ async function fixture(run) {
       const threads=(params.get('threads')||params.get('thread')||'').split(',').filter(Boolean).map(Number),sender=params.has('sender')?Number(params.get('sender')):null;
       const rows=data.threads.filter(thread=>thread.project===scopeProject&&(!threads.length||threads.includes(thread.id))).flatMap(thread=>thread.messages.filter(message=>(id===null||message.id===id)&&(!text||String(message.text).toLowerCase().includes(text))&&(sender===null||message.sender===sender)&&(!params.has('from')||message.at>=Number(params.get('from')))&&(!params.has('to')||message.at<=Number(params.get('to')))).map(message=>({id:message.id,thread:thread.id,title:thread.title,sender:message.sender,at:message.at,snippet:String(message.text).slice(0,320),outside_membership:!!message.outside_membership,...(message.mark?{mark:message.mark}:{})})));
       return send(paged(rows,params,hash([rows,params.get('text'),id,threads,sender,params.get('from'),params.get('to')]),false));
+    }
+    if(req.method==='GET' && /^\/messages\/\d+\/receipts$/.test(pathname)) {
+      const rows=data.recipientRows?.[Number(pathname.split('/')[2])]||[];
+      return send(paged(rows,params,hash(rows)));
     }
     if(req.method==='GET' && /^\/messages\/\d+$/.test(pathname)) {
       const thread=data.threads.find(thread=>thread.project===scopeProject&&thread.messages.some(message=>message.id===Number(pathname.split('/')[2])));
@@ -1201,7 +1215,7 @@ for (const viewport of [{width:1280,height:900,header:95,messages:400},{width:39
 test('expanded thread details add controls and metadata without repeating the visible title or summary', async () => fixture(async (page,data) => {
   const title='One compact conversation';
   data.agents=[{id:1,project:projectId(1),name:'Reviewer',state:'idle'}];
-  data.threads=[conversation([],{title,owner:1,watch:['working','idle'],events:[{id:1,at:1,kind:'thread.joined',agent:1,actor:'acom',details:{reason:'Review started'}}]})];
+  data.threads=[conversation([],{title,owner:1,watch:['working','idle'],events:[{id:1,at:1,kind:'thread.joined',agent:1,actor:'acom',summary:'agent 1 joined · Review started',details:{reason:'Review started'}}]})];
   await manualPolling(page); await reloadPage(page); await page.locator('[data-page=threads]').click(); await page.locator('[data-thread="1"]').click();
   const summary=await page.locator('#thread-summary').textContent();
   await openThreadDetails(page);
@@ -1218,7 +1232,7 @@ test('expanded thread details add controls and metadata without repeating the vi
 
 test('thread details preserve disclosure, selected metadata, draft and scroll across polling without leaking to another thread', async () => fixture(async (page,data) => {
   const messages=Array.from({length:30},(_,i)=>incoming(i+1,`Reply ${i+1}. ${'Detailed project update. '.repeat(8)}`));
-  data.threads=[conversation(messages,{owner:0,watch:['working','idle','group:review'],events:[{id:1,at:1,kind:'thread.joined',agent:1,actor:'acom',details:{reason:'working matched'}}]}),conversation([],{id:2,title:'Other conversation'})];
+  data.threads=[conversation(messages,{owner:0,watch:['working','idle','group:review'],events:[{id:1,at:1,kind:'thread.joined',agent:1,actor:'acom',summary:'agent 1 joined · working matched',details:{reason:'working matched'}}]}),conversation([],{id:2,title:'Other conversation'})];
   await manualPolling(page); await page.setViewportSize({width:1280,height:900}); await reloadPage(page);
   await page.locator('[data-page=threads]').click(); await page.locator('[data-thread="1"]').click();
   await openThreadDetails(page); await page.locator('#thread-history > summary').click();
@@ -1253,7 +1267,7 @@ test('thread disclosure resizing keeps latest readers at the bottom and does not
   data.agents=Array.from({length:12},(_,i)=>({id:i+1,project:projectId(1),name:`Reviewer ${i+1} with a descriptive name`,state:'idle'}));
   data.threads=[conversation(Array.from({length:30},(_,i)=>incoming(i+1,`Reply ${i+1}. ${'Detailed project update. '.repeat(8)}`)),{
     members:[0,...data.agents.map(agent=>agent.id)],
-    events:Array.from({length:8},(_,i)=>({id:i+1,at:i+1,kind:'thread.joined',agent:i+1,actor:'acom',details:{reason:'Review group matched'}})),
+    events:Array.from({length:8},(_,i)=>({id:i+1,at:i+1,kind:'thread.joined',agent:i+1,actor:'acom',summary:'agent 1 joined · Review group matched',details:{reason:'Review group matched'}})),
   })];
   await manualPolling(page); await page.setViewportSize({width:1280,height:900}); await reloadPage(page);
   await page.locator('[data-page=threads]').click(); await page.locator('[data-thread="1"]').click();
@@ -1319,7 +1333,7 @@ test('thread creation resets the form and opens a working composer', async () =>
   assert.deepEqual(data.threads[0].members, [0, '1', 'group:review']);
   await page.locator('#message-form textarea').fill('Check the fix');
   await page.locator('#message-form button').click();
-  await page.locator('.message-text').waitFor();
+  await page.locator('[data-message] .message-text').waitFor();
   assert.equal(await page.locator('.message-text').textContent(), 'Check the fix');
   assert.equal(await page.locator('#message-form textarea').inputValue(), '');
 }));
@@ -1459,13 +1473,13 @@ test('project removal remains single-flight through polling and unlocks after fa
   } finally { release(); }
 }));
 
-test('shared-lock and thread-message counts use singular only for one item', async () => fixture(async (page, data) => {
+test('project-lock and thread-message counts use singular only for one item', async () => fixture(async (page, data) => {
   await manualPolling(page); await reloadPage(page);
   for (const count of [0,1,2]) {
     data.locks = Array.from({length:count}, (_, index) => ({project:projectId(1),name:`lock-${index}`,holder:null}));
     data.threads = [conversation(Array.from({length:count}, (_, index) => ({id:index+1,sender:0,at:1700000000,text:'Sample'})))];
     await page.evaluate(() => refresh());
-    assert.equal(await page.locator('#workspace-stats .stat').last().locator('.stat-note').textContent(), `${count} shared lock${count === 1 ? '' : 's'}`);
+    assert.equal(await page.locator('#workspace-stats .stat').last().locator('.stat-note').textContent(), `${count} project lock${count === 1 ? '' : 's'}`);
     assert.ok((await page.locator('[data-thread="1"] [data-part=summary]').textContent()).includes(`· ${count} message${count === 1 ? '' : 's'} ·`));
   }
   assert.equal(data.requests.length, 0);
@@ -2147,7 +2161,7 @@ test('user removal includes members absent from the bounded agent preview and pr
   assert.deepEqual(data.requests.find(r=>r.url==='/threads/1/members/remove').body,{members:['1']});
   assert.equal(await page.locator('[data-message="1"] .message-text').textContent(),'Existing conversation');
   await openThreadDetails(page); await page.locator('#thread-history summary').click();
-  assert.match(await page.locator('#thread-events').textContent(), /agent 1 left · by user.*Removed by user/);
+  assert.match(await page.locator('#thread-events').textContent(), /User removed agent #1/);
   await openThreadDetails(page); await page.locator('#remove-thread-members').click();
   assert.deepEqual(await page.locator('#remove-member-picker [name=member]').evaluateAll(nodes=>nodes.map(n=>Number(n.value))),[3]);
 }));
@@ -2207,7 +2221,7 @@ test('ownership can transfer directly to an off-page agent without changing memb
   assert.deepEqual(data.threads[0].members,[0,1]);
   assert.match(await page.locator('#thread-metadata').textContent(),/Owner: #2/);
   await openThreadDetails(page); await page.locator('#thread-history summary').click();
-  assert.match(await page.locator('#thread-events').textContent(),/Owner changed: user → agent 2 · by user/);
+  assert.match(await page.locator('#thread-events').textContent(),/User transferred ownership to Agent #2/);
   assert.equal(data.requests.filter(r=>/\/members(?:\/remove)?$/.test(r.url)).length,0);
 }));
 
@@ -2258,7 +2272,7 @@ test('ownership errors retain input without retrying and transfers remain single
 
 test('ownership history and names are escaped and selected ownership details survive polling', async () => fixture(async (page, data) => {
   data.agents=[{id:1,project:projectId(1),name:'<img src=x onerror="window.ownerUnsafe=true">',state:'idle'}];
-  data.threads=[conversation([],{owner:1,events:[{id:1,at:1,kind:'thread.owner-changed',agent:1,actor:'<script>bad()</script>',details:{from:0,to:1,reason:'<b>new owner</b>'}}]})];
+  data.threads=[conversation([],{owner:1,events:[{id:1,at:1,kind:'thread.owner-changed',agent:1,actor:'<script>bad()</script>',summary:'Owner changed: user → agent 1 · <script>bad()</script> · <b>new owner</b>',details:{from:0,to:1,reason:'<b>new owner</b>'}}]})];
   await reloadPage(page); await page.locator('[data-page=threads]').click(); await page.locator('[data-thread="1"]').click();
   assert.match(await page.locator('#thread-metadata').textContent(),/Owner: #1 <img/);
   assert.equal(await page.locator('.thread-header img').count(),0);
@@ -2291,7 +2305,7 @@ test('missing owner metadata never implies that the original creator or user sti
 test('live threads expose escaped membership history and mark outside-membership messages without counting them unread', async () => fixture(async (page, data) => {
   data.threads = [conversation([{...incoming(1,'Before you joined'),outside_membership:true},incoming(2,`Current reply\n${'Retained conversation context.\n'.repeat(30)}`)], {
     watch:['working','idle','group:review'],events_more:true,
-    events:[{id:1,at:1,kind:'thread.joined',agent:1,actor:'user',details:{reason:'group <review> matched'}}],
+    events:[{id:1,at:1,kind:'thread.joined',agent:1,actor:'user',summary:'agent 1 joined · group <review> matched',details:{reason:'group <review> matched'}}],
   })];
   await reloadPage(page); await page.locator('[data-page=threads]').click();
   await page.evaluate(() => { document.hasFocus = () => false; });
@@ -2307,7 +2321,7 @@ test('live threads expose escaped membership history and mark outside-membership
   assert.match(await page.locator('#thread-events').textContent(), /agent 1 joined.*group <review> matched/);
   assert.match(await page.locator('#thread-events').textContent(), /Earlier thread events are not shown/);
   assert.equal(await page.locator('#thread-events review').count(), 0);
-  data.threads[0].events.push({id:2,at:2,kind:'thread.left',agent:1,actor:'system',details:{reason:'state changed'}});
+  data.threads[0].events.push({id:2,at:2,kind:'thread.left',agent:1,actor:'system',summary:'agent 1 left · state changed',details:{reason:'state changed'}});
   data.threads[0].members = [0];
   await page.evaluate(() => refresh());
   assert.match(await page.locator('#thread-events').textContent(), /agent 1 left.*state changed/);
@@ -2850,7 +2864,7 @@ test('X dismissal preserves separate thread and project drafts across switching 
   await page.locator('#message-form textarea').fill('Keep my draft');
   let confirmations = 0;
   page.on('dialog', dialog => { confirmations++; dialog.dismiss(); });
-  assert.equal(await page.getByRole('button',{name:'Close conversation'}).textContent(), '×');
+  assert.equal(await page.getByRole('button',{name:'Dismiss conversation pane'}).textContent(), '×');
   await page.locator('[data-thread="2"]').click();
   await page.waitForFunction(() => document.querySelector('#message-form')?.dataset.draftThread === '2');
   assert.equal(await page.locator('#message-form textarea').inputValue(), '');
@@ -3829,7 +3843,7 @@ test('selected agent, lock and activity regions defer only their changes and flu
 }));
 
 test('thread list, header and membership-history selections survive polling while new messages and drafts remain live', async () => fixture(async (page, data) => {
-  data.threads = [conversation([], {events:[{id:1,at:1,kind:'thread.joined',agent:1,actor:'acom',details:{reason:'Initial join'}}]})];
+  data.threads = [conversation([], {events:[{id:1,at:1,kind:'thread.joined',agent:1,actor:'acom',summary:'agent 1 joined · Initial join',details:{reason:'Initial join'}}]})];
   await reloadPage(page); await page.locator('[data-page=threads]').click();
   await page.locator('[data-thread="1"]').click();
   await page.locator('#message-form textarea').fill('Keep draft');
@@ -4436,7 +4450,11 @@ test('unchanged polls use only slim Overview and message deltas; activity update
   let start=data.getRequests.length;
   await page.evaluate(()=>refresh()); await page.evaluate(()=>refresh());
   const paths=data.getRequests.slice(start).map(url=>new URL(url,'http://localhost').pathname);
-  assert.deepEqual(paths,['/overview','/threads/1/messages','/overview','/threads/1/messages']);
+  const receipts='/threads/1/message-receipts';
+  assert.deepEqual(paths.filter(path=>path!==receipts),['/overview','/threads/1/messages','/overview','/threads/1/messages']);
+  const checks=data.getRequests.slice(start).filter(path=>path.startsWith(receipts)).map(path=>new URL(path,'http://localhost').searchParams);
+  assert.ok(checks.length<=2 && checks.every(query=>query.get('ids')==='1'));
+  if(checks.length===2)assert.ok(checks[1].has('since'),'unchanged receipts use a conditional read');
   data.activity.push(...[2,3,4,5,6].map(id=>({id,at:id,actor:'acom',what:`Event ${id}`})));
   start=data.getRequests.length; await page.evaluate(()=>refresh());
   const activity=data.getRequests.slice(start).filter(url=>url.startsWith('/activity?'));
@@ -4652,8 +4670,12 @@ test('rejoining backfills earlier unread messages in order and a failed middle p
   assert.deepEqual(await messageIds(page),[5,6]);
   await openThreadDetails(page);
   await page.locator('#message-form textarea').fill('Retain rejoin draft');
-  await page.locator('#messages').evaluate(node=>{node.scrollTop=10;});
   const selected=await selectText(page,'[data-message="5"] .message-text');
+  await page.locator('#messages').evaluate(async node=>{
+    await new Promise(requestAnimationFrame);
+    node.scrollTop=10;
+    await new Promise(requestAnimationFrame);
+  });
   const top=await page.locator('[data-message="5"]').evaluate(node=>node.getBoundingClientRect().top-node.parentElement.getBoundingClientRect().top);
   const held=await holdRequest(page,/\/threads\/1\/messages\?after=2(?:&|$)/,'GET');
   let failed=false;
@@ -4674,6 +4696,8 @@ test('rejoining backfills earlier unread messages in order and a failed middle p
   assert.equal(data.requests.filter(r=>r.url.endsWith('/read')).length,0);
   held.release(); await held.remove(); await page.evaluate(()=>window.retryBackfill);
   assert.deepEqual(await messageIds(page),[1,2,3,4,5,6]);
+  const finalTop=await page.locator('[data-message="5"]').evaluate(node=>node.getBoundingClientRect().top-node.parentElement.getBoundingClientRect().top);
+  assert.ok(Math.abs(finalTop-top)<2,`later backfill moved the visible message from ${top} to ${finalTop}`);
   assert.equal(data.requests.filter(r=>r.url.endsWith('/read')).length,0,'the reader is still viewing the retained anchor, not the latest message');
   await page.evaluate(()=>{getSelection().removeAllRanges();const messages=document.querySelector('#messages');messages.scrollTop=messages.scrollHeight;return markThreadRead();});
   assert.equal(data.reads[1],6);
@@ -7833,4 +7857,109 @@ for(const width of [1440,390])test(`launch permissions remain readable at ${widt
   await page.locator('#launch-permissions').scrollIntoViewIfNeeded();
   assert.equal(await page.locator('#launch-dialog').evaluate(node=>node.scrollWidth<=node.clientWidth),true);
   if(process.env.ACOM_UI_SCREENSHOT_DIR)await page.screenshot({path:path.join(process.env.ACOM_UI_SCREENSHOT_DIR,`launch-grants-${width}.png`)});
+}));
+
+test('thread access, closure and reopening preserve drafts and distinguish pane dismissal', async()=>fixture(async(page,data)=>{
+  data.threads=[conversation([])];
+  await manualPolling(page);await reloadPage(page);await page.locator('[data-page=threads]').click();await page.locator('[data-thread="1"]').click();
+  await page.locator('#message-form textarea').fill('Finish tomorrow');
+  await openThreadDetails(page);await page.locator('#change-thread-access').click();
+  await page.getByLabel('Thread access',{exact:true}).selectOption('private');
+  await page.getByRole('button',{name:'Save access'}).click();
+  await page.waitForFunction(()=>state.thread.private===true);
+  await page.locator('#toggle-thread-closed').click();
+  await page.waitForFunction(()=>state.thread.closed===true);
+  assert.equal(await page.locator('#message-form').isVisible(),false);
+  assert.match(await page.locator('#thread-readonly').textContent(),/closed/i);
+  assert.equal(await page.locator('#copy-closed-draft').isVisible(),true);
+  if(process.env.ACOM_UI_SCREENSHOT_DIR) {
+    fs.mkdirSync(process.env.ACOM_UI_SCREENSHOT_DIR,{recursive:true});
+    for(const width of [1440,390]){
+      await page.setViewportSize({width,height:850});
+      await page.screenshot({path:path.join(process.env.ACOM_UI_SCREENSHOT_DIR,`closed-thread-${width}.png`)});
+    }
+  }
+  await page.locator('#close-thread').click();await page.locator('[data-thread="1"]').click();
+  await openThreadDetails(page);await page.locator('#toggle-thread-closed').click();
+  await page.locator('#message-form textarea').waitFor();
+  assert.equal(await page.locator('#message-form textarea').inputValue(),'Finish tomorrow');
+  assert.equal(data.threads[0].private,true);
+}));
+
+test('a stale access edit cannot publish a thread that became private',async()=>fixture(async(page,data)=>{
+  data.threads=[conversation([])];await manualPolling(page);await reloadPage(page);
+  await page.locator('[data-page=threads]').click();await page.locator('[data-thread="1"]').click();
+  await openThreadDetails(page);await page.locator('#change-thread-access').click();
+  await page.getByLabel('Thread access',{exact:true}).selectOption('public-no-join');
+  data.threads[0].private=true;data.threads[0].joinable=false;
+  await page.getByRole('button',{name:'Save access'}).click();
+  await page.waitForFunction(()=>!document.querySelector('#thread-access-dialog').open && state.thread.private);
+  assert.equal(data.threads[0].private,true);
+  await page.locator('#change-thread-access').click();
+  await page.getByLabel('Thread access',{exact:true}).selectOption('public-no-join');
+  assert.match(await page.locator('#thread-access-note').textContent(),/entire conversation/);
+  await page.getByRole('button',{name:'Make public'}).click();
+  await page.waitForFunction(()=>!state.thread.private && state.thread.joinable===false);
+}));
+
+test('message receipts distinguish overlapping recipients and update previously displayed messages', async()=>fixture(async(page,data)=>{
+  data.pageLimit=2;
+  data.threads=[conversation([{...incoming(1),sender:0,receipts:{total:3,notified:2,fetched:2,both:1}}],{receipts_revision:'1'})];
+  data.recipientRows={1:[{id:1,name:'Ada',notified_at:1,fetched_at:null,mark:'in-progress'},{id:2,name:'Bea',notified_at:null,fetched_at:2,mark:'handled'},{id:3,name:'Cy',notified_at:3,fetched_at:4,mark:'new'}]};
+  await manualPolling(page);await reloadPage(page);await page.locator('[data-page=threads]').click();await page.locator('[data-thread="1"]').click();
+  const summary=page.locator('[data-message-receipts="1"]');
+  assert.match(await summary.textContent(),/2\/3 notified.*2\/3 fetched/);
+  await summary.click();await page.locator('#receipt-items [data-recipient="3"]').waitFor();
+  await page.locator('#receipt-more').click();await page.locator('#receipt-items [data-recipient="1"]').waitFor();
+  assert.match(await page.locator('#receipt-items').textContent(),/in-progress/);
+  await page.locator('#message-receipts-dialog .dialog-close').click();
+  const old=await selectText(page,'[data-message="1"] .message-text');
+  Object.assign(data.threads[0].messages[0].receipts,{notified:3,fetched:3,both:3});data.threads[0].receipts_revision='2';
+  await page.evaluate(()=>refresh());
+  await page.waitForFunction(()=>document.querySelector('[data-message-receipts="1"]').textContent==='All 3 fetched');
+  assert.equal(await page.evaluate(()=>getSelection().toString()),old);
+  if(process.env.ACOM_UI_SCREENSHOT_DIR) {
+    fs.mkdirSync(process.env.ACOM_UI_SCREENSHOT_DIR,{recursive:true});
+    for(const width of [1440,390]){
+      await page.setViewportSize({width,height:850});
+      await page.screenshot({path:path.join(process.env.ACOM_UI_SCREENSHOT_DIR,`thread-receipt-bubble-${width}.png`)});
+      await summary.click();await page.locator('#receipt-items [data-recipient]').first().waitFor();
+      assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+      await page.screenshot({path:path.join(process.env.ACOM_UI_SCREENSHOT_DIR,`receipts-${width}.png`)});
+      await page.locator('#message-receipts-dialog .dialog-close').click();
+    }
+  }
+}));
+
+test('historical message receipts update without jumping to latest or revealing another message’s recipients',async()=>fixture(async(page,data)=>{
+  const first={...incoming(1),receipts:{total:2,notified:1,fetched:0,both:0}};
+  data.threads=[conversation([first,incoming(2)],{receipts_revision:'1'})];data.reads[1]=2;
+  data.recipientRows={1:[{id:2,name:'First recipient',mark:'new'}],2:[]};
+  await manualPolling(page);await reloadPage(page);await page.evaluate(()=>openThreadReference(1,1));
+  const original=page.locator('[data-message-receipts="1"]');
+  await original.waitFor();
+  const held=await holdRequest(page,url=>url.pathname==='/messages/1/receipts','GET');
+  try {
+    await original.click();await held.started;await page.locator('#message-receipts-dialog .dialog-close').click();
+    await page.locator('[data-message-receipts="2"]').click();await page.waitForFunction(()=>document.querySelector('#receipt-status').textContent.includes('No agent recipients'));
+    held.release();await held.remove();
+    assert.equal(await page.locator('#receipt-items').textContent(),'');
+  }finally{held.release();}
+  await page.locator('#message-receipts-dialog .dialog-close').click();
+  Object.assign(first.receipts,{fetched:1,both:1});data.threads[0].receipts_revision='2';
+  await page.evaluate(()=>refresh());await page.waitForFunction(()=>document.querySelector('[data-message-receipts="1"]').textContent==='1/2 fetched');
+  assert.equal(await page.locator('#thread-live').isVisible(),true);
+}));
+
+test('a slow receipt check does not hold up newly arrived messages',async()=>fixture(async(page,data)=>{
+  data.threads=[conversation([incoming(1)])];data.reads[1]=1;
+  await manualPolling(page);await reloadPage(page);await page.locator('[data-page=threads]').click();await page.locator('[data-thread="1"]').click();
+  await page.waitForFunction(()=>visibleReceiptMessages.size);
+  const held=await holdRequest(page,url=>url.pathname==='/threads/1/message-receipts','GET');
+  try {
+    await page.evaluate(()=>{void refreshThread();});await held.started;
+    data.threads[0].messages.push(incoming(2,'New arrival'));
+    await page.evaluate(()=>{void refreshThread();});
+    await page.locator('[data-message="2"]').waitFor({timeout:2500});
+  }finally{held.release();await held.remove();}
 }));

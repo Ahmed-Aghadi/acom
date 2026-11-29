@@ -141,6 +141,13 @@ async function main() {
     await page.locator('[data-thread-filter="all"]').click();
     await page.locator('[data-thread="1"]').click();
     await page.locator('#messages [data-message="5"]').waitFor();
+    // Exercise a real agent read and wait for the open conversation to reflect it.
+    await api('GET', '/messages/5?agent=3');
+    const receipts = page.locator('[data-message-receipts="5"]');
+    await page.waitForFunction(() => /1\/3 fetched/.test(document.querySelector('[data-message-receipts="5"]')?.textContent));
+    await receipts.click();
+    await page.locator('#receipt-items [data-recipient="3"]').waitFor();
+    await page.locator('#message-receipts-dialog .dialog-close').click();
     await page.locator('#messages').evaluate(node => node.scrollTop = 0);
     await page.mouse.move(0, 0);
     await page.screenshot({ path: path.join(images, 'threads.png'), fullPage: true, animations: 'disabled' });

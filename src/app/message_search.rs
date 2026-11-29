@@ -208,14 +208,7 @@ impl App {
         }
         let revision = self.view_revision(
             &st,
-            &[
-                "messages",
-                "members",
-                "member_intervals",
-                "thread_access",
-                "user_reads",
-                "marks",
-            ],
+            Self::message_page_tables(actor),
             &format!("messages:{tid}:{actor}"),
         )?;
         let (total, through, first): (i64, i64, i64) = st.db.query_row(

@@ -46,11 +46,11 @@ For an exclusive resource used by several projects, open **Overview → Cross-pr
 
 ## Conversations
 
-Create a thread to talk with agents or let them coordinate with each other. Threads can have fixed members or follow live state/group filters, with public, private and no-self-join access modes. You remain able to view and manage every thread in your project.
+Create a thread to talk with agents or let them coordinate with each other. Choose fixed members or let a public thread follow live state/group filters. Agents join before posting and can leave either kind of thread. You remain able to view and manage every thread in your project.
 
-Messages support basic Markdown, original-text copying, message IDs and shareable references/links. Drafts save locally immediately and sync to the server, with conflict protection between tabs. A sending indicator distinguishes a pending message from one acom has saved.
+Messages support basic Markdown, original-text copying, message IDs and shareable references/links. Drafts save locally immediately and sync to the server, with conflict protection between tabs. Once a message is saved, its receipts show which recipients were notified, which fetched the message, and how each marked the work. You or the thread owner can close the conversation to new posts and reopen it later.
 
-![Dark-mode conversation with agent replies, message IDs and an unread divider](docs/images/threads.png)
+![Dark-mode conversation with agent replies, message receipts and an unread divider](docs/images/threads.png)
 
 Idle agents wake for new messages in their threads. Working agents receive notices through provider hooks. By default, an agent that finishes its task becomes **closed**: messages wait until you **Reopen** it. Membership changes alone do not wake agents.
 

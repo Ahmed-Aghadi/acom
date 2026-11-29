@@ -810,6 +810,7 @@ process.stdin.on('end', async () => {
     await finished(one.id); await finished(two.id,'closed',b.id);
     const cliThread=await api('POST','/threads',{project:a.id,title:'CLI stdin delivery',members:[]});
     const actor={ACOM_ID:String(one.id),ACOM_URL:api.url()};
+    cli(first,['thread','add',String(cliThread.id),String(one.id)],actor);
     const multiline='**First line from stdin**\n`Second line from stdin`\n';
     const acknowledged=cli(first,['send','--thread',String(cliThread.id)],actor,multiline);
     const sent=acknowledged.match(/^sent #(\d+) to thread (\d+)$/m);
@@ -819,7 +820,7 @@ process.stdin.on('end', async () => {
     assert.equal(fromStdin.messages.at(-1).id,Number(sent[1]));
     assert.equal(fromStdin.messages.at(-1).sender,one.id);
     assert.equal(fromStdin.messages.at(-1).text,multiline);
-    assert.ok(fromStdin.members.includes(one.id),'sending joins the sender to the thread');
+    assert.ok(fromStdin.members.includes(one.id),'sending preserves explicit membership');
     assert.ok(fromStdin.members.includes(0));
     assert.equal(fromStdin.unread,1);
     assert.match(cli(first,['send','--thread',String(cliThread.id),'Positional','text'],actor),/^sent #\d+ to thread/m);
@@ -2338,7 +2339,7 @@ async function lifecycleChecks({api,cli,runs,finished,start,stop,root,home,defau
   const restingInbox=await api('GET',`/inbox/${agent.id}?mark=new`);
   assert.equal(restingInbox.filter(m=>m.id===inside.id).length,1,'previously delivered messages remain inspectable after leaving');
   assert.equal(restingInbox.find(m=>m.id===gap.id)?.outside_membership,true);
-  await api('POST','/messages',{agent:agent.id,thread:active.id,text:'Outside-filter sender does not pin itself'});
+  await api('POST','/messages',{agent:agent.id,thread:active.id,text:'Outside-filter sender cannot post'},403);
   assert.deepEqual(await members(active),[0],'an outside-filter post does not join its sender');
   await api('POST',`/agents/${agent.id}/close`,{});
   await api('POST',`/agents/${agent.id}/reopen`,{});
