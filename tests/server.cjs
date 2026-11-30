@@ -518,7 +518,7 @@ process.stdin.on('end', async () => {
   if (prompt.includes('REROUTE_TEST') && !resume) console.log(JSON.stringify({ type: 'model_reroute', from_model: 'gpt-6.1-sol', to_model: 'gpt-other', reason: 'high_risk_cyber_activity' }));
   if (prompt.includes('POLICY_TEST') && !resume) console.log(JSON.stringify({ type: 'turn.failed', error: { code: 'policy_violation', message: 'request blocked under the usage policy' } }));
   if (prompt.includes('LIMIT_TEST') && !resume) {
-    console.log(JSON.stringify(claude ? {type:'result',is_error:true,result:'Subscription usage limit reached'} : {type:'turn.failed',error:{code:'usage_limit_reached',message:'Subscription usage limit reached'}}));
+    console.log(JSON.stringify(claude ? {type:'result',is_error:true,result:'Subscription usage limit reached'} : {type:'turn.failed',error:{message:'Your workspace is out of credits. Ask your workspace owner to refill in order to continue.'}}));
     process.exitCode=1; return;
   }
   if (task.includes('PERCENT_ONLY_TEST')) {

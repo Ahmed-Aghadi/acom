@@ -817,6 +817,7 @@ fn codex_events(v: &Value) -> Vec<Event> {
             code,
             Some(
                 "usage_limit_reached"
+                    | "usage_limit_exceeded"
                     | "rate_limit_exceeded"
                     | "insufficient_quota"
                     | "UsageLimitExceeded"
@@ -828,6 +829,9 @@ fn codex_events(v: &Value) -> Vec<Event> {
             || lower.contains("rate limit")
             || lower.contains("quota exceeded")
             || lower.contains("out of usage credits")
+            || (failed
+                && code.is_none()
+                && lower.split('.').next() == Some("your workspace is out of credits"))
         {
             return vec![Event::LimitHit(short(message, 200))];
         }
@@ -1911,6 +1915,36 @@ mod tests {
             r#"{"type":"response.completed","response":{"model":"gpt-6-sol"}}"#,
         );
         assert!(matches!(&events[0], Event::Model(m) if m == "gpt-6-sol"));
+    }
+
+    #[test]
+    fn codex_workspace_credit_exhaustion_is_a_limit_in_both_error_streams() {
+        let message = "Your workspace is out of credits. Ask your workspace owner to refill in order to continue.";
+        for frame in [
+            json!({"type":"turn.failed","error":{"message":message}}),
+            json!({"type":"event_msg","payload":{"type":"task_complete","error":{
+                "codex_error_info":"usage_limit_exceeded","message":"Account unavailable"
+            }}}),
+        ] {
+            assert!(
+                matches!(codex_events(&frame).as_slice(), [Event::LimitHit(_)]),
+                "{frame}"
+            );
+        }
+        for frame in [
+            json!({"type":"item.completed","item":{"type":"agent_message","text":message}}),
+            json!({"type":"item.completed","item":{"type":"command_execution","aggregated_output":message}}),
+            json!({"type":"turn.failed","error":{"message":"Could not read workspace credit balance"}}),
+            json!({"type":"error","message":message}),
+            json!({"type":"turn.failed","error":{"code":"invalid_request","message":message}}),
+        ] {
+            assert!(
+                !codex_events(&frame)
+                    .iter()
+                    .any(|e| matches!(e, Event::LimitHit(_))),
+                "{frame}"
+            );
+        }
     }
 
     #[test]
