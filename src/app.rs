@@ -1496,9 +1496,9 @@ impl St {
             }
         }
         out += if s.done_closes {
-            "\nWhen an agent runs `acom done` it's closed: messages wait until the user explicitly reopens it."
+            "\nRunning `acom done` closes the agent. Messages wait until it is reopened."
         } else {
-            "\nWhen an agent runs `acom done` it's done: any new message in its threads wakes it again."
+            "\nRunning `acom done` marks the agent done. New messages in its threads can wake it, subject to limits."
         };
         Ok(out)
     }
@@ -4918,7 +4918,7 @@ impl App {
                     m,
                     "acom",
                     &format!(
-                        "message {mid} delivered, but agent {m} could not start: {}",
+                        "message {mid} saved, but agent {m} could not start: {}",
                         e.1
                     ),
                 );
@@ -4939,11 +4939,9 @@ impl App {
                 st.db
                     .query_row("SELECT wake_why FROM agents WHERE id=?1", [m], |r| r.get(0))?;
             let reason = match state.as_str() {
-                "closed" => {
-                    Some("it's closed; messages wait until the user reopens it".to_string())
-                }
-                "paused" => Some("it's paused; it will see this when it's resumed".into()),
-                "crashed" => Some("it crashed; it will see this if the user resumes it".into()),
+                "closed" => Some("closed. Messages wait until it is reopened".into()),
+                "paused" => Some("paused. Messages wait until it resumes".into()),
+                "crashed" => Some("crashed. Messages wait for recovery".into()),
                 "replaced" => Some(
                     "it's replaced and won't resume; its replacement continues the work".into(),
                 ),
@@ -11279,11 +11277,11 @@ mod tests {
         let (_, peer) = app.post(3, tid, "peer message").unwrap();
         assert!(
             user.iter()
-                .any(|(id, why)| *id == 1 && why.contains("user reopens"))
+                .any(|(id, why)| *id == 1 && why == "closed. Messages wait until it is reopened")
         );
         assert!(
             peer.iter()
-                .any(|(id, why)| *id == 1 && why.contains("user reopens"))
+                .any(|(id, why)| *id == 1 && why == "closed. Messages wait until it is reopened")
         );
         app.add_members(tid, &["1".into()], 0).unwrap();
         // A queue saved by an older server must not restart a closed agent either.
@@ -11770,7 +11768,7 @@ mod tests {
         assert!(s.check().is_ok());
         let st = st();
         assert!(st.limits_text(Some(1)).unwrap().ends_with(
-            "When an agent runs `acom done` it's closed: messages wait until the user explicitly reopens it."
+            "Running `acom done` closes the agent. Messages wait until it is reopened."
         ));
     }
 

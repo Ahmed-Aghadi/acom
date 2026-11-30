@@ -304,6 +304,7 @@
     #thread-details > summary:hover, #thread-details[open] > summary { background: var(--surface); color: var(--ink); border-color: var(--line); }
     .thread-details-content { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
     #thread-metadata { white-space: normal; font-size: 12px; }
+    button.agent-reference { max-width: 100%; min-height: 0; padding: 0; border: 0; border-radius: 2px; background: none; font: inherit; text-align: inherit; color: var(--accent); overflow-wrap: anywhere; text-decoration: underline; text-underline-offset: 2px; }
     .thread-header .actions { margin-top: 8px; gap: 8px; }
     .thread-header .actions button { min-height: 32px; padding: 5px 8px; font-size: 12px; }
     #thread-history { font-size: 12px; margin-top: 12px; }
@@ -1837,11 +1838,15 @@
       const labels = {active:'Active',attention:'Needs attention',finished:'Finished',working:'Working',idle:'Idle',paused:'Paused',crashed:'Crashed',done:'Done',closed:'Closed',replaced:'Replaced'};
       const category = state.agentFilter === 'all' ? '' : `<button type="button" class="small" data-clear-agent-filter="category" aria-label="Remove ${labels[state.agentFilter]} filter">${labels[state.agentFilter]} ×</button>`;
       const clauses = parsed?.value?.clauses || [];
+      const hash = clauses.length === 1 && !clauses[0].field && /^#(\d+)$/.exec(clauses[0].values[0]);
+      const id = hash ? BigInt(hash[1]) : 0n;
+      const exact = id > 0n && id <= 9223372036854775807n
+        ? `<button type="button" class="small" data-exact-agent-id="${id}" data-agent-query="${parsed.id}">Only ID #${id}</button>` : '';
       const expression = parsed?.value?.clauses === null ? `<span class="filter-chip" data-agent-query="${parsed.id}"><button type="button" class="small" data-edit-agent-query aria-label="Edit query: ${esc(parsed.value.text)}">${esc(parsed.value.text)}</button><button type="button" class="small" data-clear-agent-filter="query" aria-label="Remove query">×</button></span>` : '';
       setHTML($('#agent-filter-chips'), category + expression + clauses.map((clause,index) => {
         const label = clause.field ? `${filterLabel(clause.field)}: ${clause.values.map(value => value || 'Ungrouped').join(' OR ')}` : `Text: ${clause.values[0]}`;
         return `<span class="filter-chip" data-agent-query="${parsed.id}"><button type="button" class="small" data-edit-agent-filter="${clause.field || ''}" data-edit-agent-clause="${index}" aria-label="Edit ${esc(label)}">${esc(label)}</button><button type="button" class="small" data-remove-agent-clause="${index}" aria-label="Remove ${esc(label)} filter">×</button></span>`;
-      }).join('') + (state.agentSearch || category ? '<button type="button" class="small" id="clear-agent-filters">Clear filters</button>' : ''));
+      }).join('') + exact + (state.agentSearch || category ? '<button type="button" class="small" id="clear-agent-filters">Clear filters</button>' : ''));
       $('#agent-filter-scope').hidden = !state.agentSearch && !category; renderFilterEditor();
       if (invalid) { setHTML(root, emptyState('search', 'Invalid search query', 'Correct the query above or clear filters. No unfiltered results are shown.')); return; }
       if (!ready) { setHTML(root, emptyState('agents', page?.error ? 'Agents unavailable' : 'Loading agents…', page?.error || '')); return; }
@@ -2039,13 +2044,23 @@
       if (thread.truncated && (typeof thread.private !== 'boolean' || typeof thread.joinable !== 'boolean')) return 'Access unavailable';
       return thread.private ? 'Private · members only' : thread.joinable === false ? 'Public · no self-join' : 'Public · open to join';
     }
-    function threadOwner(thread) {
-      if (!Number.isSafeInteger(thread.owner) || thread.owner < 0) return 'unavailable';
-      const id = thread.owner;
-      const name = state.agents.find(agent => agent.id === id)?.name;
-      return id === 0 ? 'you' : `#${id}${name ? ` ${name}` : ''}`;
+    function threadAgentName(id) {
+      if (!Number.isSafeInteger(id) || id < 0) return 'unavailable';
+      if (id === 0) return 'you';
+      const name = findAgent(id)?.name;
+      return name ? `#${id} ${name}` : `#${id}`;
     }
-    function memberNames(ids) { return (ids || []).map(id=>id===0 ? 'you' : `#${id} ${esc(state.agents.find(a=>a.id===id)?.name || '')}`).join(', ') || 'no members'; }
+    function agentReference(id, label) {
+      if (!Number.isSafeInteger(id) || id <= 0) return esc(label);
+      return `<button type="button" class="agent-reference" data-action="details" data-id="${id}" aria-haspopup="dialog" title="View details for agent #${id}">${esc(label)}</button>`;
+    }
+    function memberNames(ids, interactive = false) {
+      return (ids || []).map(id => interactive ? agentReference(id, threadAgentName(id)) : esc(threadAgentName(id))).join(', ') || 'no members';
+    }
+    function threadEventHtml(event) {
+      // Thread history summaries are generated by the server. Link its agent IDs only.
+      return esc(event.summary || event.kind).replace(/\bagent #(\d+)\b/gi, (label, id) => agentReference(Number(id), label));
+    }
 
     function entityId(value, zero = false) {
       if(!/^\d+$/.test(String(value)) || !Number.isSafeInteger(Number(value)) || Number(value)<(zero?0:1))throw new Error(`Enter a whole ${zero?'nonnegative':'positive'} ID.`);
@@ -2277,7 +2292,7 @@
           const rows = result.items.map(recipient => {
             const details = recipient.truncated ? 'Details exceed the preview budget.' :
               `Notified: ${esc(stamp(recipient.notified_at))}<br>Fetched: ${esc(stamp(recipient.fetched_at))}<br>Work mark: ${esc(recipient.mark)}`;
-            return `<div data-recipient="${esc(recipient.id)}"><strong>#${esc(recipient.id)} ${esc(recipient.name || '')}</strong><div class="meta">${details}</div></div>`;
+            return `<div data-recipient="${esc(recipient.id)}"><strong>${agentReference(recipient.id, `#${recipient.id}${recipient.name ? ` ${recipient.name}` : ''}`)}</strong><div class="meta">${details}</div></div>`;
           });
           if (direction==='next'||direction==='prev') clearContent($('#receipt-items'));
           setHTML($('#receipt-items'),rows.join(''));
@@ -2301,7 +2316,7 @@
       const delivery = {sending:'Sending…',failed:'Failed · Not sent. Your text is kept here for retry.',unconfirmed:'Delivery unconfirmed · Check the conversation before retrying.'}[m.delivery] || '';
       const reference=local?'':`<span class="message-reference" data-message-id="${esc(m.id)}"><button type="button" data-copy-message-reference="${esc(m.id)}" title="Copy message reference">Message #${esc(m.id)}</button><button type="button" data-copy-message-link="${esc(m.id)}" aria-label="Copy message link" title="Copy message link">${svgIcon('link')}</button></span>`;
       const receipts=local?'':`<button type="button" class="receipt-button" data-message-receipts="${esc(m.id)}" aria-haspopup="dialog" title="View recipient details for message #${esc(m.id)}">${esc(receiptLabel(m.receipts))}</button>`;
-      return `<div class="message ${Number(m.sender) === 0 ? 'user' : ''} ${m.delivery || ''}" ${local ? 'data-pending-message' : 'data-message'}="${esc(m.id)}"><div class="message-head"><span>${Number(m.sender) === 0 ? 'you' : `agent ${m.sender}`}${m.outside_membership ? ' · <span class="pill">Outside your membership</span>' : ''}</span><span>${when(m.at)}</span>${reference}<button type="button" class="copy-button small" data-copy-message="${esc(m.id)}" aria-label="Copy message" title="Copy message">${svgIcon('copy')}</button>${receipts}</div><div class="message-bubble"><div class="message-text">${includeText ? renderMessageText(m.text) : ''}</div>${delivery ? `<div class="message-delivery" role="status">${delivery}</div>` : ''}</div></div>`;
+      return `<div class="message ${Number(m.sender) === 0 ? 'user' : ''} ${m.delivery || ''}" ${local ? 'data-pending-message' : 'data-message'}="${esc(m.id)}"><div class="message-head"><span>${Number(m.sender) === 0 ? 'you' : agentReference(m.sender, `agent ${m.sender}`)}${m.outside_membership ? ' · <span class="pill">Outside your membership</span>' : ''}</span><span>${when(m.at)}</span>${reference}<button type="button" class="copy-button small" data-copy-message="${esc(m.id)}" aria-label="Copy message" title="Copy message">${svgIcon('copy')}</button>${receipts}</div><div class="message-bubble"><div class="message-text">${includeText ? renderMessageText(m.text) : ''}</div>${delivery ? `<div class="message-delivery" role="status">${delivery}</div>` : ''}</div></div>`;
     }
     function messageText(id) {
       return state.thread?.messages.find(message => String(message.id) === id)?.text ?? [...outgoingMessages.values()].find(message => message.project===state.selectedProject&&message.thread===state.selectedThread&&(message.id === id || String(message.serverId) === id))?.text;
@@ -2487,8 +2502,8 @@
         const summary = `Thread #${t.id} · ${t.closed ? 'Closed · ' : ''}${threadAccess(t)}${t.watch?.length ? ' · Live' : ''} · ${Array.isArray(t.members) ? `${fmt(t.members.length)} member${t.members.length === 1 ? '' : 's'}` : 'Member count unavailable'} · ${membership}`;
         setText($('#thread-summary'), summary);
         $('#thread-summary').title = summary;
-        setHTML($('#thread-metadata'), `Owner: ${esc(threadOwner(t))} · Members: ${memberNames(t.members)}`);
-        if ($('#thread-owner-dialog').open && Number($('#thread-owner-form').dataset.ownerThread) === t.id) setText($('#thread-owner-current'), `Current owner: ${threadOwner(t)}`);
+        setHTML($('#thread-metadata'), `Owner: ${agentReference(t.owner, threadAgentName(t.owner))} · Members: ${memberNames(t.members, true)}`);
+        if ($('#thread-owner-dialog').open && Number($('#thread-owner-form').dataset.ownerThread) === t.id) setText($('#thread-owner-current'), `Current owner: ${threadAgentName(t.owner)}`);
         setText($('#thread-membership'), t.members?.includes(0) ? 'Leave thread' : 'Join thread');
         $('#thread-membership').disabled = pendingMembership.has(localKey(t.id,t.project));
         const live = !!t.watch?.length;
@@ -2502,7 +2517,7 @@
         $('#thread-watch').hidden = !live;
         setText($('#thread-watch'), live ? `Live filters: ${t.watch.join(', ')}. Agent membership updates automatically.` : '');
         $('#thread-history').hidden = !live && !t.events?.length;
-        const events = [...(t.events || [])].sort((a,b) => a.id - b.id).map(e => `<div class="event"><time>${when(e.at)}</time><div>${esc(e.summary || e.kind)}</div></div>`).join('') || '<p class="meta">No thread changes yet.</p>';
+        const events = [...(t.events || [])].sort((a,b) => a.id - b.id).map(e => `<div class="event"><time>${when(e.at)}</time><div>${threadEventHtml(e)}</div></div>`).join('') || '<p class="meta">No thread changes yet.</p>';
         const history = events + (t.events_more ? '<p class="meta">Earlier thread events are not shown.</p>' : '');
         setHTML($('#thread-events'), history);
         state.thread = t;
@@ -3429,6 +3444,13 @@
       }
       const agentFilter = event.target.closest('[data-agent-filter]');
       if (agentFilter) { clearTimeout(agentSearchTimer); agentSearchTimer = null; state.agentFilter = agentFilter.dataset.agentFilter; await refreshAgentBrowser(); return; }
+      const exactAgent = event.target.closest('[data-exact-agent-id]');
+      if (exactAgent) {
+        if (Number(exactAgent.dataset.agentQuery) !== currentAgentQuery()?.id) return;
+        $('#agent-search').focus({preventScroll:true});
+        await setAgentSearch(`id:${exactAgent.dataset.exactAgentId}`);
+        return;
+      }
       const editFilter = event.target.closest('[data-edit-agent-filter]');
       if (editFilter) {
         if (Number(editFilter.closest('[data-agent-query]').dataset.agentQuery) !== currentAgentQuery()?.id) return;
@@ -3518,7 +3540,7 @@
       const agentThread=event.target.closest('[data-agent-thread]');
       if(agentThread){$('#agent-dialog').close();await openThreadReference(Number(agentThread.dataset.agentThread));return;}
       if(event.target.closest('#agent-threads-view-all')){
-        const id=selectedAgent;$('#agent-dialog').close();$('#thread-search').value='';$('#thread-search-id').value='';$('#thread-member-filter').value=String(id);$('#thread-member-match').value='all';state.threadFilter='all';storeValue('thread-filter','all');$('#thread-search-filters').open=true;renderThreadMemberPicker();$('[data-page=threads]').click();await applyThreadFilters();return;
+        const id=selectedAgent;$('#agent-dialog').close();closeThreadDialogs();$('#thread-search').value='';$('#thread-search-id').value='';$('#thread-member-filter').value=String(id);$('#thread-member-match').value='all';state.threadFilter='all';storeValue('thread-filter','all');$('#thread-search-filters').open=true;renderThreadMemberPicker();$('[data-page=threads]').click();await applyThreadFilters();return;
       }
       const receipts=event.target.closest('[data-message-receipts]');
       if (receipts && state.thread) {
@@ -3658,7 +3680,7 @@
         const form = $('#thread-owner-form');
         if (form.dataset.ownerThread !== String(state.thread.id) || form.dataset.ownerProject !== String(state.selectedProject)) form.reset();
         Object.assign(form.dataset, {ownerThread:state.thread.id, ownerProject:state.selectedProject});
-        setText($('#thread-owner-current'), `Current owner: ${threadOwner(state.thread)}`);
+        setText($('#thread-owner-current'), `Current owner: ${threadAgentName(state.thread.owner)}`);
         threadOwnerOptions(); openDialog($('#thread-owner-dialog')); return;
       }
       if(event.target.closest('#copy-thread')) {

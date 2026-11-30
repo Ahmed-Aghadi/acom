@@ -766,7 +766,7 @@ process.stdin.on('end', async () => {
       assert.equal(run.cwd, folder);
       assert.ok(run.args.includes('--dangerously-bypass-approvals-and-sandbox'));
       assert.ok(run.args.includes('--skip-git-repo-check'));
-      assert.match(run.prompt, /messages wait until the user explicitly reopens/);
+      assert.match(run.prompt, /Messages wait until it is reopened/);
       assert.match(run.prompt, /# acom guide/);
       assert.ok(run.prompt.includes(compiledGuide),'launch includes the server binary’s complete guide');
       assert.match(run.prompt, /acom inbox/);
@@ -868,7 +868,7 @@ process.stdin.on('end', async () => {
     changedWhileClosed.limits.usage.claude_seven_day = {soft:60,hard:90};
     await api('PUT', `/projects/${a.id}/config`, {custom:changedWhileClosed});
     const waiting = await api('POST', '/messages', { thread: thread.id, text: 'User wake' });
-    assert.match(waiting.not_woken.find(a=>a.agent===one.id).reason,/user reopens/);
+    assert.match(waiting.not_woken.find(a=>a.agent===one.id).reason,/Messages wait until it is reopened/);
     await new Promise(resolve=>setTimeout(resolve,1100));
     assert.equal((await api('GET',`/agents/${one.id}`)).state,'closed');
     assert.equal(runs().filter(r=>r.id===one.id).length,1);
@@ -884,7 +884,7 @@ process.stdin.on('end', async () => {
     assert.doesNotMatch(reopenedPrompt, /# acom guide|user changed the limits or rules/);
     assert.match(reopenedPrompt, /claude five-hour \[five_hour\] unknown \(soft 25%, hard 75%\)/);
     assert.match(reopenedPrompt, /claude weekly \[seven_day\] unknown \(soft 60%, hard 90%\)/);
-    assert.match(reopenedPrompt, /any new message in its threads wakes it again/);
+    assert.match(reopenedPrompt, /New messages in its threads can wake it, subject to limits/);
     assert.ok(runs().filter(r => r.id === one.id)[1].args.includes('--dangerously-bypass-approvals-and-sandbox'));
     await finished(one.id, 'done');
     await api('POST', `/agents/${one.id}/close`, {});
@@ -1275,7 +1275,7 @@ process.stdin.on('end', async () => {
     assert.ok(scopedRun.args.includes('model_reasoning_effort="low"'));
     assert.ok(scopedRun.args.includes('acom_test=true'));
     assert.ok(scopedRun.args.includes('model_auto_compact_token_limit=123456'));
-    assert.match(scopedRun.prompt, /any new message in its threads wakes/);
+    assert.match(scopedRun.prompt, /New messages in its threads can wake it, subject to limits/);
     await finished(scopedA.id, 'done'); await finished(scopedB.id, 'done',b.id);
     // A queued wake in a full project must not hold up a different project's wake.
     const blocker = await api('POST', '/agents', { project: a.id, harness: 'codex', task: 'Hold project A slot' });

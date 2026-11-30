@@ -116,7 +116,11 @@ function agentQueryMatches(expression,agent) {
   if(expression.op==='or')return expression.children.some(child=>agentQueryMatches(child,agent));
   if(expression.op==='not')return !agentQueryMatches(expression.child,agent);
   const clause=expression.clause;
-  if(clause.field==null)return [agent.name,agent.id,agent.harness,agent.model,agent.group,agent.status,agent.task].some(value=>String(value??'').toLowerCase().includes(clause.values[0].toLowerCase()));
+  if(clause.field==null){
+    const text=clause.values[0].toLowerCase();
+    return (/^#\d+$/.test(text) && BigInt(text.slice(1))===BigInt(agent.id)) ||
+      [agent.name,agent.id,agent.harness,agent.model,agent.group,agent.status,agent.task].some(value=>String(value??'').toLowerCase().includes(text));
+  }
   if(clause.field==='pause_reason')return agent.state==='paused'&&clause.values.includes(['user','all'].includes(agent.pause_reason)?'manual':agent.pause_reason);
   if(clause.field==='failure_kind')return agent.state==='crashed'&&clause.values.includes(agent.failure_kind||'unknown');
   if(['task','status'].includes(clause.field))return clause.values.some(value=>String(agent[clause.field]??'').toLowerCase().includes(value.toLowerCase()));
@@ -6531,6 +6535,27 @@ test('delayed visual Apply cannot overwrite newer edits, search or project selec
   assert.equal(await page.locator('#apply-agent-filter').isDisabled(),true,'a draft from another project must be explicitly reset');
 }));
 
+test('a hash ID search can narrow a page of text mentions to the exact agent', async () => fixture(async (page,data) => {
+  data.pageLimit=1;
+  data.agents=[
+    {id:1,project:projectId(1),state:'idle',name:'Original'},
+    {id:2,project:projectId(1),state:'idle',name:'Reviewer',task:'Ask #1 for a review'},
+    {id:10,project:projectId(1),state:'idle',name:'Other'}
+  ];
+  await manualPolling(page); await reloadPage(page);
+  await page.locator('[data-agent-filter=active]').click();
+  const search=page.getByRole('searchbox',{name:'Search agents'});
+  await search.fill('#1');
+  await page.waitForFunction(()=>state.pages.agentBrowser.total===2 && state.agentBrowser[0]?.id===2);
+  const exact=page.getByRole('button',{name:'Only ID #1',exact:true});
+  await exact.click({timeout:3000});
+  await page.waitForFunction(()=>state.agentBrowser[0]?.id===1 && state.pages.agentBrowser.total===1);
+  assert.equal(await search.inputValue(),'id:1');
+  assert.equal(await search.evaluate(el=>document.activeElement===el),true);
+  assert.equal(await page.locator('[data-agent-filter=active]').getAttribute('aria-pressed'),'true');
+  assert.equal(await exact.count(),0);
+}));
+
 test('exact query filters search all pages, preserve polling and expose editable removable chips', async () => fixture(async (page,data) => {
   data.pageLimit=1;
   data.agents=[{id:1,project:projectId(1),name:'Usage older',state:'paused',pause_reason:'limit',group:'Security review',harness:'codex',model:'model-one',effort:'high',task:'reentrancy'},{id:2,project:projectId(1),name:'Manual',state:'paused',pause_reason:'user'},{id:3,project:projectId(1),name:'Bulk manual',state:'paused',pause_reason:'all'},{id:4,project:projectId(1),name:'Restart',state:'paused',pause_reason:'restart'},{id:5,project:projectId(1),name:'Usage newer',state:'paused',pause_reason:'limit',group:'Security review',harness:'claude',model:'model-two',effort:'medium',task:'reentrancy'},...['working','idle','crashed','done','closed','replaced'].map((state,i)=>({id:6+i,project:projectId(1),name:state,state,task:'Security review reentrancy'})),{id:12,project:projectId(2),state:'paused',pause_reason:'limit'}];
@@ -8103,4 +8128,42 @@ test('late shared lock access details cannot overwrite a new form', async () => 
   await page.evaluate(()=>setSelectedProject(state.projects.find(p=>p.id!==state.selectedProject).id));
   await page.locator('#global-lock-dialog').waitFor({state:'hidden'});
   assert.deepEqual(data.requests,[]);
+}));
+
+test('thread agent references open scoped details and keep the conversation in place', async () => fixture(async (page,data) => {
+  data.agents = [1,2].map(id=>({id,project:projectId(1),name:`Reviewer ${id}`,state:'idle',task:`Work ${id}`}));
+  data.threads = [conversation([incoming(1),{id:2,sender:0,at:2,text:'My message'},...Array.from({length:18},(_,i)=>incoming(i+3))],{
+    owner:2,members:[0,1,2],events:[{id:1,at:1,kind:'thread.joined',agent:1,actor:'agent 2',summary:'Agent #2 added agent #1',details:{}}],
+  })]; data.reads[1]=20;
+  data.recipientRows={2:[{id:1,name:'Reviewer 1',mark:'handled'}]};
+  await manualPolling(page); await reloadPage(page);
+  await page.locator('[data-page=threads]').click(); await page.locator('[data-thread="1"]').click();
+  const draft=page.locator('#message-form textarea'), agent=page.locator('#agent-dialog');
+  await draft.fill('Continue this draft'); await openThreadDetails(page);
+  assert.equal(await page.locator('#thread-metadata [data-action="details"]').count(),3);
+  assert.equal(await page.locator('#thread-main [data-action="details"][data-id="0"], #thread-list [data-action="details"]').count(),0);
+  const verify=async(button,id)=>{
+    await button.focus();
+    const scroll=await page.locator('#messages').evaluate(box=>box.scrollTop);
+    await button.press('Enter');
+    await agent.waitFor(); await page.waitForFunction(name=>document.querySelector('#agent-title').textContent.includes(name),`Reviewer ${id}`);
+    await page.keyboard.press('Escape'); await agent.waitFor({state:'hidden'});
+    assert.equal(await button.evaluate(el=>document.activeElement===el),true);
+    assert.equal(await draft.inputValue(),'Continue this draft');
+    assert.equal(await page.locator('#messages').evaluate(box=>box.scrollTop),scroll);
+  };
+  await verify(page.locator('#thread-metadata [data-id="2"]').first(),2);
+  await verify(page.locator('#thread-metadata [data-id="1"]'),1);
+  await page.locator('#thread-history summary').click();
+  await verify(page.locator('#thread-events [data-id="2"]'),2);
+  await page.locator('#thread-details > summary').click();
+  await verify(page.locator('[data-message="1"] .message-head [data-action="details"]'),1);
+  await page.locator('[data-message-receipts="2"]').click();
+  await verify(page.locator('#receipt-items [data-id="1"]'),1);
+  assert.equal(await page.locator('#message-receipts-dialog').isVisible(),true);
+  await page.locator('#receipt-items [data-id="1"]').click();
+  await (await visibleControl(page,'#agent-threads > summary')).click();
+  await (await visibleControl(page,'#agent-threads-view-all')).click();
+  assert.equal(await page.locator('dialog[open]').count(),0);
+  assert.equal(await page.locator('#thread-member-filter').inputValue(),'1');
 }));

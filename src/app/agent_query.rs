@@ -72,6 +72,14 @@ fn decoded(parts: &[Part]) -> String {
         .collect()
 }
 
+fn decimal_id(value: &str) -> Option<i64> {
+    if value.bytes().all(|byte| byte.is_ascii_digit()) {
+        value.parse().ok()
+    } else {
+        None
+    }
+}
+
 fn quote(value: &str) -> String {
     if !value.is_empty()
         && !["AND", "OR", "NOT"].contains(&value)
@@ -202,9 +210,18 @@ impl Expression {
                 });
                 let bind = params.len();
                 if field.is_none() {
-                    return format!(
+                    let text_match = format!(
                         "EXISTS (SELECT 1 FROM json_each(json_array(a.name,CAST(a.id AS TEXT),a.harness,a.model,a.grp,a.status_text,a.task)) field WHERE instr(acom_lower(coalesce(field.value,'')),?{bind})>0)"
                     );
+                    if let Some(id) = clause.values[0]
+                        .strip_prefix('#')
+                        .and_then(decimal_id)
+                        .filter(|id| *id > 0)
+                    {
+                        params.push(id.into());
+                        return format!("(a.id=?{} OR {text_match})", params.len());
+                    }
+                    return text_match;
                 }
                 if matches!(field, Some("task" | "status")) {
                     let column = if field == Some("task") {
@@ -490,10 +507,8 @@ impl ParsedAgentQuery {
                 let allow_user = field.as_deref() == Some("launched_by");
                 let parsed = if allow_user && value == "user" {
                     Some(0)
-                } else if !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()) {
-                    value.parse::<i64>().ok()
                 } else {
-                    None
+                    decimal_id(value)
                 };
                 let minimum = if allow_user { 0 } else { 1 };
                 let Some(id) = parsed.filter(|id| *id >= minimum) else {

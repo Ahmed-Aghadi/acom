@@ -1175,8 +1175,8 @@ test('agent query fields, literals and alternatives stay exact across bounded pa
     update(3, { group: 'Other', model: 'model-id', effort: 'high', state: 'paused', reason: 'limit', task: 'Security review reentrancy' });
     update(4, { provider: 'claude', model: 'claude-test', effort: 'medium', reason: 'user' });
     update(5, { model: 'model-other', effort: 'max', state: 'closed', reason: null });
-    update(6, { group: 'Ops, red', model: 'model-id', effort: 'high', state: 'paused', reason: 'user', task: 'provider:codex quote "Q" slash\\ path reentrancy' });
-    update(7, { group: '', state: 'idle', task: 'ungrouped' });
+    update(6, { group: 'Ops, red', model: 'model-id', effort: 'high', state: 'paused', reason: 'user', status: 'Waiting for #1', task: 'provider:codex quote "Q" slash\\ path reentrancy' });
+    update(7, { group: '', state: 'idle', task: 'ungrouped; see #10' });
     update(8, { state: 'crashed', effort: 'low', reason: null });
     update(9, { reason: 'restart', task: 'background' });
     update(10, { model: 'custom,model', effort: 'fixed,effort', state: 'closed', reason: null });
@@ -1205,6 +1205,16 @@ test('agent query fields, literals and alternatives stay exact across bounded pa
       assert.deepEqual(await ids({ search: 'effortonlyneedle' }), [], 'broad text does not search effort');
       assert.deepEqual(await ids({ search: 'effort:effortonlyneedle' }), [11]);
       assert.deepEqual(await ids({ search: '11 boundaryright' }), [11], 'IDs remain searchable');
+    });
+    await t.test('hash IDs include the exact agent and keep literal mentions across pages', async () => {
+      const result = await collect(api, route({ search: '#1' }), { limit: 1, max_bytes: 512 });
+      assert.deepEqual(result.items.map(row => row.id), [7, 6, 1]);
+      assert.deepEqual(result.page.counts, categories(records.filter(row => [1, 6, 7].includes(row.id))));
+      assert.deepEqual(await ids({ search: '"#10"' }), [10, 7]);
+      assert.deepEqual(await ids({ search: '#001' }), [1]);
+      assert.deepEqual(await ids({ search: 'id:1' }), [1]);
+      assert.deepEqual(await ids({ search: '#1 AND NOT task:"#1"' }), [6, 1]);
+      assert.deepEqual(await ids({ search: '#1', category: 'idle' }), [7]);
     });
     await t.test('different fields AND, alternatives OR, and category facets precede category selection', async () => {
       const search = 'group:"Security review" provider:codex model:model-id effort:high state:paused,crashed reentrancy';

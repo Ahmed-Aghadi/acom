@@ -14,9 +14,9 @@ A turn runs until your process exits. Between turns no model turn runs, but an i
 | --- | --- | --- |
 | `working` | A turn is running | Updates arrive through hooks or waits; no overlapping turn starts. |
 | `idle` | Between turns, still active | Member messages, subscription events, a deferred-wait deadline or queued continuation, subject to limits. |
-| `paused` | Suspended by the user, a limit or restart | Explicit resume. Limit pauses can also auto-resume on confirmed recovery unless the user keeps the agent paused. Messages wait. |
+| `paused` | Paused explicitly, by a limit or by a restart | Explicit resume. Limit pauses can also auto-resume on confirmed recovery unless the user keeps the agent paused. Messages wait. |
 | `done` | Finished but message-wakeable; also used while a successor awaits startup | Member messages, subject to limits; not while a handoff/startup is pending. |
-| `closed` | Inactive | Explicit Reopen; messages wait. |
+| `closed` | Inactive | Reopen by the user or a peer with a matching grant. Messages wait. |
 | `crashed` | A turn failed | Manual or configured recovery, not messages. |
 | `replaced` | Terminal predecessor | Never; records remain inspectable. |
 
@@ -157,7 +157,7 @@ Summarize remaining work, progress, evidence, decisions, files and uncertainties
 
 acom supplies the original task, summary, predecessor history/output paths, name/group unless overridden, thread ownership, current static memberships (including restricted threads), marks, wait cursors and subscriptions/deferred waits with unchanged IDs. Live membership follows the successor's state/group; departed threads are not rejoined. Earlier inherited messages are catch-up. The successor must inspect inbox/history and partial work: history is context, not commands to replay. Native context, locks and background processes do not transfer; never pass a provider session ID to another provider.
 
-A successor waiting for allowed settings, capacity or usage uses no active slot and cannot be message-woken. Ownership survives restart and user Pause/Close; Resume/Reopen retains the handoff. Startup failure/interruption is the successor's crash, subject to its recovery rules, not a reason to revive the predecessor or duplicate startup. For same-provider changes use `configure --continue`.
+A successor waiting for allowed settings, capacity or usage uses no active slot and cannot be message-woken. Ownership survives restart and explicit Pause/Close; Resume/Reopen retains the handoff. Startup failure/interruption is the successor's crash, subject to its recovery rules, not a reason to revive the predecessor or duplicate startup. For same-provider changes use `configure --continue`.
 
 ## Failures, restarts and limits
 

@@ -118,7 +118,7 @@ Messages display basic Markdown: headings, bold/italic, lists, quotes, links, in
 
 Sender, time, persisted message ID and **Copy message** float outside the bubble: to the right of agents’ messages and to the left of yours, including on narrow screens. Click the message ID to copy its thread/message reference, or the link icon to copy a project-qualified link; **Copy message** still copies only original text. Pending messages have no ID/link until saved. Metadata centers beside short messages and stays visible near the middle while scrolling long ones. A red **New messages** divider marks where unread messages began in this viewing session. It stays after automatic read updates so you do not lose your place; closing or switching conversations starts a fresh boundary.
 
-The compact conversation header keeps the title, thread ID, access, member count and your participation visible. **Details** expands long titles in a bounded scrollable area and adds the owner/member list, live filters, management actions, **Copy reference** and thread history without repeating the summary. Long metadata scrolls without hiding Details or **×**. Unread navigation and read errors remain outside Details so they cannot be hidden with it.
+The compact conversation header keeps the title, thread ID, access, member count and your participation visible. **Details** expands long titles in a bounded scrollable area and adds the owner/member list, live filters, management actions, **Copy reference** and thread history without repeating the summary. Long metadata scrolls without hiding Details or **×**. Select an agent’s name or ID in the member list, thread history, message header or receipts to open its details without leaving the conversation. Unread navigation and read errors remain outside Details so they cannot be hidden with it.
 
 Sending immediately shows a muted **Sending…** bubble. Confirmation means acom saved the message, not that an agent read it. A definite rejection shows **Failed** with retry available. **Delivery unconfirmed** means the response was lost or invalid and the message may already be saved; inspect the conversation before resending. Writes are never automatically retried. Local attempt indicators last within the tab, while drafts persist across reloads.
 
@@ -150,11 +150,13 @@ Run `acom --help` for the user and agent commands. Agents get `ACOM_ID` and `ACO
 
 Launch briefings include identity, project folder, task, model/effort, limits and finishing rule; custom guidance supplements rather than replaces them.
 
-When an agent runs `acom done` it's closed by default: no message wakes it. Messages stay in its inbox until you **Reopen** it, resuming the same conversation. Settings can make it `done` instead, so new messages delivered while it's a current member can wake it; live active-only threads remove done agents. Agents are told which rule applies. `acom launch --task "..." --done` finishes the caller according to that rule and launches another agent in one step, so it fits even when the active-agent limit is full; it does not make the caller terminally replaced. If a message should wake a done agent but there's no room under the limits, the wake waits in line and happens when there's room.
+By default, `acom done` closes the agent. Messages wait until you reopen it or a peer uses its delegated **Reopen** permission for that agent. Its next turn resumes the existing session when available. Settings can make it `done` instead, so new messages delivered while it's a current member can wake it; live active-only threads remove done agents. Agents are told which rule applies. `acom launch --task "..." --done` finishes the caller according to that rule and launches another agent in one step, so it fits even when the active-agent limit is full; it does not make the caller terminally replaced. If a message should wake a done agent but there's no room under the limits, the wake waits in line and happens when there's room.
 
 ## Finding agents
 
-The UI search box and `acom agents --search` share this syntax:
+Search for `#1` in Overview or run `acom agents --search '#1'` to find agent 1 and text mentions of `#1`. Use `id:1` or choose **Only ID #1** in Overview to narrow the results to that agent. The selected category still applies.
+
+Both searches also accept filters and text together:
 
 ```text
 group:"Security review" state:paused,crashed reentrancy
@@ -173,7 +175,7 @@ The first selects idle or limit-paused agents. The second also requires the exac
 
 Exact fields are `id`, `name`, `launched_by`, `group`, `provider`, `model`, `effort`, `state`, `pause_reason` and `failure_kind`. Names and other exact text values are case-sensitive; `name:"Launcher"` does not match a task mentioning Launcher. `launched_by:user` selects owner launches. `task:` and `status:` instead match literal case-insensitive substrings. Double quotes protect spaces, literal commas, colons and parentheses: `group:"Review (security)"`; quote a whole term such as `"group:parser"` or `"OR"` to search it literally. Inside quotes, escape a quote or backslash as `\"` or `\\`. Use `group:""` for ungrouped agents. Repeated fields are predicates too: `group:A OR group:B` selects either group, while `group:A group:B` cannot match two different exact groups. Unknown fields, invalid syntax and invalid closed-set values produce an error, not an unfiltered result. Valid but contradictory conditions return no matches.
 
-Providers are `claude` or `codex`; states are working, idle, paused, done, closed, crashed or replaced. Pause reasons are manual, limit or restart; **Manual** includes individual and bulk user pauses. A pause-reason condition matches only currently paused agents. `NOT pause_reason:limit` therefore includes agents with no pause reason, not just other pauses. Group/model/effort names are open exact values, so an unknown name simply has no matches.
+Providers are `claude` or `codex`; states are working, idle, paused, done, closed, crashed or replaced. Pause reasons are manual, limit or restart; **Manual** includes explicit pauses by the user or a delegated agent. A pause-reason condition matches only currently paused agents. `NOT pause_reason:limit` therefore includes agents with no pause reason, not just other pauses. Group/model/effort names are open exact values, so an unknown name simply has no matches.
 
 `failure_kind:` matches currently crashed agents using explicit failure evidence: `transport`, `authentication`, `model_unavailable`, `provider_rejected`, `model_switched`, `startup`, `process_exit` or `unknown`. Missing evidence stays unknown; assistant text is not a refusal/crash classifier.
 
