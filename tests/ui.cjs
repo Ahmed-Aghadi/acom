@@ -8243,3 +8243,15 @@ test('startup hold can be released before any project has been added', async () 
   await all.click();await all.waitFor({state:'hidden'});
   assert.deepEqual(data.requests.map(r=>[r.url,r.body]),[['/release-hold',{}]]);
 }));
+
+test('manual pause badges and details identify the recorded actor', async () => fixture(async (page,data) => {
+  data.agents = ['agent 1','user',null,'user (via agent 4)',null].map((paused_by,i) => ({
+    id:i+1,project:projectId(1),name:`Worker ${i+1}`,state:'paused',pause_reason:i===4?'limit':'user',paused_by,
+  }));
+  await manualPolling(page); await reloadPage(page);
+  const badge = page.locator('#agents .agent-name .pill');
+  assert.deepEqual(await badge.allTextContents(), ['paused · limit','Paused on your behalf','Paused manually','Paused by you','Paused by agent #1']);
+  await page.locator('#agents [data-action=details][data-id="1"]').click();
+  await page.waitForFunction(()=>document.querySelector('#agent-field-paused_by')?.textContent==='agent #1');
+  assert.equal(await page.locator('#agent-field-pause_reason').textContent(),'manual');
+}));

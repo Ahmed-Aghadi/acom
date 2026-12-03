@@ -148,12 +148,12 @@ test('keep-paused holds one agent through recovery and preserves queued work',()
   assert.equal((await api(`/p/${second.id}/agents/1/keep-paused`,{})).status,404);
   db.exec("CREATE TRIGGER reject_hold_log BEFORE INSERT ON activity WHEN NEW.what LIKE 'kept agent%' BEGIN SELECT RAISE(ABORT,'hold audit failed'); END;");
   assert.equal((await api(route(1),{})).status,500);
-  assert.equal(db.prepare('SELECT pause_reason FROM agents WHERE id=1').get().pause_reason,'limit');
+  assert.deepEqual({...db.prepare('SELECT pause_reason,paused_by FROM agents WHERE id=1').get()},{pause_reason:'limit',paused_by:null});
   db.exec('DROP TRIGGER reject_hold_log');
   const result=await ok(scoped(['--json','keep-paused','1']));
   assert.deepEqual(result,{id:1,state:'paused',pause_reason:'user'});
-  assert.deepEqual({...db.prepare('SELECT state,pause_reason,pause_from,paused_at FROM agents WHERE id=1').get()},
-    {state:'paused',pause_reason:'user',pause_from:'idle',paused_at:123});
+  assert.deepEqual({...db.prepare('SELECT state,pause_reason,pause_from,paused_at,paused_by FROM agents WHERE id=1').get()},
+    {state:'paused',pause_reason:'user',pause_from:'idle',paused_at:123,paused_by:'user'});
   assert.equal(db.prepare('SELECT win FROM agent_quota_blocks WHERE agent_id=1').get().win,'limit');
   assert.equal((await api(route(1),{})).status,409);
   assert.equal(db.prepare("SELECT count(*) n FROM events WHERE agent=1 AND kind='agent.pause-held' AND actor='user'").get().n,1);

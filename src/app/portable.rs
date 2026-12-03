@@ -258,7 +258,7 @@ pub(crate) fn prepare_import(
         ],
     )?;
     transaction.execute_batch("UPDATE agents SET pid=NULL,session_id=NULL,session_started=0,wake_queued_at=NULL,wake_why=NULL;
-        UPDATE agents SET pause_from='working',pause_reason='manual',paused_at=unixepoch(),state='paused',rest='idle',done_req=0,problem='Imported snapshot; native conversation is not resumed automatically' WHERE state IN ('working','idle','paused');
+        UPDATE agents SET paused_by=NULL,pause_from='working',pause_reason='manual',paused_at=unixepoch(),state='paused',rest='idle',done_req=0,problem='Imported snapshot; native conversation is not resumed automatically' WHERE state IN ('working','idle','paused');
         UPDATE locks SET holder=NULL,acquired_at=NULL,expires_at=NULL;
         UPDATE agent_retries SET handled=1,blocked='Imported snapshot; recovery is suspended until an explicit owner action';
         DELETE FROM agent_continuations; DELETE FROM agent_handoffs; DELETE FROM agent_starts;
@@ -311,6 +311,23 @@ mod tests {
         let error = validate_state(&path).unwrap_err();
         assert_eq!(error.0, 400);
         assert!(error.1.contains("schema differs"));
+    }
+
+    #[test]
+    fn existing_manual_pauses_have_no_invented_actor_after_upgrade() {
+        let stage = crate::archive::Stage::new(&std::env::temp_dir()).unwrap();
+        let path = stage.0.join("acom.db");
+        let old = Connection::open(&path).unwrap();
+        old.execute_batch(&SCHEMA.replace(", paused_by TEXT", ""))
+            .unwrap();
+        old.execute_batch("CREATE TRIGGER view_agents_UPDATE AFTER UPDATE ON agents BEGIN SELECT 1; END;
+            INSERT INTO projects(id,path,name,created_at) VALUES(1,'/example','Example',0);
+            INSERT INTO agents(id,project,name,task,harness,model,effort,state,pause_reason,launched_by,launched_at)
+            VALUES(1,1,'Worker','task','codex','synthetic','medium','paused','user',0,0);").unwrap();
+        drop(old);
+        let app = App::open(stage.0.clone(), "http://localhost:1".into()).unwrap();
+        assert_eq!(app.agent_view(1).unwrap()["paused_by"], Value::Null);
+        validate_state(&path).unwrap();
     }
 
     #[test]

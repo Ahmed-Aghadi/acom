@@ -672,7 +672,7 @@ CREATE TABLE IF NOT EXISTS agents (
   pause_reason TEXT, pause_from TEXT, paused_at INTEGER, done_req INTEGER NOT NULL DEFAULT 0,
   context_warned INTEGER NOT NULL DEFAULT 0,
   turns INTEGER NOT NULL DEFAULT 0, ended_at INTEGER, wake_queued_at INTEGER, wake_why TEXT,
-  session_started INTEGER NOT NULL DEFAULT 0, seen_model TEXT, problem TEXT);
+  session_started INTEGER NOT NULL DEFAULT 0, seen_model TEXT, problem TEXT, paused_by TEXT);
 CREATE TABLE IF NOT EXISTS threads (id INTEGER PRIMARY KEY, project INTEGER NOT NULL, title TEXT NOT NULL, created_by INTEGER NOT NULL, created_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS thread_access (thread_id INTEGER PRIMARY KEY, private INTEGER NOT NULL CHECK(private IN (0,1)), joinable INTEGER NOT NULL CHECK(joinable IN (0,1)));
 CREATE TABLE IF NOT EXISTS closed_threads (thread_id INTEGER PRIMARY KEY);
@@ -830,6 +830,15 @@ PRAGMA user_version=2;
 // Revision counters participate in the same SQLite transaction as their rows,
 // including external writes. No-op updates do not invalidate a snapshot.
 fn initialize_views(db: &Connection) -> R<()> {
+    if !db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('agents') WHERE name='paused_by')",
+        [],
+        |r| r.get::<_, bool>(0),
+    )? {
+        let transaction = db.unchecked_transaction()?;
+        transaction.execute_batch("ALTER TABLE agents ADD COLUMN paused_by TEXT; DROP TRIGGER IF EXISTS view_agents_UPDATE;")?;
+        transaction.commit()?;
+    }
     db.execute_batch(controls::SCHEMA)?;
     accounts::initialize(db, None)?;
     db.execute_batch(subscriptions::SCHEMA)?;
@@ -2181,7 +2190,7 @@ impl App {
             st.atomic(|st| {
                 Self::cancel_followups(st,id,"the server restarted during the turn")?;
                 st.db.execute(
-                    "UPDATE agents SET state='paused', pause_reason='restart', pause_from='working', paused_at=?2 WHERE id=?1",
+                    "UPDATE agents SET state='paused', paused_by=NULL, pause_reason='restart', pause_from='working', paused_at=?2 WHERE id=?1",
                     params![id, now()],
                 )?;
                 tokens::finish(st, id)?;
@@ -2745,7 +2754,7 @@ impl App {
             // exit must still become a restart pause, not idle or a crash.
             st.atomic(|st| {
                 Self::cancel_followups(st, id, "the server stopped during the turn")?;
-                st.db.execute("UPDATE agents SET state='paused',pause_reason='restart',pause_from='working',paused_at=?2,pid=NULL WHERE id=?1",params![id,now()])?;
+                st.db.execute("UPDATE agents SET state='paused',paused_by=NULL,pause_reason='restart',pause_from='working',paused_at=?2,pid=NULL WHERE id=?1",params![id,now()])?;
                 tokens::finish(st, id)?;
                 st.log_for(id,"acom",&format!("paused agent {id}: the server stopped during its turn"))?;
                 Ok(())
@@ -2870,8 +2879,8 @@ impl App {
         self.lock().atomic(|st| {
             let a = st.agent(id)?;
             if st.db.execute(
-                "UPDATE agents SET pause_reason='user' WHERE id=?1 AND state='paused' AND pause_reason='limit'",
-                [id],
+                "UPDATE agents SET pause_reason='user',paused_by=?2 WHERE id=?1 AND state='paused' AND pause_reason='limit'",
+                params![id, by],
             )? == 0 {
                 return Err(conflict(format!("agent {id} is not paused by a usage limit")));
             }
@@ -2913,8 +2922,8 @@ impl App {
               Self::cancel_followups(st, id, "the agent was paused")?;
           }
           st.db.execute(
-            "UPDATE agents SET state='paused', pause_reason=?2, pause_from=?3, paused_at=?4 WHERE id=?1",
-            params![id, reason, a.state, now()],
+            "UPDATE agents SET state='paused', pause_reason=?2, pause_from=?3, paused_at=?4, paused_by=?5 WHERE id=?1",
+            params![id, reason, a.state, now(), matches!(reason, "user" | "all").then_some(by)],
           )?;
           if matches!(reason, "user" | "all") {
               st.log_for(id, by, &format!("paused agent {id}"))?;
@@ -3121,7 +3130,7 @@ impl App {
         st.db
             .execute("DELETE FROM agent_quota_blocks WHERE agent_id=?1", [id])?;
         st.db.execute(
-            "UPDATE agents SET pause_reason=NULL, pause_from=NULL, paused_at=NULL, problem=NULL, seen_model=NULL,done_req=0,rest='idle' WHERE id=?1",
+            "UPDATE agents SET pause_reason=NULL, paused_by=NULL, pause_from=NULL, paused_at=NULL, problem=NULL, seen_model=NULL,done_req=0,rest='idle' WHERE id=?1",
             [id],
         )?;
         st.log_for(id, by, &format!("resumed agent {id}"))?;
@@ -3295,7 +3304,7 @@ impl App {
             for row in ids {
                 let id = row["id"].as_i64().unwrap();
                 Self::cancel_followups(st, id, "the server stopped during the turn")?;
-                st.db.execute("UPDATE agents SET state='paused',pause_reason='restart',pause_from='working',paused_at=?2 WHERE id=?1", params![id,now()])?;
+                st.db.execute("UPDATE agents SET state='paused',paused_by=NULL,pause_reason='restart',pause_from='working',paused_at=?2 WHERE id=?1", params![id,now()])?;
                 st.log_for(id,"acom",&format!("paused agent {id}: the server stopped during its turn"))?;
             }
             Ok(())
@@ -3350,7 +3359,7 @@ impl App {
         st.atomic(|st| {
             Self::cancel_followups(st, id, "the agent was closed")?;
             st.db.execute("DELETE FROM agent_quota_blocks WHERE agent_id=?1", [id])?;
-            st.db.execute("UPDATE agents SET pause_reason=NULL, pause_from=NULL, paused_at=NULL, rest='idle' WHERE id=?1", [id])?;
+            st.db.execute("UPDATE agents SET pause_reason=NULL, paused_by=NULL, pause_from=NULL, paused_at=NULL, rest='idle' WHERE id=?1", [id])?;
             st.set_state(id, "closed")?;
             st.log_for(id, by, &format!("closed agent {id}"))?;
             controls::audit(st, guard, id, "close", &a.state)?;
@@ -6550,7 +6559,7 @@ impl App {
         let sql=format!("SELECT id,project,name,grp \"group\",harness,model,effort,state,status_text status,substr(task,1,400) task_preview,
           substr(problem,1,400) problem_preview,problem IS NOT NULL has_problem,
           (state='crashed' AND EXISTS(SELECT 1 FROM agent_failures f WHERE f.agent_id=id AND json_extract(f.details,'$.kind')='model_unavailable')) model_unavailable,launched_by,launched_at,
-          pause_reason,paused_at,done_req,turns,ended_at,wake_queued_at,wake_why wake_reason
+          pause_reason,paused_by,paused_at,done_req,turns,ended_at,wake_queued_at,wake_why wake_reason
           FROM ({}) WHERE {predicate}", Self::agent_source(st, &condition));
         let mut page = self.select_page(
             st,
@@ -7267,7 +7276,7 @@ impl App {
         let mut v = rows(
             &st.db,
             "SELECT id, project, name, grp \"group\", task, harness, model, effort, state, status_text status,
-                    session_id session, launched_by, launched_at, pause_reason, paused_at, done_req,
+                    session_id session, launched_by, launched_at, pause_reason, paused_by, paused_at, done_req,
                     turns, ended_at, wake_queued_at,
                     wake_why wake_reason, problem
              FROM agents WHERE (?1 IS NULL OR project=?1) AND (?2 IS NULL OR grp=?2) ORDER BY id",
@@ -7295,7 +7304,7 @@ impl App {
             return Err(bad("agent is in another project"));
         }
         let mut a = rows(&st.db,"SELECT id,project,name,grp \"group\",task,harness,model,effort,state,status_text status,
-            session_id session,launched_by,launched_at,pause_reason,paused_at,done_req,
+            session_id session,launched_by,launched_at,pause_reason,paused_by,paused_at,done_req,
             turns,ended_at,wake_queued_at,wake_why wake_reason,problem FROM agents WHERE id=?1",[id])?.remove(0);
         tokens::attach(&st, &mut a)?;
         a["failure"] = if a["state"] == "crashed" || a["state"] == "replaced" {
@@ -8536,7 +8545,9 @@ mod tests {
             }
             drop(app.wait_stopped(app.lock(), &[1, 2]));
             assert_eq!(lock(&app.lock(), "schema"), (None, None));
+            assert_eq!(app.agent_view(1).unwrap()["paused_by"], "user");
             app.resume(1, "user").unwrap();
+            assert!(app.agent_view(1).unwrap()["paused_by"].is_null());
             assert_eq!(app.lock().agent(1).unwrap().state, "idle");
             assert_eq!(lock(&app.lock(), "schema"), (None, None));
         }

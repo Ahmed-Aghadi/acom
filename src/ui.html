@@ -1956,6 +1956,20 @@
       }
       return '';
     }
+    function manualPause(a) {
+      return a.state === 'paused' && ['user','all','manual'].includes(a.pause_reason);
+    }
+    function pauseActor(actor) {
+      if (actor === 'user') return 'you';
+      return typeof actor === 'string' ? actor.replace(/^user \(via /, 'you (via ').replace(/\bagent (\d+)\b/g, 'agent #$1') : '';
+    }
+    function agentStateLabel(a) {
+      if (a.state !== 'paused' || !a.pause_reason) return a.state;
+      if (!manualPause(a)) return `paused · ${a.pause_reason}`;
+      const actor = pauseActor(a.paused_by);
+      if (actor.startsWith('you (via ')) return 'Paused on your behalf';
+      return actor ? `Paused by ${actor}` : 'Paused manually';
+    }
     function agentRow(a) {
       const replacement = replacementSummary(a), starting = a.replacement_start || a.replacement_start_pending;
       const stopping = a.stopping ? '<span data-part="stopping-label" class="pill waiting">Stopping</span><div data-part="stopping-reason" class="meta">Stopping processes before releasing locks.</div>' : '';
@@ -1979,7 +1993,7 @@
       const problem = a.has_problem || problemText ? `<div data-part="problem" class="problem">${a.state === 'replaced' ? 'Previous crash' : unavailable ? 'Model unavailable' : a.pause_reason === 'limit' ? 'Usage limit' : a.state === 'crashed' ? 'Crashed' : 'Problem'}: ${esc(problemText || 'See Details')}</div>` : '';
       const recovery = !starting && a.pause_reason === 'limit' ? `<div class="meta wait-reason">${state.startupHold?.project_held ? 'Startup hold is active in this project.' : state.settings?.auto_resume ? 'Auto-resume is on: waiting for confirmed usage and an active slot.' : 'Auto-resume is off: resume manually when ready.'}</div>` : '';
       return `<div class="agent" data-agent="${a.id}">
-        <div data-part="identity"><div class="agent-name"><span>${esc(a.name)}</span><span class="pill ${starting && a.state === 'done' ? 'waiting' : esc(a.state)}">${starting && a.state === 'done' ? 'queued' : esc(a.state)}${a.state === 'paused' && a.pause_reason ? ` · ${esc(a.pause_reason)}` : ''}</span>${queued}</div><div class="meta">#${a.id} · ${esc(a.harness)} / ${esc(a.model)} / ${esc(a.effort)}</div></div>
+        <div data-part="identity"><div class="agent-name"><span>${esc(a.name)}</span><span class="pill ${starting && a.state === 'done' ? 'waiting' : esc(a.state)}">${starting && a.state === 'done' ? 'queued' : esc(agentStateLabel(a))}</span>${queued}</div><div class="meta">#${a.id} · ${esc(a.harness)} / ${esc(a.model)} / ${esc(a.effort)}</div></div>
         <div data-part="body"><div data-part="task" class="meta agent-task" title="${esc(`${a.status ? 'Status' : 'Task'}: ${a.status || task}`)}"><span class="agent-task-label">${a.status ? 'Status' : 'Task'}: </span>${esc(a.status || task)}</div><div data-part="notices">${stopping}${waiting}${diagnostics}${replacement}${problem}${recovery}${waitReason}</div><div data-part="context" class="meta">context ${tokenCount(a.context)} · ${fmt(a.turns)} turns</div>${agentTokenSummary(a)}<div data-part="launch" class="meta">launched by ${who(a.launched_by)} at ${when(a.launched_at)}</div></div>
         <div data-part="buttons" class="agent-buttons"><button class="small" data-action="details" data-id="${a.id}">Details</button>${buttons}${hold}${close}</div>
       </div>`;
@@ -2691,10 +2705,10 @@
         }
         setText($('#agent-title'), `${a.name || 'Agent'} · #${a.id}`);
         $('#agent-dialog').dataset.agentState=a.state;
-        setText($('#agent-identity'),[a.state,a.harness,a.running_configuration?.model||a.model].filter(Boolean).join(' · '));
-        const display = (key, value) => key === 'launched_by' ? who(value) : key.endsWith('_at') ? when(value) : value ?? '—';
-        const fieldOrder=['state','status','status_text','task','group','harness','problem','subscription_start_error','failure_kind','pause_reason','launched_by','launched_at','paused_at','ended_at','wake_queued_at','wake_reason','last_output_at','turns','context','context_tokens','context_updated_at','model','effort','limits','id','name','project','project_name','project_path','session','session_id','pid','conversation_history','output_log','raw_log'];
-        const fields = Object.entries(a).filter(([k,v]) => fieldOrder.includes(k) && (!['problem','subscription_start_error','failure_kind','pause_reason','paused_at','ended_at','wake_queued_at','wake_reason'].includes(k) || v!=null&&v!=='') && !Array.isArray(v) && (v == null || typeof v !== 'object')).sort(([a],[b])=>fieldOrder.indexOf(a)-fieldOrder.indexOf(b)).map(([key,value]) => ({key,label:['model','effort'].includes(key) ? `next-turn ${key}` : key.replaceAll('_',' '),content:esc(display(key, value))}));
+        setText($('#agent-identity'),[agentStateLabel(a),a.harness,a.running_configuration?.model||a.model].filter(Boolean).join(' · '));
+        const display = (key, value) => key === 'paused_by' ? pauseActor(value) : key === 'pause_reason' && manualPause(a) ? 'manual' : key === 'launched_by' ? who(value) : key.endsWith('_at') ? when(value) : value ?? '—';
+        const fieldOrder=['state','status','status_text','task','group','harness','problem','subscription_start_error','failure_kind','pause_reason','paused_by','launched_by','launched_at','paused_at','ended_at','wake_queued_at','wake_reason','last_output_at','turns','context','context_tokens','context_updated_at','model','effort','limits','id','name','project','project_name','project_path','session','session_id','pid','conversation_history','output_log','raw_log'];
+        const fields = Object.entries(a).filter(([k,v]) => fieldOrder.includes(k) && (!['problem','subscription_start_error','failure_kind','pause_reason','paused_by','paused_at','ended_at','wake_queued_at','wake_reason'].includes(k) || v!=null&&v!=='') && !Array.isArray(v) && (v == null || typeof v !== 'object')).sort(([a],[b])=>fieldOrder.indexOf(a)-fieldOrder.indexOf(b)).map(([key,value]) => ({key,label:['model','effort'].includes(key) ? `next-turn ${key}` : key.replaceAll('_',' '),content:esc(display(key, value))}));
         fields.push({key:'token_usage',label:'Token usage',content:tokenUsageState(a)}, {key:'total_tokens',label:'Total tokens',content:tokenTotal(a)}, ...[['fresh_in','Fresh input'],['cache_write','Cache writes'],['cache_read','Cache reads'],['output','Output']].map(([key,label]) => ({key,label,content:tokenField(a,key,label)})));
         if (a.waiting) fields.push({key:'waiting',label:'waiting',content:waitingDescription(a)});
         const subscriptions = a.subscriptions || {active:0,pending:0};

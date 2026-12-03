@@ -88,7 +88,7 @@ async function fixture(run) {
     };
     grant();
     await reset();
-    await run({ api, cli, execute, db, grant, reset, state, snapshot });
+    await run({ api, cli, execute, db, grant, reset, state, snapshot, projectUrl: base + "/p/" + project.id });
   } finally {
     db?.close();
     if (server.exitCode === null) {
@@ -101,6 +101,21 @@ async function fixture(run) {
     fs.rmSync(root, { recursive: true, force: true });
   }
 }
+
+test('delegated pause records the controller on the current agent', async () => fixture(async ({execute, db, projectUrl}) => {
+  db.prepare('UPDATE control_grants SET grants=? WHERE agent=1').run(JSON.stringify([{action:'pause',scope:'project',states:['idle']}]));
+  const result = await execute(['pause','--agents','3']);
+  assert.equal(result.value.results[0].outcome, 'applied');
+  const detail = async () => (await fetch(projectUrl + '/agents/3')).json();
+  const paused = await detail();
+  assert.equal(paused.paused_by, 'agent 1');
+  assert.equal(paused.pause_reason, 'user');
+  const page = await (await fetch(projectUrl + '/agents?pause_reason=manual')).json();
+  assert.equal(page.items.find(item => item.id === 3).paused_by, 'agent 1');
+  const resume = await fetch(projectUrl + '/agents/3/resume', {method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
+  assert.ok(resume.ok);
+  assert.equal((await detail()).paused_by, null);
+}));
 
 test('control optional flags work through the real CLI and server', async () => fixture(async ({ execute, reset, state }) => {
   for (const options of [
