@@ -93,7 +93,7 @@ Initial grants are optional and saved before the agent starts. `watch` observes 
 ## Limits and recovery
 
 - Set project-level concurrency, subscription-usage and context limits. Soft limits warn; configured hard limits act. Account usage is shared, but each project applies its own thresholds.
-- Start with `acom serve --hold` to inspect projects before agents can run. Release the hold for one project or all projects from the banner. Manual pauses stay in effect.
+- Start with `acom serve --hold` to inspect projects before agents can run. Leave the server running and release the hold from the **Startup hold** banner or a second terminal. Run `acom release-hold --current-project` from one project's folder, or `acom release-hold` for all projects. Manual pauses stay in effect.
 - Choose **Keep paused** on a limit-paused agent to hold it through usage recovery. Resume it when ready.
 - Configure same-model crash retries and replacement models, including cross-provider recovery. Recognized provider quota interruptions use usage recovery rather than crash replacement.
 - **Pause project** and **Resume project** affect the current project. Global controls are under **All projects**. Agent-list filters never narrow those actions.

@@ -329,7 +329,14 @@ Before upgrading an older running instance, pause or stop its agents through the
 
 Start with `acom serve --hold` to open the UI and keep monitoring usage while all projects’ agent starts are held. Messages queue and agents keep their pause reasons. Use **Keep paused** on individual limit-paused agents you want to hold past recovery.
 
-Release a project from the banner or run `acom release-hold --current-project` in its folder (`--project UUID` also selects a project). To release all projects, run `acom release-hold` or use the banner’s all-projects action. Releasing allows normal starts under each project's settings. Manual and restart pauses still need an explicit resume. While a project is held, explicit attempts to launch, resume or reopen an agent also require release first.
+Leave the server running. Use the **Startup hold** banner or run the corresponding command in a second terminal.
+
+| Scope | In the UI | In a second terminal |
+|---|---|---|
+| One project | Select the project and click **Allow starts in this project** | Run `acom release-hold --current-project` in its folder, or `acom --project UUID release-hold` from anywhere |
+| All projects | Click **Allow starts in all projects** | Run `acom release-hold` from any folder |
+
+Releasing allows normal starts under each project's settings. Manual and restart pauses still need an explicit resume. While a project is held, explicit attempts to launch, resume or reopen an agent also require release first.
 
 Global **Resume all** and **Resume restart-paused** skip held projects. A plain `acom serve` preserves the hold and any projects you already released. New or imported projects are held until individually released or the installation hold is lifted. Starting again with `--hold` holds every project again.
 
