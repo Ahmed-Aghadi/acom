@@ -18,6 +18,8 @@ const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS workspace_identity(
 CREATE TABLE IF NOT EXISTS workspace_projects(
   id TEXT PRIMARY KEY,path TEXT NOT NULL UNIQUE,name TEXT NOT NULL,
   created_at INTEGER NOT NULL,source_instance TEXT NOT NULL,imported_at INTEGER);
+CREATE TABLE IF NOT EXISTS workspace_start_hold(id INTEGER PRIMARY KEY CHECK(id=1));
+CREATE TABLE IF NOT EXISTS workspace_allowed_starts(project TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS workspace_removals(
   project TEXT PRIMARY KEY,original_path TEXT NOT NULL,trash_path TEXT NOT NULL,
   requested_at INTEGER NOT NULL,actor TEXT NOT NULL);
@@ -51,6 +53,12 @@ struct Project {
     imported_at: Option<i64>,
 }
 
+#[derive(Serialize)]
+pub struct StartupHold {
+    pub active: bool,
+    pub project_held: bool,
+}
+
 pub struct Workspace {
     pub home: PathBuf,
     pub url: String,
@@ -62,7 +70,12 @@ pub struct Workspace {
 }
 
 impl Workspace {
+    #[cfg(test)]
     pub fn open(home: PathBuf, url: String) -> R<Arc<Self>> {
+        Self::open_with_hold(home, url, false)
+    }
+
+    pub fn open_with_hold(home: PathBuf, url: String, hold: bool) -> R<Arc<Self>> {
         prepare_layout(&home)?;
         let home = fs::canonicalize(home).map_err(io_error)?;
         let url = url.trim_end_matches('/').to_owned();
@@ -75,6 +88,17 @@ impl Workspace {
         let instance_id = {
             let st = global.lock();
             st.db.execute_batch(SCHEMA)?;
+            if hold {
+                let transaction = st.db.unchecked_transaction()?;
+                transaction.execute("INSERT OR IGNORE INTO workspace_start_hold VALUES(1)", [])?;
+                transaction.execute("DELETE FROM workspace_allowed_starts", [])?;
+                st.log(
+                    None,
+                    "user",
+                    "started server with agent starts held for all projects",
+                )?;
+                transaction.commit()?;
+            }
             st.db.execute("DELETE FROM global.shared_lock_queue", [])?;
             let saved = st
                 .db
@@ -127,12 +151,7 @@ impl Workspace {
                 )));
             }
             let reconcile_started = now();
-            let engine = App::open_shared(
-                directory,
-                workspace.engine_url(&project.id),
-                &shared,
-                workspace.global.project_names.clone(),
-            )?;
+            let engine = workspace.open_engine(&project.id, directory)?;
             let (name, path) = engine.lock().project(1)?;
             if name != project.name || path != project.path {
                 return Err(conflict(format!(
@@ -227,6 +246,66 @@ impl Workspace {
                 id:row.get(0)?,path:row.get(1)?,name:row.get(2)?,created_at:row.get(3)?,source_instance:row.get(4)?,imported_at:row.get(5)?,
             }),
         ).optional()?.ok_or_else(||not_found(format!("no project {id}")))
+    }
+
+    fn open_engine(&self, id: &str, directory: PathBuf) -> R<Arc<App>> {
+        let engine = App::open_shared(
+            directory,
+            self.engine_url(id),
+            &self.home.join("global/shared.db"),
+            self.global.project_names.clone(),
+        )?;
+        engine.lock().starts_held = self.startup_hold(Some(id))?.project_held;
+        Ok(engine)
+    }
+
+    pub fn startup_hold(&self, project: Option<&str>) -> R<StartupHold> {
+        Ok(self.global.lock().db.query_row(
+            "SELECT active, active AND ?1 IS NOT NULL AND NOT EXISTS
+             (SELECT 1 FROM workspace_allowed_starts WHERE project=?1)
+             FROM (SELECT EXISTS(SELECT 1 FROM workspace_start_hold) AS active)",
+            [project],
+            |row| {
+                Ok(StartupHold {
+                    active: row.get(0)?,
+                    project_held: row.get(1)?,
+                })
+            },
+        )?)
+    }
+
+    pub fn release_hold(&self, project: Option<&str>, by: &str) -> R<StartupHold> {
+        let _lifecycle = self.lifecycle();
+        self.require_running()?;
+        let target = project.map(|id| self.lookup(id)).transpose()?;
+        let state = self.startup_hold(project)?;
+        if !state.active || (project.is_some() && !state.project_held) {
+            return Ok(state);
+        }
+        {
+            let st = self.global.lock();
+            let transaction = st.db.unchecked_transaction()?;
+            if let Some(id) = project {
+                transaction.execute("INSERT INTO workspace_allowed_starts VALUES(?)", [id])?;
+                st.log(None, by, &format!("released startup hold for project {id}"))?;
+            } else {
+                transaction.execute("DELETE FROM workspace_start_hold", [])?;
+                transaction.execute("DELETE FROM workspace_allowed_starts", [])?;
+                st.log(None, by, "released startup hold for all projects")?;
+            }
+            transaction.commit()?;
+        }
+        if let Some(engine) = target {
+            engine.lock().starts_held = false;
+        } else {
+            for (_, engine) in self.engines() {
+                engine.lock().starts_held = false;
+            }
+        }
+        Ok(StartupHold {
+            active: project.is_some(),
+            project_held: false,
+        })
     }
 
     fn publish_engine(&self, project: &Project, engine: Arc<App>) {
@@ -393,12 +472,7 @@ impl Workspace {
         }
         let (id, directory) = self.reserve_directory()?;
         let initialized = (|| {
-            let engine = App::open_shared(
-                directory.clone(),
-                self.engine_url(&id),
-                &self.home.join("global/shared.db"),
-                self.global.project_names.clone(),
-            )?;
+            let engine = self.open_engine(&id, directory.clone())?;
             // A new project's subscriptions must not replay account events from
             // before the project existed. Existing engines retain their cursor.
             engine.lock().db.execute("UPDATE account_cursor SET event_id=(SELECT coalesce(max(id),0) FROM global.account_events) WHERE id=1",[])?;
@@ -644,6 +718,7 @@ impl Workspace {
     fn finish_removal(&self, id: &str, path: &str, trash: &Path, by: &str) -> R<()> {
         let st = self.global.lock();
         let transaction = st.db.unchecked_transaction()?;
+        transaction.execute("DELETE FROM workspace_allowed_starts WHERE project=?", [id])?;
         transaction.execute("DELETE FROM workspace_projects WHERE id=?", [id])?;
         transaction.execute("DELETE FROM global.config_uses WHERE project=?", [id])?;
         transaction.execute("UPDATE global.shared_locks SET projects=(SELECT json_group_array(value) FROM json_each(projects) WHERE value<>?1)
@@ -721,12 +796,10 @@ impl Workspace {
         let mut resume = 0_i64;
         let mut restart = 0_i64;
         for (_, engine) in engines {
-            let counts:(i64,i64,i64)=engine.lock().db.query_row(
-                "SELECT coalesce(sum(state IN ('working','idle','done')),0),coalesce(sum(state='paused'),0),coalesce(sum(state='paused' AND pause_reason='restart'),0) FROM agents",[],|row|Ok((row.get(0)?,row.get(1)?,row.get(2)?)),
-            )?;
-            pause += counts.0;
-            resume += counts.1;
-            restart += counts.2;
+            let counts = App::action_counts(&engine.lock(), Some(1))?;
+            pause += counts["pause_eligible"].as_i64().unwrap();
+            resume += counts["resume_eligible"].as_i64().unwrap();
+            restart += counts["restart_paused"].as_i64().unwrap();
         }
         Ok(json!({"pause_eligible":pause,"resume_eligible":resume,"restart_paused":restart}))
     }
@@ -743,6 +816,15 @@ impl Workspace {
         let mut results = Vec::new();
         let mut errors = Vec::new();
         for (id, engine) in self.targets(project)? {
+            if action != "pause" && engine.lock().starts_held {
+                if project.is_some() {
+                    return Err(conflict(
+                        "allow starts in this project before resuming agents",
+                    ));
+                }
+                results.push(json!({"project":id,"ids":[],"warnings":["Skipped because agent starts are held"]}));
+                continue;
+            }
             let outcome = match action {
                 "pause" => engine.pause_all(Some(1), by).map(|ids| json!({"ids":ids})),
                 "resume" => engine.resume_all(Some(1), by).map(|ids| json!({"ids":ids})),
@@ -960,6 +1042,91 @@ mod tests {
 
     fn insert_idle(engine: &App) {
         engine.lock().db.execute("INSERT INTO agents(id,project,name,task,harness,model,effort,state,launched_by,launched_at) VALUES(1,1,'worker','synthetic task','claude','claude-opus-5-5','medium','idle',0,0)",[]).unwrap();
+    }
+
+    #[test]
+    fn startup_hold_survives_restarts_and_respects_project_and_manual_pauses() {
+        let fixture = Fixture::new();
+        let open_held = || {
+            Workspace::open_with_hold(fixture.home(), "http://127.0.0.1:0".into(), true).unwrap()
+        };
+        let state = |ws: &Workspace, id: &str| -> (String, Option<String>) {
+            ws.lookup(id)
+                .unwrap()
+                .lock()
+                .db
+                .query_row(
+                    "SELECT state,pause_reason FROM agents WHERE id=1",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .unwrap()
+        };
+        let paused = ("paused".into(), Some("limit".into()));
+        let manual = ("paused".into(), Some("user".into()));
+        let idle = ("idle".into(), None);
+        let ws = fixture.open();
+        let ids: Vec<_> = ["first", "second", "keep-paused"].into_iter().map(|name| {
+            let project = ws.add(&fixture.project(name), "user").unwrap();
+            let engine = ws.lookup(id(&project)).unwrap();
+            insert_idle(&engine);
+            engine.lock().db.execute("UPDATE agents SET state='paused', pause_reason='limit', pause_from='idle', paused_at=1", []).unwrap();
+            id(&project).to_owned()
+        }).collect();
+        ws.shutdown().unwrap();
+        drop(ws);
+        let ws = open_held();
+        ws.global
+            .record_usage("claude", "five_hour", 5.0, None)
+            .unwrap();
+        ws.tick().unwrap();
+        for id in &ids {
+            assert_eq!(state(&ws, id), paused);
+        }
+        assert_eq!(ws.action_counts(None).unwrap()["resume_eligible"], 0);
+        assert!(ws.resume_all(Some(&ids[1]), "user").is_err());
+        let bulk = ws.resume_all(None, "user").unwrap();
+        assert_eq!(bulk["counts"], json!({"ids":0,"errors":0,"warnings":3}));
+        ws.lookup(&ids[2]).unwrap().keep_paused(1, "user").unwrap();
+        // Persistence failure must leave the scheduler held, even on its next tick.
+        ws.global.lock().db.execute_batch("CREATE TEMP TRIGGER reject_allow BEFORE INSERT ON workspace_allowed_starts BEGIN SELECT RAISE(ABORT,'fixture'); END;").unwrap();
+        assert!(ws.release_hold(Some(&ids[0]), "user").is_err());
+        ws.tick().unwrap();
+        assert_eq!(state(&ws, &ids[0]), paused);
+        ws.global
+            .lock()
+            .db
+            .execute_batch("DROP TRIGGER reject_allow")
+            .unwrap();
+        for _ in 0..2 {
+            assert!(ws.release_hold(Some(&ids[0]), "user").unwrap().active);
+        }
+        ws.shutdown().unwrap();
+        drop(ws);
+        let ws = fixture.open();
+        ws.tick().unwrap();
+        assert_eq!(state(&ws, &ids[0]), idle);
+        assert_eq!(state(&ws, &ids[1]), paused);
+        assert_eq!(state(&ws, &ids[2]), manual);
+        let new_project = ws.add(&fixture.project("new"), "user").unwrap();
+        assert!(ws.lookup(id(&new_project)).unwrap().lock().starts_held);
+        ws.shutdown().unwrap();
+        drop(ws);
+        let ws = open_held();
+        assert!(ws.lookup(&ids[0]).unwrap().lock().starts_held);
+        assert!(!ws.release_hold(None, "user").unwrap().active);
+        ws.tick().unwrap();
+        assert_eq!(state(&ws, &ids[1]), idle);
+        assert_eq!(state(&ws, &ids[2]), manual);
+        ws.shutdown().unwrap();
+        drop(ws);
+        let ws = fixture.open();
+        assert!(!ws.startup_hold(None).unwrap().active);
+        assert!(
+            ws.engines()
+                .iter()
+                .all(|(_, engine)| !engine.lock().starts_held)
+        );
     }
 
     #[test]

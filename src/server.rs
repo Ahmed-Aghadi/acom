@@ -46,7 +46,7 @@ fn install_stop_handlers() -> std::io::Result<()> {
     Ok(())
 }
 
-pub fn serve(port: u16) {
+pub fn serve(port: u16, hold: bool) {
     if let Err(e) = install_stop_handlers() {
         eprintln!("can't install shutdown handlers: {e}");
         std::process::exit(1);
@@ -74,7 +74,7 @@ pub fn serve(port: u16) {
             std::process::exit(1);
         }
     };
-    let app = match Workspace::open(home.clone(), url.clone()) {
+    let app = match Workspace::open_with_hold(home.clone(), url.clone(), hold) {
         Ok(a) => a,
         Err(e) => {
             eprintln!("can't start: {}", e.1);
@@ -83,6 +83,13 @@ pub fn serve(port: u16) {
     };
     let _ = std::fs::write(home.join("port"), port.to_string());
     println!("acom is running at {url} (data in {})", home.display());
+    match app.startup_hold(None) {
+        Ok(status) if status.active => println!(
+            "Startup hold is active. Allow starts for one project or all projects in the UI."
+        ),
+        Err(e) => eprintln!("couldn't read startup hold status: {}", e.1),
+        _ => {}
+    }
     {
         let app = app.clone();
         thread::spawn(move || {
@@ -620,6 +627,7 @@ fn validate_request(method: &str, p: &[&str], q: &Query, b: &Value) -> R<()> {
             ],
         ) => ("via", "", ""),
         ("POST", ["pause-all"] | ["resume-all"] | ["resume-restart"]) => ("project via", "", ""),
+        ("POST", ["release-hold"]) => ("project", "", ""),
         ("POST", ["agents"]) => (LAUNCH, "", "agent via project grants"),
         ("POST", ["agents", _, "replacement"]) => (LAUNCH, "", ""),
         ("POST", ["agents", _, "status"]) => ("text", "", ""),

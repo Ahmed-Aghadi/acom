@@ -444,9 +444,7 @@ pub(crate) fn prepare_turn(
     prompt: &str,
     replaces: Option<i64>,
 ) -> R<PreparedTurn> {
-    if st.shutting_down {
-        return Err(crate::app::conflict("the server is stopping"));
-    }
+    st.require_starts_allowed()?;
     if st.db.is_autocommit() {
         return Err(crate::app::bad("turn preparation requires a transaction"));
     }

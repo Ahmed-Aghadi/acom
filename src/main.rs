@@ -173,7 +173,7 @@ Agent commands (your ID comes from ACOM_ID; they act on your project):
   lock release <name> [--global]
 
 User commands (they act on the project the current folder is in):
-  serve [--port N]                        Run the server (default port 7400; data in ~/.acom)
+  serve [--port N] [--hold]               Run the server; --hold blocks agent starts across projects
   projects                                List projects
   project read <ID>                       One project's details
   configs / config <ID|default>          Config summaries / one config's details
@@ -206,6 +206,7 @@ User commands (they act on the project the current folder is in):
   keep-paused <ID>                        Keep a limit-paused agent paused until explicit resume
   pause-all / resume-all / resume-restart [--current-project]
                                           Across all projects unless --project or --current-project is given
+  release-hold [--current-project]        Allow normal starts across all projects, or just the selected project
   resume <ID,...>
   close <ID> / reopen <ID>
   lock new <name> --global [--projects all|UUID,...] --about <text> [--max-ttl <dur>]
@@ -1045,6 +1046,7 @@ mod cli_tests {
             "/pause-all",
             "/resume-all",
             "/resume-restart",
+            "/release-hold",
             "/agent-query?search=x",
         ] {
             assert!(global_route(path), "{path}");
@@ -1770,6 +1772,15 @@ enum Cmd {
     Serve {
         #[arg(long, default_value_t = 7400, value_parser = clap::value_parser!(u16).range(1..))]
         port: u16,
+        /// Hold agent starts in all projects until explicitly released.
+        #[arg(long)]
+        hold: bool,
+    },
+    /// Allow normal agent starts again in the specified scope.
+    ReleaseHold {
+        /// Release only the current folder's project (default: all projects, unless --project is supplied).
+        #[arg(long)]
+        current_project: bool,
     },
     Pause {
         id: i64,
@@ -2043,6 +2054,7 @@ fn global_route(path: &str) -> bool {
             | "pause-all"
             | "resume-all"
             | "resume-restart"
+            | "release-hold"
             | "agent-query"
     )
 }
@@ -2832,12 +2844,13 @@ fn main() {
         Cmd::Storage { cmd } => owner_cli::storage(cmd),
         Cmd::Metrics { cmd, global } => owner_cli::metrics(cmd, global),
         Cmd::Watch { args } => owner_watch::run(args),
-        Cmd::Serve { port } => {
+        Cmd::Serve { port, hold } => {
+            owner_cli::require_owner();
             if cli_options().json || cli_options().server.is_some() || explicit_project().is_some()
             {
                 die("serve does not accept --json, --server or --project");
             }
-            server::serve(port);
+            server::serve(port, hold);
         }
         Cmd::Hook => {
             if cli_options().json {
@@ -4130,6 +4143,24 @@ fn main() {
             let result = post(&format!("/agents/{id}/keep-paused"), user_body(json!({})));
             if !output_json(&result) {
                 println!("agent {id} will stay paused until explicitly resumed");
+            }
+        }
+        Cmd::ReleaseHold { current_project } => {
+            owner_cli::require_owner();
+            let body = bulk_body(current_project);
+            let scope = body["project"].as_str().map(|id| format!("project {id}"));
+            let result = post("/release-hold", body);
+            if result["project_held"] != false
+                || !result["active"].is_boolean()
+                || (scope.is_none() && result["active"] == true)
+            {
+                die("unexpected release-hold response. Check the startup hold in the UI.");
+            }
+            if !output_json(&result) {
+                println!(
+                    "Automatic starts allowed for {} under the usual project settings.",
+                    scope.as_deref().unwrap_or("all projects")
+                );
             }
         }
         Cmd::PauseAll { current_project } => {

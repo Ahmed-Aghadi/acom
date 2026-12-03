@@ -1903,6 +1903,92 @@ mod subscription_delivery_tests {
     }
 
     #[test]
+    fn startup_hold_queues_message_for_limit_paused_recipient_until_recovery() {
+        let app = app(true);
+        let (thread, _) = app
+            .new_thread(0, Some(1), "updates", &["1".into()], true, &[])
+            .unwrap();
+        {
+            let mut st = app.lock();
+            st.starts_held = true;
+            st.db.execute("UPDATE agents SET state='paused',pause_from='idle',pause_reason='limit',paused_at=unixepoch() WHERE id=1",[]).unwrap();
+        }
+        app.record_usage("codex", "primary", 1.0, None).unwrap();
+        let (message, _) = app.post(0, thread, "work after recovery").unwrap();
+        app.tick().unwrap();
+        {
+            let mut st = app.lock();
+            assert_eq!(st.agent(1).unwrap().state, "paused");
+            assert_eq!(st.pending(1).unwrap(), vec![(message, 0)]);
+            st.starts_held = false;
+        }
+        app.tick().unwrap();
+        app.tick().unwrap();
+        let st = app.lock();
+        assert!(st.pending(1).unwrap().is_empty());
+        assert_eq!(
+            st.db
+                .query_row(
+                    "SELECT count(*) FROM events WHERE agent=1 AND kind='agent.turn-started'",
+                    [],
+                    |r| r.get::<_, i64>(0)
+                )
+                .unwrap(),
+            1
+        );
+    }
+
+    #[test]
+    fn startup_hold_delivers_deferred_deadline_and_pending_message_in_one_turn() {
+        let app = app(true);
+        let (thread, _) = app
+            .new_thread(0, Some(1), "work", &["1".into()], true, &[])
+            .unwrap();
+        app.hook(1).unwrap();
+        let wait = app.subscribe(1, Some(60), WaitOptions::default()).unwrap();
+        {
+            let mut st = app.lock();
+            st.starts_held = true;
+            st.db
+                .execute_batch(
+                    "UPDATE agents SET state='idle' WHERE id=1;
+                UPDATE subscriptions SET created_at=unixepoch()-61,deadline=unixepoch()-1;",
+                )
+                .unwrap();
+        }
+        app.tick().unwrap();
+        assert_eq!(
+            app.subscription_view(wait["id"].as_i64().unwrap(), Some(1))
+                .unwrap()["state"],
+            "resolved"
+        );
+        app.post(0, thread, "queued work").unwrap();
+        for _ in 0..2 {
+            app.tick().unwrap();
+        }
+        {
+            let mut st = app.lock();
+            assert!(pending(&st, 1).unwrap());
+            assert_eq!(st.agent(1).unwrap().state, "idle");
+            assert_eq!(st.pending(1).unwrap().len(), 1);
+            assert!(st.procs.is_empty());
+            st.starts_held = false;
+        }
+        app.tick().unwrap();
+        app.tick().unwrap();
+        let st = app.lock();
+        assert_eq!(
+            st.db
+                .query_row("SELECT turns FROM agents WHERE id=1", [], |r| r
+                    .get::<_, i64>(0))
+                .unwrap(),
+            1
+        );
+        assert!(st.pending(1).unwrap().is_empty());
+        assert!(!pending(&st, 1).unwrap());
+    }
+
+    #[test]
     fn subscription_wake_start_failure_preserves_update_and_does_not_spin() {
         let app = app(false);
         pending_transition(&app);

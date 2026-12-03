@@ -62,6 +62,11 @@ pub fn validate_wait_timeout(seconds: u64, idle: bool) -> R<()> {
 const PAUSE_ELIGIBLE: &str = "state IN ('working','idle','done')";
 const RESUME_ELIGIBLE: &str = "state='paused'";
 const RESTART_PAUSED: &str = "state='paused' AND pause_reason='restart'";
+const PENDING_MESSAGES: &str =
+    "FROM messages m JOIN members b ON b.thread_id=m.thread_id AND b.agent_id=?1
+    WHERE m.id>b.last_notified AND m.sender<>?1 AND EXISTS(
+        SELECT 1 FROM member_intervals i WHERE i.thread_id=m.thread_id AND i.agent_id=?1
+        AND m.id>i.start_after AND (i.end_after IS NULL OR m.id<=i.end_after))";
 
 #[derive(Clone, Copy, Debug)]
 pub struct AgentFilter<'a> {
@@ -635,6 +640,7 @@ pub struct St {
     project_key: Option<String>,
     pub db: Connection,
     pub shutting_down: bool,
+    pub starts_held: bool,
     pub waiting_updates: HashMap<i64, Waiting>,
     pub stopping_agents: HashSet<i64>,
     /// Lock queues by (project, lock name).
@@ -1059,6 +1065,18 @@ struct LocalLock {
 }
 
 impl St {
+    pub(crate) fn require_starts_allowed(&self) -> R<()> {
+        if self.shutting_down {
+            return Err(conflict("the server is stopping"));
+        }
+        if self.starts_held {
+            return Err(conflict(
+                "agent starts are held; allow automatic starts for this project first",
+            ));
+        }
+        Ok(())
+    }
+
     fn save_failure(&self, id: i64, failure: &crate::harness::Failure) -> R<()> {
         self.db.execute(
             "INSERT INTO agent_failures(agent_id,details) VALUES(?1,?2)
@@ -1707,14 +1725,19 @@ impl St {
 
     // ---------- messages ----------
 
-    /// Messages in the agent's threads it hasn't been told about yet.
+    fn has_pending_messages(&self, agent: i64) -> R<bool> {
+        Ok(self.db.query_row(
+            &format!("SELECT EXISTS(SELECT 1 {PENDING_MESSAGES})"),
+            [agent],
+            |r| r.get(0),
+        )?)
+    }
+
+    #[cfg(test)]
     fn pending(&self, agent: i64) -> R<Vec<(i64, i64)>> {
-        let mut s = self.db.prepare(
-            "SELECT m.id, m.sender FROM messages m JOIN members b ON b.thread_id=m.thread_id AND b.agent_id=?1
-             WHERE m.id > b.last_notified AND m.sender != ?1
-               AND EXISTS(SELECT 1 FROM member_intervals i WHERE i.thread_id=m.thread_id AND i.agent_id=?1
-                 AND m.id>i.start_after AND (i.end_after IS NULL OR m.id<=i.end_after)) ORDER BY m.id",
-        )?;
+        let mut s = self.db.prepare(&format!(
+            "SELECT m.id, m.sender {PENDING_MESSAGES} ORDER BY m.id"
+        ))?;
         let v = s
             .query_map([agent], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<Result<_, _>>()?;
@@ -1859,9 +1882,7 @@ impl St {
         if left > 0 {
             lines.push(format!("[acom] {left} more notices waiting. Read `acom notices`; further hooks also deliver them."));
         }
-        let eligible="FROM messages m JOIN members b ON b.thread_id=m.thread_id AND b.agent_id=?1
-            WHERE m.id>b.last_notified AND m.sender<>?1 AND EXISTS(SELECT 1 FROM member_intervals i WHERE i.thread_id=m.thread_id
-             AND i.agent_id=?1 AND m.id>i.start_after AND (i.end_after IS NULL OR m.id<=i.end_after))";
+        let eligible = PENDING_MESSAGES;
         let count: i64 =
             self.db
                 .query_row(&format!("SELECT count(*) {eligible}"), [agent], |r| {
@@ -2135,6 +2156,7 @@ impl App {
             project_key: url.rsplit_once("/p/").map(|(_, id)| id.to_owned()),
             db,
             shutting_down: false,
+            starts_held: false,
             waiting_updates: HashMap::new(),
             stopping_agents: HashSet::new(),
             queues: HashMap::new(),
@@ -2294,9 +2316,7 @@ impl App {
         req: LaunchReq,
         defer_limits: bool,
     ) -> R<(i64, Vec<String>)> {
-        if st.shutting_down {
-            return Err(conflict("the server is stopping"));
-        }
+        st.require_starts_allowed()?;
         // An agent's helpers join its project; the user picks one.
         let project = if by > 0 {
             let a = st.agent(by)?;
@@ -2503,7 +2523,7 @@ impl App {
     /// isn't counted as active, so it joins the wake line instead, which `drain_wakes` serves
     /// oldest first whenever there's room under the hard limits.
     pub fn maybe_wake(self: &Arc<Self>, st: &mut St, id: i64) -> R<()> {
-        if st.shutting_down {
+        if st.shutting_down || st.starts_held {
             return Ok(());
         }
         st.atomic(|st| {
@@ -2540,7 +2560,8 @@ impl App {
         if a.state == "idle" && self.continue_queued(st, id)? {
             return Ok(());
         }
-        if st.pending(id)?.is_empty() && (a.state != "idle" || !subscriptions::pending(st, id)?) {
+        if !st.has_pending_messages(id)? && (a.state != "idle" || !subscriptions::pending(st, id)?)
+        {
             return Ok(());
         }
         if a.state == "idle" {
@@ -2584,7 +2605,7 @@ impl App {
                 }
                 return Ok(());
             }
-            return self.wake(st, id, "idle");
+            return self.message_wake(st, id, "idle");
         }
         st.db.execute(
             "UPDATE agents SET wake_queued_at=?2 WHERE id=?1 AND wake_queued_at IS NULL",
@@ -2595,10 +2616,6 @@ impl App {
     }
 
     fn wake(self: &Arc<Self>, st: &mut St, id: i64, rest: &str) -> R<()> {
-        st.db.execute(
-            "UPDATE agents SET rest=?2, wake_queued_at=NULL, wake_why=NULL WHERE id=?1",
-            params![id, rest],
-        )?;
         let guidance = st.settings_for(Some(st.agent(id)?.project)).prompts.wake;
         let mut prompt = format!("## Guidance\n\n{guidance}");
         let never_started: bool = st.db.query_row(
@@ -2609,12 +2626,44 @@ impl App {
         if never_started {
             prompt = format!("{}\n{prompt}", self.briefing(st, id)?);
         }
-        run::start_turn(self, st, id, &prompt, None)
+        let turn = st.atomic(|st| {
+            st.db.execute(
+                "UPDATE agents SET rest=?2,wake_queued_at=NULL,wake_why=NULL WHERE id=?1",
+                params![id, rest],
+            )?;
+            run::prepare_turn(self, st, id, &prompt, None)
+        })?;
+        run::activate_turn(self, st, id, turn);
+        Ok(())
+    }
+
+    fn message_wake(self: &Arc<Self>, st: &mut St, id: i64, rest: &str) -> R<()> {
+        let Err(error) = self.wake(st, id, rest) else {
+            return Ok(());
+        };
+        let queued: bool = st.db.query_row(
+            "SELECT wake_queued_at IS NOT NULL FROM agents WHERE id=?1",
+            [id],
+            |r| r.get(0),
+        )?;
+        if queued {
+            // A failed queued start has no caller waiting to retry it. Keep its
+            // messages pending and let the configured crash policy handle the failure.
+            st.atomic(|st| {
+                Self::failed_start(st, id, &error.1)?;
+                st.db.execute(
+                    "UPDATE agents SET wake_queued_at=NULL,wake_why=NULL WHERE id=?1",
+                    [id],
+                )?;
+                Ok(())
+            })?;
+        }
+        Err(error)
     }
 
     /// Wake agents in the wake line, oldest first, while there's room. Returns whether any woke.
     fn drain_wakes(self: &Arc<Self>, st: &mut St) -> R<bool> {
-        if st.shutting_down {
+        if st.shutting_down || st.starts_held {
             return Ok(false);
         }
         let queued = rows(
@@ -2625,14 +2674,21 @@ impl App {
         let mut woke = false;
         for r in queued {
             let id = r["id"].as_i64().unwrap();
-            if st.procs.contains_key(&id) {
+            if st.procs.contains_key(&id) || st.stopping_agents.contains(&id) {
                 continue;
             }
             let a = st.agent(id)?;
+            if a.state == "idle" && st.has_pending_messages(id)? {
+                // Messages saved during a startup hold can queue idle agents too.
+                // Idle agents already occupy an active slot and use the normal wake checks.
+                self.maybe_wake(st, id)?;
+                woke |= st.procs.contains_key(&id);
+                continue;
+            }
             if a.state != "done"
                 || Self::has_handoff(st, id)?
                 || Self::has_start(st, id)?
-                || st.pending(id)?.is_empty()
+                || !st.has_pending_messages(id)?
             {
                 // Reopened, paused, or nothing left to hear about: it leaves the line.
                 st.db.execute(
@@ -2663,7 +2719,7 @@ impl App {
                             &format!("woke agent {id} (it was waiting for room under the limits)"),
                         )?;
                     }
-                    self.wake(st, id, &a.state)?;
+                    self.message_wake(st, id, &a.state)?;
                     woke = true;
                 }
             }
@@ -3044,9 +3100,7 @@ impl App {
     }
 
     fn prepare_resume(&self, st: &mut St, id: i64, by: &str) -> R<Option<String>> {
-        if st.shutting_down {
-            return Err(conflict("the server is stopping"));
-        }
+        st.require_starts_allowed()?;
         let a = st.agent(id)?;
         if a.state != "paused" && a.state != "crashed" {
             return Err(conflict(format!("agent {id} is {}, not paused", a.state)));
@@ -3095,6 +3149,12 @@ impl App {
             Ok(Some(prompt))
         } else {
             st.set_state(id, &from)?;
+            if st.has_pending_messages(id)? {
+                st.db.execute(
+                    "UPDATE agents SET wake_queued_at=?2 WHERE id=?1 AND wake_queued_at IS NULL",
+                    params![id, now()],
+                )?;
+            }
             Ok(None)
         }
     }
@@ -3121,18 +3181,18 @@ impl App {
         .collect())
     }
 
-    fn action_counts(st: &St, project: Option<i64>) -> R<Value> {
-        let count = |eligible| -> R<i64> {
-            Ok(st.db.query_row(
-                &format!(
-                    "SELECT count(*) FROM agents WHERE ({eligible}) AND (?1 IS NULL OR project=?1)"
-                ),
-                [project],
-                |r| r.get(0),
-            )?)
-        };
+    pub(crate) fn action_counts(st: &St, project: Option<i64>) -> R<Value> {
+        let (pause, resume, restart): (i64, i64, i64) = st.db.query_row(
+            &format!(
+                "SELECT coalesce(sum({PAUSE_ELIGIBLE}),0), coalesce(sum({RESUME_ELIGIBLE}),0),
+                coalesce(sum({RESTART_PAUSED}),0) FROM agents WHERE ?1 IS NULL OR project=?1"
+            ),
+            [project],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )?;
         Ok(
-            json!({"pause_eligible":count(PAUSE_ELIGIBLE)?,"resume_eligible":count(RESUME_ELIGIBLE)?,"restart_paused":count(RESTART_PAUSED)?}),
+            json!({"pause_eligible":pause, "resume_eligible":if st.starts_held {0} else {resume},
+            "restart_paused":if st.starts_held {0} else {restart}}),
         )
     }
 
@@ -3318,6 +3378,7 @@ impl App {
         controls::check(&st, guard, id, "reopen")?;
         let mut st = self.wait_stopped(st, &[id]);
         controls::check(&st, guard, id, "reopen")?;
+        st.require_starts_allowed()?;
         if st.agent(id)?.state != "closed" {
             return Err(conflict(format!("agent {id} isn't closed")));
         }
@@ -4898,6 +4959,13 @@ impl App {
             }
             st.db.execute("INSERT INTO messages(id,thread_id,sender,text,at) VALUES((SELECT max((SELECT id FROM view_ids WHERE name='messages'),coalesce(max(id),0))+1 FROM messages),?1,?2,?3,?4)", params![tid, sender, text, now()])?;
             let mid=st.db.last_insert_rowid();
+            if st.starts_held {
+                st.db.execute(
+                    "UPDATE agents SET wake_queued_at=?1 WHERE wake_queued_at IS NULL AND state IN ('idle','done')
+                     AND id IN (SELECT agent_id FROM members WHERE thread_id=?2 AND agent_id<>?3)",
+                    params![now(),tid,sender],
+                )?;
+            }
             if sender>0 { st.db.execute("INSERT OR REPLACE INTO marks(agent_id,message_id,mark) VALUES(?1,?2,'handled')",params![sender,mid])?; }
             st.event(project,Some(sender),Some(tid),"message.sent",&who(sender),json!({"message":mid}))?;
             Ok(mid)
@@ -4945,6 +5013,9 @@ impl App {
                 "replaced" => Some(
                     "it's replaced and won't resume; its replacement continues the work".into(),
                 ),
+                "idle" | "done" if st.starts_held => {
+                    Some("automatic starts are held for this project".into())
+                }
                 _ => why.map(|w| format!("{w}; it will be woken when there's room")),
             };
             if let Some(reason) = reason {
@@ -5751,6 +5822,12 @@ impl App {
             changed |= st.cap_lock_ttls(project, max_ttl)?;
             changed |= self.check_usage(&mut st, project)?;
         }
+        if st.starts_held {
+            if changed {
+                self.cv.notify_all();
+            }
+            return Ok(());
+        }
         changed |= self.drain_wakes(&mut st)?;
         for agent in rows(
             &st.db,
@@ -5805,7 +5882,9 @@ impl App {
                 let checks = st.usage_checks(&s.limits, p, model.as_deref())?;
                 changed |= st.soft_usage_notices(id, p, model.as_deref(), &s.limits)?;
                 let hard: Vec<_> = checks.iter().filter(|c| c.over(c.lim.hard)).collect();
-                if !hard.is_empty() && matches!(r["state"].as_str(), Some("working" | "idle")) {
+                if !hard.is_empty()
+                    && (r["state"] == "working" || (!st.starts_held && r["state"] == "idle"))
+                {
                     self.pause_locked(st, id, "limit", "acom")?;
                     st.log_for(
                         id,
@@ -5821,7 +5900,7 @@ impl App {
                     changed = true;
                 }
             }
-            if s.auto_resume {
+            if s.auto_resume && !st.starts_held {
                 changed |= self.resume_limited(st, project, p, 0)?;
             }
         }
@@ -7691,6 +7770,7 @@ mod tests {
             project_key: None,
             db,
             shutting_down: false,
+            starts_held: false,
             waiting_updates: HashMap::new(),
             stopping_agents: HashSet::new(),
             queues: HashMap::new(),
@@ -11530,6 +11610,98 @@ mod tests {
         app.tick().unwrap();
         assert_eq!(state(&app, 1).0, "idle");
         assert!(app.lock().window_pct("codex", "limit").unwrap().is_none());
+    }
+
+    #[test]
+    fn startup_hold_preserves_limit_pauses_and_honors_keep_paused_after_release() {
+        let app = app_with_two_projects();
+        {
+            let mut st = app.lock();
+            st.starts_held = true;
+            st.db.execute_batch("UPDATE agents SET state='paused',pause_reason='limit',pause_from='idle',paused_at=1").unwrap();
+        }
+        set_usage(&app, 10.0);
+        app.tick().unwrap();
+        assert_eq!(state(&app, 1), ("paused".into(), Some("limit".into())));
+        assert_eq!(app.resume(1, "user").unwrap_err().0, 409);
+        assert_eq!(app.resume_all(None, "user").unwrap_err().0, 409);
+        app.keep_paused(1, "user").unwrap();
+        app.lock().starts_held = false;
+        app.tick().unwrap();
+        assert_eq!(state(&app, 1), ("paused".into(), Some("user".into())));
+        assert_eq!(state(&app, 2), ("idle".into(), None));
+    }
+
+    #[test]
+    fn startup_hold_commits_message_wakes_durably_and_reports_failed_starts_once() {
+        let app = app_with_two_projects();
+        let (tid, _) = app
+            .new_thread(0, Some(1), "coordination", &["1".into()], true, &[])
+            .unwrap();
+        app.lock().starts_held = true;
+        let (mid, skips) = app.post(0, tid, "queued work").unwrap();
+        assert_eq!(
+            skips,
+            vec![(1, "automatic starts are held for this project".into())]
+        );
+        app.tick().unwrap();
+        let home = app.home.clone();
+        drop(app);
+        let app = App::open(home, "http://127.0.0.1:0".into()).unwrap();
+        {
+            let mut st = app.lock();
+            assert_eq!(st.pending(1).unwrap(), vec![(mid, 0)]);
+            assert!(
+                st.db
+                    .query_row(
+                        "SELECT wake_queued_at IS NOT NULL FROM agents WHERE id=1",
+                        [],
+                        |r| r.get::<_, bool>(0)
+                    )
+                    .unwrap()
+            );
+            st.stopping_agents.insert(1);
+        }
+        app.tick().unwrap();
+        assert_eq!(state(&app, 1).0, "idle");
+        app.lock().stopping_agents.remove(&1);
+        // Unit runs have no provider binary. Release attempts startup once.
+        assert!(app.tick().unwrap_err().1.contains("can't start claude"));
+        app.tick().unwrap();
+        let st = app.lock();
+        assert_eq!(st.agent(1).unwrap().state, "crashed");
+        assert_eq!(st.pending(1).unwrap(), vec![(mid, 0)]);
+        assert_eq!(
+            st.db
+                .query_row(
+                    "SELECT count(*) FROM events WHERE kind='agent.failed' AND agent=1",
+                    [],
+                    |r| r.get::<_, i64>(0)
+                )
+                .unwrap(),
+            1
+        );
+    }
+
+    #[test]
+    fn startup_hold_defers_replacement_start_and_explicit_launch_and_reopen() {
+        let (app, successor) = waiting_replacement_app();
+        app.lock().starts_held = true;
+        custom(&app, 1, |s| {
+            s.harnesses.get_mut("codex").unwrap().enabled = true
+        });
+        app.tick().unwrap();
+        assert_eq!(app.agent_view(successor).unwrap()["state"], "done");
+        assert!(App::has_start(&app.lock(), successor).unwrap());
+        assert_eq!(
+            app.launch(0, None, Some(1), replacement_request())
+                .unwrap_err()
+                .0,
+            409
+        );
+        app.close(successor, "user").unwrap();
+        assert_eq!(app.reopen(successor, "user").unwrap_err().0, 409);
+        assert_eq!(app.agent_view(successor).unwrap()["state"], "closed");
     }
 
     #[test]

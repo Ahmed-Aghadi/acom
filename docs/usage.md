@@ -327,6 +327,12 @@ This format uses `global/` for installation state and `projects/<UUID>/` for ind
 
 Before upgrading an older running instance, pause or stop its agents through the old server. If a worker without a data-home marker remains live, new startup refuses and identifies its PID; stop that worker before retrying.
 
+Start with `acom serve --hold` to open the UI and keep monitoring usage while all projects’ agent starts are held. Messages queue and agents keep their pause reasons. Use **Keep paused** on individual limit-paused agents you want to hold past recovery.
+
+Release a project from the banner or run `acom release-hold --current-project` in its folder (`--project UUID` also selects a project). To release all projects, run `acom release-hold` or use the banner’s all-projects action. Releasing allows normal starts under each project's settings. Manual and restart pauses still need an explicit resume. While a project is held, explicit attempts to launch, resume or reopen an agent also require release first.
+
+Global **Resume all** and **Resume restart-paused** skip held projects. A plain `acom serve` preserves the hold and any projects you already released. New or imported projects are held until individually released or the installation hold is lifted. Starting again with `--hold` holds every project again.
+
 Ctrl-C and SIGTERM stop owned workers and persist running turns as restart-paused, releasing their locks after their commands and background tools stop. Idle agents and existing manual/limit pauses stay unchanged. Starting the server does not resume interrupted turns automatically: `acom resume-restart` resumes only restart-paused agents across all projects, reporting any failures; manual pauses still need an explicit Resume. After an abrupt kill, startup cleans owned leftovers and releases interrupted agents' locks.
 
 ## Project archives

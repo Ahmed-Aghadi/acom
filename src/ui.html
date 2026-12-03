@@ -422,6 +422,9 @@
     .member-list label { display: flex; align-items: center; gap: 12px; padding: 12px; border-bottom: 1px solid var(--line); }
     .member-list .meta { white-space: normal; overflow-wrap: anywhere; }
     .inline-error { color: var(--danger); white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; }
+    .startup-hold { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; flex: none; padding: 10px var(--workspace-gutter); border-bottom: 1px solid var(--line); background: var(--surface); }
+    .startup-hold strong { margin-right: 8px; }
+    .startup-hold .meta { white-space: normal; }
     .connection-banner { position: fixed; top: 64px; right: var(--workspace-gutter); z-index: 60; display: flex; align-items: center; gap: 16px; width: min(520px,calc(100vw - 32px)); padding: 12px 16px; background: var(--panel); border: 1px solid var(--warn); border-radius: 8px; box-shadow: var(--overlay-shadow); color: var(--warn); font-size: 13px; }
     .connection-banner button { margin-left: auto; flex: none; }
     #result-notice { padding: 12px 16px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); font-size: 12px; }
@@ -628,6 +631,10 @@
         <div class="live" role="status"><span class="dot" id="live-dot"></span><span id="live-text">connecting</span></div>
         <div class="actions"><button class="icon-button" id="theme-toggle" aria-label="Switch to dark theme" title="Switch to dark theme"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.9 13a9 9 0 1 1-9.9-9.9A7 7 0 0 0 20.9 13z"/></svg></button><button class="primary" data-open="launch-dialog"><span aria-hidden="true">＋ </span>Launch</button></div>
       </header>
+      <section id="startup-hold" class="startup-hold" aria-label="Startup hold" hidden>
+        <div role="status"><strong>Startup hold</strong><span class="meta" id="startup-hold-status"></span></div>
+        <div class="actions"><button class="small" id="release-project-hold">Allow starts in this project</button><button class="small" id="release-global-hold">Allow starts in all projects</button></div>
+      </section>
       <main id="main-content" tabindex="-1">
         <div class="connection-banner" id="connection-banner" role="status" hidden><span id="connection-message">Connection interrupted. Your last view is still available. Retrying automatically.</span><button class="small" id="retry-connection">Retry now</button></div>
     <p class="launch-project" id="result-notice" role="status" hidden></p>
@@ -727,6 +734,7 @@
       <p class="meta launch-project" id="launch-project"></p>
       <button type="button" class="small" data-more="projects" hidden>More projects</button>
       <p class="meta launch-project">Model catalogs are not access checks. If your account rejects a model, choose another explicitly; acom never silently substitutes it.</p>
+      <p class="inline-error" id="launch-hold-warning" hidden>Allow starts in this project before launching an agent.</p>
       <p class="inline-error" id="launch-model-warning" hidden></p>
       <div class="form-grid">
         <label class="wide">Project <select name="project" id="launch-project-select" required></select></label>
@@ -1046,7 +1054,7 @@
     const cancelingSubscriptions = new Set();
     const permissionDrafts = new Map();
     const agentTransitions = new Set();
-    let bulkAction = null;
+    let bulkAction = null, releasingHold = false;
     const $ = (s, root = document) => root.querySelector(s);
     const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
     const fmt = n => Number(n || 0).toLocaleString();
@@ -1400,6 +1408,7 @@
           state.restartPaused = overview.restart_paused;
           state.pauseEligible = overview.pause_eligible; state.resumeEligible = overview.resume_eligible;
           state.projectActions = overview.project_actions;
+          state.startupHold = overview.startup_hold;
           state.agentCounts = overview.agent_counts;
           state.overviewRevision = overview.revision;
           state.revisions = overview.revisions;
@@ -1473,6 +1482,7 @@
 
     function setSelectedProject(project) {
       if (state.selectedProject !== project) {
+        if (state.startupHold?.active) state.startupHold.project_held = null;
         storage.scope = project; storage.revision++; state.configLoading = null;
         deferredContent.clear();deferredRemovals.clear();
         getSelection()?.removeAllRanges();
@@ -1551,7 +1561,25 @@
       ];
       setHTML($('#workspace-stats'), metrics.map(([label,value,note,kind]) => `<div class="stat ${kind}"><div class="stat-label">${label}</div><div class="stat-value">${value == null ? '—' : fmt(value)}${label === 'Project locks held' && partialLocks ? '+' : ''}</div><div class="stat-note">${note}</div></div>`).join(''));
     }
+    function syncLaunchHold() {
+      const target = $('#launch-project-select');
+      const held = state.startupHold?.project_held && target.value === state.selectedProject;
+      const warning = $('#launch-hold-warning');
+      warning.hidden = !held;
+      target.setCustomValidity(held ? warning.textContent : '');
+    }
+    function renderStartupHold() {
+      if ($('#launch-dialog').open) syncLaunchHold();
+      const held = state.startupHold?.project_held;
+      $('#startup-hold').hidden = !state.startupHold?.active;
+      setText($('#startup-hold-status'), !state.selectedProject ? 'New projects start on hold.' : held == null ? 'Checking project…' :
+        held ? 'Agent turns are on hold in this project.' : 'Starts are allowed in this project. New projects start on hold.');
+      $('#release-project-hold').hidden = !held;
+      $('#release-project-hold').disabled = $('#release-global-hold').disabled = releasingHold;
+    }
+
     function renderRestartResume() {
+      renderStartupHold();
       const project = state.project?.id === state.selectedProject ? state.project : null;
       for (const [button, counter, value, scoped] of [
         ['pause-all','pause-all-count',state.pauseEligible,false],
@@ -1565,7 +1593,9 @@
         setText($(`#${counter}`), `(${known ? fmt(value) : 'checking'}${scoped ? '' : ' · all projects'})`);
         const node = $(`#${button}`);
         node.disabled = !!bulkAction || !known || !value || (scoped && !project);
-        if (scoped) node.title = project ? `Project “${project.name}” (#${project.id}) only` : 'Select a project';
+        if (scoped && button !== 'pause-project' && state.startupHold?.project_held) {
+          node.disabled = true; node.title = 'Allow starts in this project first.';
+        } else if (scoped) node.title = project ? `Project “${project.name}” (#${project.id}) only` : 'Select a project';
       }
     }
 
@@ -1933,20 +1963,21 @@
       const waiting = a.waiting ? `<div data-part="waiting" class="meta agent-wait">${waitingDescription(a)}</div>` : a.is_waiting ? '<div data-part="waiting" class="meta agent-wait">Waiting for notifications · See Details for the watch and timeout.</div>' : '';
       const pending = agentTransitions.has(localKey(a.id,a.project));
       const disabled = a.stopping || pending ? ' disabled' : '';
+      const startDisabled = state.startupHold?.project_held ? ' disabled title="Allow starts in this project first."' : disabled;
       if (a.truncated) return `<div class="agent" data-agent="${a.id}"><div class="agent-name">Agent #${a.id}</div>${stopping}${waiting}${diagnostics}<div class="meta">Details exceed the preview budget.${replacement}</div>${a.token_usage_state ? agentTokenSummary(a) : ''}<div class="agent-buttons"><button class="small" data-action="details" data-id="${a.id}">Details</button></div></div>`;
       const task = a.task_preview ?? a.task, problemText = a.problem_preview ?? a.problem;
       const unavailable = a.model_unavailable || /model.*(not supported|not available|not found)|not supported.*account/i.test(problemText || '');
       const buttons = ['working', 'idle', 'done'].includes(a.state)
         ? `<button class="small" data-action="pause" data-id="${a.id}" title="Stop processes, then release every held lock"${disabled}>${starting ? 'Pause replacement' : 'Pause'}</button>`
-        : ['paused', 'crashed'].includes(a.state) ? `<button class="small" data-action="resume" data-id="${a.id}"${disabled}>${starting ? 'Resume replacement' : a.state === 'crashed' || unavailable ? 'Retry same model' : 'Resume'}</button>${!starting && (a.state === 'crashed' || unavailable) ? `<button class="small" data-action="another-model" data-id="${a.id}"${disabled}>Launch another model…</button>` : ''}`
-        : a.state === 'closed' ? `<button class="small" data-action="reopen" data-id="${a.id}"${disabled}>${starting ? 'Reopen replacement' : 'Reopen'}</button>` : '';
+        : ['paused', 'crashed'].includes(a.state) ? `<button class="small" data-action="resume" data-id="${a.id}"${startDisabled}>${starting ? 'Resume replacement' : a.state === 'crashed' || unavailable ? 'Retry same model' : 'Resume'}</button>${!starting && (a.state === 'crashed' || unavailable) ? `<button class="small" data-action="another-model" data-id="${a.id}"${startDisabled}>Launch another model…</button>` : ''}`
+        : a.state === 'closed' ? `<button class="small" data-action="reopen" data-id="${a.id}"${startDisabled}>${starting ? 'Reopen replacement' : 'Reopen'}</button>` : '';
       const hold = a.state === 'paused' && a.pause_reason === 'limit'
         ? `<button class="small" data-action="keep-paused" data-id="${a.id}" title="Keep paused after usage recovers"${pending ? ' disabled' : ''}>Keep paused</button>` : '';
       const close = !['closed','replaced'].includes(a.state) ? `<button class="small danger" data-action="close" data-id="${a.id}"${disabled}>${starting ? 'Close replacement' : 'Close'}</button>` : '';
-      const queued = !starting && a.wake_queued_at ? `<span class="pill waiting" title="${esc(a.wake_reason || '')}">waiting for a slot since ${esc(new Date(a.wake_queued_at * 1000).toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'}))}</span>` : '';
+      const queued = !starting && a.wake_queued_at ? `<span class="pill waiting" title="${esc(a.wake_reason || '')}">wake queued since ${esc(new Date(a.wake_queued_at * 1000).toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'}))}</span>` : '';
       const waitReason = !starting && a.wake_reason ? `<div class="meta wait-reason">${esc(a.wake_reason)}</div>` : '';
       const problem = a.has_problem || problemText ? `<div data-part="problem" class="problem">${a.state === 'replaced' ? 'Previous crash' : unavailable ? 'Model unavailable' : a.pause_reason === 'limit' ? 'Usage limit' : a.state === 'crashed' ? 'Crashed' : 'Problem'}: ${esc(problemText || 'See Details')}</div>` : '';
-      const recovery = !starting && a.pause_reason === 'limit' ? `<div class="meta wait-reason">${state.settings?.auto_resume ? 'Auto-resume is on: waiting for confirmed usage and an active slot.' : 'Auto-resume is off: resume manually when ready.'}</div>` : '';
+      const recovery = !starting && a.pause_reason === 'limit' ? `<div class="meta wait-reason">${state.startupHold?.project_held ? 'Startup hold is active in this project.' : state.settings?.auto_resume ? 'Auto-resume is on: waiting for confirmed usage and an active slot.' : 'Auto-resume is off: resume manually when ready.'}</div>` : '';
       return `<div class="agent" data-agent="${a.id}">
         <div data-part="identity"><div class="agent-name"><span>${esc(a.name)}</span><span class="pill ${starting && a.state === 'done' ? 'waiting' : esc(a.state)}">${starting && a.state === 'done' ? 'queued' : esc(a.state)}${a.state === 'paused' && a.pause_reason ? ` · ${esc(a.pause_reason)}` : ''}</span>${queued}</div><div class="meta">#${a.id} · ${esc(a.harness)} / ${esc(a.model)} / ${esc(a.effort)}</div></div>
         <div data-part="body"><div data-part="task" class="meta agent-task" title="${esc(`${a.status ? 'Status' : 'Task'}: ${a.status || task}`)}"><span class="agent-task-label">${a.status ? 'Status' : 'Task'}: </span>${esc(a.status || task)}</div><div data-part="notices">${stopping}${waiting}${diagnostics}${replacement}${problem}${recovery}${waitReason}</div><div data-part="context" class="meta">context ${tokenCount(a.context)} · ${fmt(a.turns)} turns</div>${agentTokenSummary(a)}<div data-part="launch" class="meta">launched by ${who(a.launched_by)} at ${when(a.launched_at)}</div></div>
@@ -3857,10 +3888,26 @@
       } catch (error) { toast(error.message, true); }
     });
 
+    async function releaseHold(scoped) {
+      const project = scoped ? state.project : null;
+      if (releasingHold || !state.startupHold?.active || (scoped && (!state.startupHold.project_held || !project || project.id !== state.selectedProject))) return;
+      const scope = scoped ? `in project “${project.name}” (#${project.id})` : 'in all projects';
+      if (!confirmAgentAction(`Allow starts ${scope}? Eligible work can start immediately and use provider quota. Manually paused agents stay paused.`)) return;
+      releasingHold = true; renderStartupHold();
+      try {
+        const result = await mutate('/release-hold', scoped ? {project:project.id} : {});
+        if (typeof result.active !== 'boolean' || result.project_held !== false || (!scoped && result.active)) throw new Error('Release unconfirmed. Check the startup hold before retrying.');
+        toast(`Starts allowed ${scope}.`);
+      } catch (error) { toast(error.message, true); }
+      finally { releasingHold = false; renderStartupHold(); }
+    }
+    $('#release-project-hold').addEventListener('click', () => releaseHold(true));
+    $('#release-global-hold').addEventListener('click', () => releaseHold(false));
+
     async function runBulkAction(action, scoped) {
       const project = scoped && state.project?.id === state.selectedProject ? {...state.project} : null;
       const count = scoped ? state.projectActions?.[action === 'pause' ? 'pause_eligible' : action === 'resume' ? 'resume_eligible' : 'restart_paused'] : action === 'pause' ? state.pauseEligible : action === 'resume' ? state.resumeEligible : state.restartPaused;
-      if (bulkAction || (scoped && !project) || !Number.isInteger(count) || count <= 0) return;
+      if (bulkAction || (scoped && action !== 'pause' && state.startupHold?.project_held) || (scoped && !project) || !Number.isInteger(count) || count <= 0) return;
       const scope = scoped ? `in project “${project.name}” (#${project.id})` : 'across all projects';
       const noun = count === 1 ? 'agent' : 'agents';
       const prompt = action === 'pause' ? `Pause ${fmt(count)} eligible ${noun} ${scope}? This stops their processes and releases their locks.` : `Resume ${fmt(count)} ${action === 'restart' ? 'restart-paused' : 'paused'} ${noun} ${scope}? This may start work and consume provider quota.`;
@@ -3984,6 +4031,7 @@
 
     $('#launch-project-select').addEventListener('change', setLaunchProject);
     async function setLaunchProject() {
+      syncLaunchHold();
       const project=$('#launch-project-select').value;
       if(launchPermissions.project!==project) {
         if(launchPermissions.rules.length)toast('Delegated controls cleared for the new project.');

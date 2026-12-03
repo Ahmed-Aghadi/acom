@@ -345,3 +345,15 @@ test('JSON subscription registration still rejects an invalid receipt', async ()
     }
   }, {actor:7,scoped:true,respond:({url,result})=>url.pathname.endsWith('/subscriptions')?{accepted:true}:result});
 });
+
+test('release-hold rejects an incomplete or still-held response before reporting success', async () => {
+  for (const reply of [{}, {active:false,project_held:true}, {active:true,project_held:false}]) {
+    await fixture(async ({cli,requests}) => {
+      const result=await cli(['--json','release-hold']);
+      assert.notEqual(result.status,0);
+      assert.match(JSON.parse(result.stderr).error,/unexpected release-hold response/);
+      assert.equal(result.stdout,'');
+      assert.deepEqual(requests.map(request=>[request.path,request.body]), [['/release-hold',{}]]);
+    }, {respond:()=>reply});
+  }
+});

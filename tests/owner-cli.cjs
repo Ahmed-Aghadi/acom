@@ -10,7 +10,7 @@ const { DatabaseSync } = require('node:sqlite');
 const { projectHome, attachGlobal } = require('./fixture-workspace.cjs');
 const binary = fs.realpathSync(process.env.ACOM_BINARY || path.resolve(__dirname, '../target/debug/acom'));
 
-async function fixture(run) {
+async function fixture(run, serveArgs = []) {
   for (const client of ['claude','codex']) assert.ok(!fs.existsSync(path.join(path.dirname(binary),client)));
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'acom-owner-cli-'));
   for (const name of ['data','project','second','user','bin','codex','claude']) fs.mkdirSync(path.join(root,name));
@@ -22,7 +22,7 @@ async function fixture(run) {
   const port=probe.address().port;
   await new Promise(resolve=>probe.close(resolve));
   const base=`http://127.0.0.1:${port}`;
-  const server=spawn(binary,['serve','--port',String(port)],{cwd:root,env,stdio:['ignore','ignore','pipe']});
+  const server=spawn(binary,['serve','--port',String(port),...serveArgs],{cwd:root,env,stdio:['ignore','ignore','pipe']});
   let errors='', db;
   server.stderr.on('data',chunk=>errors+=chunk);
   const api=async(route,body,method=body===undefined?'GET':'POST')=>{
@@ -64,6 +64,26 @@ async function fixture(run) {
     fs.rmSync(root,{recursive:true,force:true});
   }
 }
+
+test('startup hold can be released from one project or globally without resuming manual pauses', () => fixture(async ({cli,ok,api,project,second,root,db}) => {
+  db.prepare("UPDATE agents SET pause_reason='user' WHERE id=2").run();
+  const status = async id => (await api('/overview?project='+id)).value.startup_hold;
+  assert.deepEqual(await status(project.id), {active:true, project_held:true});
+  const missing = await cli(['release-hold','--current-project']);
+  assert.notEqual(missing.code,0);
+  assert.deepEqual(await status(second.id), {active:true, project_held:true});
+  const local = await cli(['release-hold','--current-project'], {cwd:path.join(root,'project')});
+  assert.equal(local.code,0,local.stderr);
+  assert.ok(local.stdout.includes(`Automatic starts allowed for project ${project.id}`));
+  assert.deepEqual(await status(project.id), {active:true, project_held:false});
+  assert.deepEqual(await status(second.id), {active:true, project_held:true});
+  assert.deepEqual(await ok(['--json','--project',project.id,'release-hold']), {active:true, project_held:false});
+  assert.deepEqual(await ok(['--json','release-hold']), {active:false, project_held:false});
+  assert.deepEqual(await status(second.id), {active:false, project_held:false});
+  const manual = db.prepare('SELECT state,pause_reason FROM agents WHERE id=2').get();
+  assert.equal(manual.state,'paused');
+  assert.equal(manual.pause_reason,'user');
+}, ['--hold']));
 
 test('owner configuration, permissions, scoped controls and structured output cross the real server boundary',()=>fixture(async({ok,cli,api,file,project,second,db})=>{
   const scoped=args=>['--project',project.id,...args];
@@ -216,7 +236,7 @@ test('user guide, API reference and command help work offline without creating s
     const api=spawnSync(binary,['--json','api'],{env,encoding:'utf8'});
     assert.equal(api.status,0,api.stderr);
     assert.match(JSON.parse(api.stdout).api,/GET \/watch/);
-    for (const route of ['/metrics/projects','/metrics/maintenance','/metrics/reset','/assets/ui-navigation.js']) {
+    for (const route of ['/metrics/projects','/metrics/maintenance','/metrics/reset','/assets/ui-navigation.js','POST /release-hold']) {
       assert.ok(JSON.parse(api.stdout).api.includes(route), `Missing API route: ${route}`);
     }
     assert.match(JSON.parse(api.stdout).api,/user\/developer reference/);
@@ -228,6 +248,11 @@ test('user guide, API reference and command help work offline without creating s
         assert.match(help.stdout,/Agents must use acom CLI commands only, never direct HTTP calls or user commands/);
         assert.doesNotMatch(help.stdout,/Owner controls may require delegated permission when used by agents/);
       }
+    }
+    for (const args of [['serve','--hold'],['release-hold']]) {
+      const denied=spawnSync(binary,args,{env:{...env,ACOM_ID:'7'},encoding:'utf8',timeout:5000});
+      assert.notEqual(denied.status,0);
+      assert.match(denied.stderr,/command is for the user/);
     }
     const invalid=spawnSync(binary,['--json','settings','made-up'],{env,encoding:'utf8'});
     assert.equal(invalid.status,2);assert.ok(JSON.parse(invalid.stderr).error);

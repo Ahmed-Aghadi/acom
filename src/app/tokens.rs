@@ -1090,6 +1090,7 @@ mod tests {
             project_key: None,
             db,
             shutting_down: false,
+            starts_held: false,
             waiting_updates: HashMap::new(),
             stopping_agents: HashSet::new(),
             queues: HashMap::new(),

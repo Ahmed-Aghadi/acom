@@ -226,12 +226,7 @@ impl Workspace {
             File::open(self.home.join("projects"))
                 .and_then(|file| file.sync_all())
                 .map_err(io_error)?;
-            let engine = App::open_shared(
-                directory.clone(),
-                self.engine_url(&id),
-                &self.home.join("global/shared.db"),
-                self.global.project_names.clone(),
-            )?;
+            let engine = self.open_engine(&id, directory.clone())?;
             let imported_at = now();
             engine.initialize_metric_origin(&self.instance_id, Some(imported_at))?;
             engine.lock().db.execute("UPDATE account_cursor SET event_id=(SELECT coalesce(max(id),0) FROM global.account_events) WHERE id=1",[])?;
@@ -644,6 +639,39 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.root);
         }
+    }
+
+    #[test]
+    fn importing_a_removed_project_does_not_restore_its_start_permission() {
+        let fixture = Fixture::new();
+        let archive = fixture.root.join("project.tar");
+        fixture
+            .workspace
+            .export_project(&fixture.id, archive.to_str().unwrap(), false, false, "user")
+            .unwrap();
+        let target = Workspace::open_with_hold(
+            fixture.root.join("target"),
+            "http://localhost:2".into(),
+            true,
+        )
+        .unwrap();
+        let import = || {
+            target
+                .import_project(
+                    archive.to_str().unwrap(),
+                    fixture.root.join("restored").to_str().unwrap(),
+                    false,
+                    "user",
+                    &archive::source_version(&archive).unwrap(),
+                )
+                .unwrap()
+        };
+        import();
+        assert!(target.lookup(&fixture.id).unwrap().lock().starts_held);
+        target.release_hold(Some(&fixture.id), "user").unwrap();
+        target.remove(&fixture.id, "user").unwrap();
+        import();
+        assert!(target.lookup(&fixture.id).unwrap().lock().starts_held);
     }
 
     #[test]

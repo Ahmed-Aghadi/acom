@@ -304,9 +304,10 @@ async function fixture(run) {
       const restartPaused=data.agents.filter(a=>a.state==='paused' && a.pause_reason==='restart').length;
       const projectAgents=data.agents.filter(a=>a.project===project?.id);
       const projectActions={pause_eligible:projectAgents.filter(a=>['working','idle','done'].includes(a.state)).length,resume_eligible:projectAgents.filter(a=>a.state==='paused').length,restart_paused:projectAgents.filter(a=>a.state==='paused'&&a.pause_reason==='restart').length};
-      const rev=hash([revisions,data.usage,data.checks,restartPaused,globalEligible(),projectActions,data.unknownGlobalCounts,data.unknownProjectCounts]);
+      const startup_hold={active:!!data.holdExceptions,project_held:!!project && !!data.holdExceptions && !data.holdExceptions.includes(project.id)};
+      const rev=hash([revisions,data.usage,data.checks,restartPaused,globalEligible(),projectActions,data.unknownGlobalCounts,data.unknownProjectCounts,startup_hold]);
       if(params.get('since')===rev) return send({unchanged:true,revision:rev});
-      return send(bounded({revision:rev,revisions,unread_total:projectRows().reduce((n,p)=>n+p.unread,0),...(data.unknownGlobalCounts?{}:{restart_paused:restartPaused,...globalEligible()}),...(data.unknownProjectCounts?{}:{project_actions:projectActions}),agent_counts:agentCounts(projectAgents), limits:{usage:data.usage || [],checks:data.checks || [],limits:effective(project).limits},project:projectRows().find(p=>p.id===project?.id) || null,url:`http://127.0.0.1:${server.address().port}`},params));
+      return send(bounded({revision:rev,revisions,startup_hold,unread_total:projectRows().reduce((n,p)=>n+p.unread,0),...(data.unknownGlobalCounts?{}:{restart_paused:restartPaused,...globalEligible()}),...(data.unknownProjectCounts?{}:{project_actions:projectActions}),agent_counts:agentCounts(projectAgents), limits:{usage:data.usage || [],checks:data.checks || [],limits:effective(project).limits},project:projectRows().find(p=>p.id===project?.id) || null,url:`http://127.0.0.1:${server.address().port}`},params));
     }
     if(req.method==='GET' && pathname==='/catalog') return send(bounded(catalog,params));
     if(pathname==='/global-settings') {
@@ -450,6 +451,12 @@ async function fixture(run) {
       if(data.agentTransitionError)return send({status:503,error:data.agentTransitionError});
       Object.assign(agent,{state:req.url.endsWith('/close')?'closed':'idle',pause_reason:null,problem:null});
       return send({});
+    }
+    if (req.url === '/release-hold') {
+      if(data.holdError)return send({status:503,error:data.holdError});
+      if (body.project) data.holdExceptions?.push(body.project);
+      else delete data.holdExceptions;
+      return send({active:!!data.holdExceptions,project_held:false});
     }
     if (req.url === '/resume-all') {
       if(data.resumeAllError)return send({status:503,error:data.resumeAllError});
@@ -4974,7 +4981,7 @@ test('Overview exposes a pending replacement, preserves selected text and perman
   assert.equal(await source.locator('[data-action=pause],[data-action=resume],[data-action=reopen],[data-action=close]').count(),0);
   const target=page.locator('[data-agent="2"]');
   assert.match(await target.textContent(),/queued.*Replacement waiting.*Hard target limit/s);
-  assert.doesNotMatch(await target.textContent(),/waiting for a slot|Ordinary wake reason/);
+  assert.doesNotMatch(await target.textContent(),/wake queued since|Ordinary wake reason/);
   await (await visibleControl(page,source.locator('[data-action=details][data-id="2"]'))).focus();
   data.agents[1].replacement_start.blocked='Target capacity still full'; await page.evaluate(()=>refresh());
   assert.equal(await page.evaluate(()=>document.activeElement.closest('[data-agent]')?.dataset.agent),'1','focus stays on the source successor link, not the successor card Details button');
@@ -4991,7 +4998,7 @@ test('pending first startup uses replacement-specific suspended actions and allo
   const target=page.locator('[data-agent="2"]');
   assert.equal(await target.locator('[data-action=pause]').textContent(),'Pause replacement');
   assert.equal(await target.locator('[data-action=close]').textContent(),'Close replacement');
-  assert.doesNotMatch(await target.textContent(),/Auto-resume is on|Do not show normal wake|waiting for a slot/);
+  assert.doesNotMatch(await target.textContent(),/Auto-resume is on|Do not show normal wake|wake queued since/);
   data.agents[0].state='paused'; await page.evaluate(()=>refresh());
   assert.match(await target.textContent(),/Replacement waiting.*Startup is paused.*Resume replacement to continue/s);
   assert.equal(await target.locator('[data-action=resume]').textContent(),'Resume replacement');
@@ -8166,4 +8173,73 @@ test('thread agent references open scoped details and keep the conversation in p
   await (await visibleControl(page,'#agent-threads-view-all')).click();
   assert.equal(await page.locator('dialog[open]').count(),0);
   assert.equal(await page.locator('#thread-member-filter').inputValue(),'1');
+}));
+
+test('startup hold releases only the confirmed scope and keeps manual pause controls available', async () => fixture(async (page,data) => {
+  await manualPolling(page);
+  const banner=page.getByRole('region',{name:'Startup hold'});
+  const here=page.getByRole('button',{name:'Allow starts in this project'});
+  const all=page.getByRole('button',{name:'Allow starts in all projects'});
+  assert.equal(await banner.isVisible(),false);
+  data.holdExceptions=[];
+  data.agents=[{id:1,project:projectId(1),name:'Worker',harness:'codex',model:'gpt-6-sol',effort:'medium',task:'Review the project',state:'paused',pause_reason:'limit',launched_by:0,launched_at:1720000000}];
+  await page.evaluate(()=>refresh());
+  assert.equal(await banner.isVisible(),true);
+  assert.equal(await page.locator('[data-action=keep-paused]').isEnabled(),true);
+  assert.equal(await page.locator('[data-action=resume]').isDisabled(),true);
+  assert.equal(await page.locator('#resume-project').isDisabled(),true);
+  assert.match(await page.locator('[data-agent="1"] .wait-reason').innerText(),/startup hold/i);
+  await page.locator('[data-open="launch-dialog"]').click();
+  assert.equal(await page.locator('#launch-hold-warning').isVisible(),true);
+  assert.equal(await page.locator('#launch-project-select').evaluate(el=>el.checkValidity()),false);
+  await page.locator('#launch-project-select').selectOption(projectId(2));
+  assert.equal(await page.locator('#launch-hold-warning').isVisible(),false,'switching the launch target clears the previous project warning');
+  await page.keyboard.press('Escape');
+  const confirmations=[];
+  page.on('dialog',dialog=>{confirmations.push(dialog.message());return confirmations.length===1?dialog.dismiss():dialog.accept();});
+  await here.click(); assert.deepEqual(data.requests,[]);
+  if(process.env.ACOM_UI_SCREENSHOT_DIR) {
+    fs.mkdirSync(process.env.ACOM_UI_SCREENSHOT_DIR,{recursive:true});
+    for(const width of [1440,390]){
+      await page.setViewportSize({width,height:840});
+      assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+      await page.screenshot({path:path.join(process.env.ACOM_UI_SCREENSHOT_DIR,`startup-hold-project-${width}.png`)});
+    }
+    await page.setViewportSize({width:1280,height:840});
+  }
+  const pending=await holdRequest(page,'**/release-hold');
+  await here.click(); await pending.started;
+  assert.equal(await all.isDisabled(),true);
+  await all.dispatchEvent('click');
+  await page.locator('#project-select').selectOption(projectId(2));
+  await page.waitForFunction(()=>state.project?.id===projectId(2)&&!refreshPending);
+  pending.release(); await pending.remove();
+  await page.waitForFunction(()=>!document.querySelector('#release-project-hold').disabled);
+  assert.deepEqual(data.holdExceptions,[projectId(1)]);
+  await page.locator('#project-select').selectOption(projectId(1));
+  await page.waitForFunction(()=>state.project?.id===projectId(1)&&!refreshPending);
+  assert.equal(await here.isVisible(),false);
+  assert.equal(await banner.isVisible(),true);
+  assert.equal(await page.locator('[data-action=resume]').isEnabled(),true);
+  assert.match(await banner.innerText(),/starts are allowed in this project/i);
+  data.holdError='Unable to release hold';await all.click();
+  await page.locator('#toast').filter({hasText:data.holdError}).waitFor();
+  assert.equal(await all.isEnabled(),true);
+  delete data.holdError; await all.click();await banner.waitFor({state:'hidden'});
+  assert.match(confirmations[0],/example/);
+  assert.match(confirmations.at(-1),/all projects/);
+  assert.deepEqual(data.requests.map(r=>[r.url,r.body]),[['/release-hold',{project:projectId(1)}],['/release-hold',{}],['/release-hold',{}]]);
+}));
+
+test('startup hold can be released before any project has been added', async () => fixture(async (page,data) => {
+  await manualPolling(page); data.holdExceptions=[]; data.projects=[]; await page.evaluate(()=>refresh());
+  const all=page.getByRole('button',{name:'Allow starts in all projects'});
+  assert.equal(await page.getByRole('button',{name:'Allow starts in this project'}).isVisible(),false);
+  assert.equal(await all.isEnabled(),true);
+  if(process.env.ACOM_UI_SCREENSHOT_DIR){
+    fs.mkdirSync(process.env.ACOM_UI_SCREENSHOT_DIR,{recursive:true});
+    for(const width of [1440,390]){await page.setViewportSize({width,height:840});await page.screenshot({path:path.join(process.env.ACOM_UI_SCREENSHOT_DIR,`startup-hold-empty-${width}.png`)});}
+  }
+  await all.click();await all.waitFor({state:'hidden'});
+  assert.deepEqual(data.requests.map(r=>[r.url,r.body]),[['/release-hold',{}]]);
 }));

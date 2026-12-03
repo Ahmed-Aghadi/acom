@@ -270,7 +270,11 @@ fn overview(ws: &Workspace, q: &Query) -> R<Value> {
     value["unread_total"] = json!(ws.unread_total()?);
     value["revisions"]["projects"] =
         json!(fingerprint(&format!("{registry}:{}", value["revision"])));
-    let revision = fingerprint(&format!("{}:{registry}:{counts}", value["revision"]));
+    value["startup_hold"] = json!(ws.startup_hold(value["project"]["id"].as_str())?);
+    let revision = fingerprint(&format!(
+        "{}:{registry}:{counts}:{}",
+        value["revision"], value["startup_hold"]
+    ));
     value["revision"] = json!(revision);
     if q.get("since").as_deref() == Some(&revision) {
         return Ok(json!({"unchanged":true,"revision":revision}));
@@ -378,6 +382,7 @@ fn route_inner(ws: &Arc<Workspace>, method: &str, p: &[&str], q: &Query, b: &Val
                     | ["pause-all"]
                     | ["resume-all"]
                     | ["resume-restart"]
+                    | ["release-hold"]
             )
         {
             return Err(bad("this is a server-wide route; omit the project prefix"));
@@ -613,7 +618,7 @@ fn route_inner(ws: &Arc<Workspace>, method: &str, p: &[&str], q: &Query, b: &Val
                 .remove_config(ws.global.config_rowid(key)?, &user(b))?;
             Ok(J(json!({"removed":true})))
         }
-        ("POST", [action @ ("pause-all" | "resume-all" | "resume-restart")]) => {
+        ("POST", [action @ ("pause-all" | "resume-all" | "resume-restart" | "release-hold")]) => {
             let project = b
                 .get("project")
                 .map(|p| {
@@ -629,6 +634,7 @@ fn route_inner(ws: &Arc<Workspace>, method: &str, p: &[&str], q: &Query, b: &Val
             let result = match *action {
                 "pause-all" => ws.pause_all(project, &user(b)),
                 "resume-all" => ws.resume_all(project, &user(b)),
+                "release-hold" => Ok(json!(ws.release_hold(project, &user(b))?)),
                 _ => ws.resume_restart(project, &user(b)),
             }?;
             Ok(J(result))
@@ -744,6 +750,66 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.root);
         }
+    }
+
+    #[test]
+    fn startup_hold_rejects_invalid_scopes_and_updates_overview_revisions() {
+        let f = Fixture::new();
+        f.ws.global
+            .lock()
+            .db
+            .execute("INSERT INTO workspace_start_hold VALUES(1)", [])
+            .unwrap();
+        for (_, engine) in f.ws.engines() {
+            engine.lock().starts_held = true;
+        }
+        let project = &f.ids[0];
+        let other = &f.ids[1];
+        let query = format!("project={project}");
+        let before = f.request("GET", "/overview", &query, json!({})).unwrap();
+        let poll = format!("{query}&since={}", before["revision"].as_str().unwrap());
+        assert_eq!(
+            before["startup_hold"],
+            json!({"active":true,"project_held":true})
+        );
+        for body in [
+            json!(null),
+            json!({"agent":1}),
+            json!({"via":1,"via_project":project}),
+            json!({"project":null}),
+            json!({"project":1}),
+            json!({"project":"invalid"}),
+            json!({"project":crate::harness::new_uuid()}),
+        ] {
+            assert!(f.request("POST", "/release-hold", "", body).is_err());
+        }
+        assert!(
+            f.request("POST", "/release-hold", "project=bad", json!({}))
+                .is_err()
+        );
+        assert!(
+            f.request("POST", &format!("/p/{project}/release-hold"), "", json!({}))
+                .is_err()
+        );
+        assert_eq!(
+            f.request("GET", "/overview", &poll, json!({})).unwrap()["unchanged"],
+            true
+        );
+        let allowed = f
+            .request("POST", "/release-hold", "", json!({"project":project}))
+            .unwrap();
+        assert_eq!(allowed, json!({"active": true, "project_held": false}));
+        assert_eq!(
+            f.request("GET", "/overview", &poll, json!({})).unwrap()["startup_hold"],
+            allowed
+        );
+        assert!(f.ws.lookup(other).unwrap().lock().starts_held);
+        let released = f.request("POST", "/release-hold", "", json!({})).unwrap();
+        assert_eq!(released, json!({"active":false,"project_held":false}));
+        assert_eq!(
+            f.request("POST", "/release-hold", "", json!({})).unwrap(),
+            released
+        );
     }
 
     #[test]
