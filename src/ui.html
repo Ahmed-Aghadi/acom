@@ -195,7 +195,7 @@
     .preference-panel { margin-bottom: 24px; }
     .preference-body { padding: 16px 20px; }
     .preference-body p { margin: 4px 0 0; color: var(--secondary); font-size: 13px; }
-    .preference-body .form-grid { margin: 16px 0; }
+    .preference-body .form-grid { margin: 16px 0; align-items: start; }
     .empty { padding: 40px 24px; color: var(--muted); text-align: center; }
     .empty-symbol { display: grid; place-items: center; width: 40px; height: 40px; margin: 0 auto 12px; color: var(--muted); }
     .empty strong { display: block; margin-bottom: 4px; color: var(--ink); font-size: 14px; font-weight: 500; }
@@ -408,6 +408,23 @@
     .message.user .message-head { grid-column: 1; }
     .message-head > .receipt-button { grid-row: auto; grid-column: 1/-1; justify-self: start; text-align: left; padding: 2px 0; min-height: 24px; font-size: 12px; line-height: 1.35; color: var(--muted); background: transparent; border: 0; }
     .receipt-button:hover { text-decoration: underline; }
+    .message-details-button { display: none; }
+    [data-message-layout=header] .message {
+      position: relative; display: block; max-width: min(100%, 760px);
+      background: var(--message-bg); border: 1px solid var(--line); border-radius: 10px;
+    }
+    [data-message-layout=header] .message-head {
+      display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; text-align: left;
+      top: calc(0px - var(--messages-padding)); bottom: auto; z-index: 1;
+      padding: 4px 8px; background: var(--message-bg); border-bottom: 1px solid var(--line); border-radius: 9px 9px 0 0;
+    }
+    [data-message-layout=header] .message-bubble { border: 0; background: transparent; }
+    [data-message-layout=header] .message-target { outline: 2px solid var(--accent); }
+    [data-message-layout=header] .message-target .message-bubble { box-shadow: none; }
+    [data-message-layout=header] .message:is(.failed,.unconfirmed) { border-color: var(--warn); }
+    [data-message-layout=header] .message-tools { margin-inline-start: auto; }
+    [data-message-layout=header] .message-reference, [data-message-layout=header] .message-head .receipt-button { display: none; }
+    [data-message-layout=header] .message-details-button { display: inline-flex; align-items: center; min-height: 28px; padding: 2px 5px; border-color: transparent; background: transparent; color: var(--secondary); font-size: 12px; }
     #receipt-items { margin: 12px 0; }
     #receipt-items > div { border-top: 1px solid var(--line); padding: 10px 0; overflow-wrap: anywhere; }
     #message-receipts-dialog .meta, #thread-access-note, #thread-readonly { white-space: normal; }
@@ -814,7 +831,14 @@
     </section>
     <section class="page" id="page-application" aria-labelledby="application-title">
       <div class="page-heading"><div><h1 id="application-title">Application settings</h1><p class="page-description">Installation-wide controls and preferences for this browser.</p></div></div>
-      <section class="panel preference-panel" aria-labelledby="preferences-title"><div class="panel-head"><h2 id="preferences-title">Browser preferences</h2></div><div class="preference-body"><label class="inline-check"><input type="checkbox" id="confirm-agent-actions" checked>Confirm agent actions</label><p>Ask before pausing, resuming, retrying, closing or reopening agents, including bulk actions. Applies immediately to all projects in this browser at this server address; not part of saved configurations.</p><p id="preferences-status" role="status"></p></div></section>
+      <section class="panel preference-panel" aria-labelledby="preferences-title"><div class="panel-head"><h2 id="preferences-title">Browser preferences</h2></div><div class="preference-body">
+        <p>Applies immediately across projects in this browser at this server address.</p>
+        <div class="form-grid">
+          <label>Theme<select id="theme-preference"><option value="system">Follow system</option><option value="light">Light</option><option value="dark">Dark</option></select></label>
+          <label>Message metadata<select id="message-layout-preference"><option value="auto">Automatic</option><option value="header">Sticky header</option><option value="side">Beside the message</option></select><span>Automatic uses a sticky header on small screens and side metadata on larger screens.</span></label>
+        </div>
+        <label class="inline-check"><input type="checkbox" id="confirm-agent-actions" checked>Confirm agent actions</label><p>Ask before pausing, resuming, retrying, closing or reopening agents, including bulk actions.</p><p id="preferences-status" role="status"></p>
+      </div></section>
       <section class="panel preference-panel" aria-labelledby="server-settings-title"><div class="panel-head"><h2 id="server-settings-title">Server settings</h2><button type="submit" form="server-settings-form" class="small" disabled>Save server settings</button></div><form class="preference-body" id="server-settings-form"><p>Applies to this installation across all projects, independently of project configurations.</p><div class="form-grid"><label>Provider usage check interval (seconds)<input type="number" name="usage_poll_secs" min="15" max="3600" step="1" required disabled><span>Default 120. Account checks do not run model turns; reported reset times can trigger earlier checks.</span></label><label>Metrics sampling interval (seconds)<input type="number" name="metrics_sample_secs" min="1" max="3600" step="1" required disabled><span>Default 5. Historical samples record changes; this does not delay live accounting or subscriptions.</span></label></div><p id="server-settings-status" role="status">Open Application settings to load server settings.</p><button type="button" class="small" id="server-settings-reset" disabled>Reset draft</button></form></section>
     </section>
     <section class="page" id="page-storage" aria-labelledby="storage-page-title">
@@ -932,7 +956,10 @@
     <div class="dialog-actions"><button type="button" data-close="thread-access-dialog">Cancel</button><button class="primary">Save access</button></div>
   </form></dialog>
   <dialog id="message-receipts-dialog" aria-labelledby="message-receipts-title"><form method="dialog">
-    <h2 id="message-receipts-title">Message recipients</h2>
+    <h2 id="message-receipts-title">Message details</h2>
+    <p class="meta" id="receipt-sent"></p>
+    <div class="actions"><button type="button" id="receipt-reference">Copy reference</button><button type="button" id="receipt-link">Copy message link</button></div>
+    <h3 id="receipt-heading">Recipients</h3>
     <p class="meta">Agent members when sent, excluding the sender. Notified means a message notice was delivered. Fetched means the complete message was retrieved. Work marks are set separately.</p>
     <div id="receipt-items"></div><p class="meta" role="status" id="receipt-status"></p>
     <div class="actions"><button type="button" id="receipt-prev" hidden>Previous recipients</button><button type="button" id="receipt-more" hidden>Next recipients</button><button type="button" id="receipt-retry" hidden>Retry</button></div>
@@ -1139,8 +1166,12 @@
     let filterNodeSequence = 0;
     let filterContextRevision = 0;
     const themeMedia = matchMedia('(prefers-color-scheme: dark)');
-    let explicitTheme = ['light','dark'].includes(stored('acom:theme'));
-    function applyTheme(theme) {
+    const themePreference = document.getElementById('theme-preference');
+    const layoutPreference = document.getElementById('message-layout-preference');
+    const compactNavigation = matchMedia('(max-width: 800px)');
+    function applyTheme(choice) {
+      themePreference.value = ['light','dark'].includes(choice) ? choice : 'system';
+      const theme = themePreference.value === 'system' ? (themeMedia.matches ? 'dark' : 'light') : choice;
       document.documentElement.dataset.theme = theme;
       const next = theme === 'dark' ? 'light' : 'dark';
       const button = document.getElementById('theme-toggle');
@@ -1148,13 +1179,25 @@
       button.innerHTML = svgIcon(next === 'dark' ? 'moon' : 'sun');
     }
     document.getElementById('theme-toggle').addEventListener('click', () => {
-      explicitTheme = true;
       const theme = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
-      storeValue('acom:theme', theme); applyTheme(theme);
+      savePreference('acom:theme', theme); applyTheme(theme);
     });
-    themeMedia.addEventListener('change', event => { if (!explicitTheme) applyTheme(event.matches ? 'dark' : 'light'); });
-    applyTheme(document.documentElement.dataset.theme);
-    const compactNavigation = matchMedia('(max-width: 800px)');
+    themeMedia.addEventListener('change', () => { if (themePreference.value === 'system') applyTheme('system'); });
+    function applyMessageLayout(choice) {
+      layoutPreference.value = ['side','header'].includes(choice) ? choice : 'auto';
+      document.documentElement.dataset.messageLayout = layoutPreference.value === 'auto' ? (compactNavigation.matches ? 'header' : 'side') : choice;
+    }
+    compactNavigation.addEventListener('change', () => applyMessageLayout(layoutPreference.value));
+    themePreference.addEventListener('change', () => {
+      savePreference('acom:theme', themePreference.value === 'system' ? null : themePreference.value);
+      applyTheme(themePreference.value);
+    });
+    layoutPreference.addEventListener('change', () => {
+      savePreference('acom:message-layout', layoutPreference.value === 'auto' ? null : layoutPreference.value);
+      applyMessageLayout(layoutPreference.value);
+    });
+    applyTheme(stored('acom:theme'));
+    applyMessageLayout(stored('acom:message-layout'));
     let sidebarPreference = stored('acom:sidebar-collapsed');
     function applySidebar(collapsed, persist = false) {
       const sidebar = document.getElementById('workspace-sidebar');
@@ -2746,6 +2789,9 @@
       }
     });
     let receiptScope = null, recipientPage = null;
+    function setReceiptHeading(summary) {
+      setText($('#receipt-heading'), summary === 'Recipients' ? summary : `Recipients · ${summary}`);
+    }
     async function refreshVisibleReceipts(thread) {
       if (receiptScope?.pending || !$('#messages')?.getClientRects().length) return;
       const rows = [...visibleReceiptMessages].filter(node => node.isConnected && node.dataset.message);
@@ -2764,7 +2810,10 @@
           const counts = new Map(page.items.map(m => [m.id,m.receipts]));
           for (const node of group) {
             const id = Number(node.dataset.message);
-            if (counts.has(id) && node.isConnected) setText($('[data-message-receipts]',node), receiptLabel(counts.get(id)));
+            if (!counts.has(id) || !node.isConnected) continue;
+            const summary=receiptLabel(counts.get(id));
+            setText($('[data-message-receipts]',node),summary);
+            if (recipientPage?.message===id && recipientPage.project===thread.project && recipientPage.thread===thread.id && $('#message-receipts-dialog').open) setReceiptHeading(summary);
           }
           scope.revisions.set(ids,page.revision);
         }
@@ -2822,7 +2871,8 @@
       const delivery = {sending:'Sending…',failed:'Failed · Not sent. Your text is kept here for retry.',unconfirmed:'Delivery unconfirmed · Check the conversation before retrying.'}[m.delivery] || '';
       const reference=local?'':`<span class="message-reference" data-message-id="${esc(m.id)}"><button type="button" data-copy-message-reference="${esc(m.id)}" aria-label="Copy reference for message #${esc(m.id)}" title="Copy message reference">#${esc(m.id)}</button><button type="button" data-copy-message-link="${esc(m.id)}" aria-label="Copy message link" title="Copy message link">${svgIcon('link')}</button></span>`;
       const receipts=local?'':`<button type="button" class="receipt-button" data-message-receipts="${esc(m.id)}" aria-haspopup="dialog" title="View recipient details for message #${esc(m.id)}">${esc(receiptLabel(m.receipts))}</button>`;
-      return `<div class="message ${Number(m.sender) === 0 ? 'user' : ''} ${m.delivery || ''}" ${local ? 'data-pending-message' : 'data-message'}="${esc(m.id)}"><div class="message-head"><span>${Number(m.sender) === 0 ? 'you' : agentReference(m.sender, `agent ${m.sender}`)}${m.outside_membership ? ' · <span class="pill">Outside your membership</span>' : ''}</span><time>${when(m.at)}</time><span class="message-tools">${reference}<button type="button" class="copy-button small" data-copy-message="${esc(m.id)}" aria-label="Copy message" title="Copy message">${svgIcon('copy')}</button></span>${receipts}</div><div class="message-bubble"><div class="message-text">${includeText ? renderMessageText(m.text) : ''}</div>${delivery ? `<div class="message-delivery" role="status">${delivery}</div>` : ''}</div></div>`;
+      const details=local?'':`<button type="button" class="message-details-button" data-message-details="${esc(m.id)}" aria-haspopup="dialog" aria-label="Details for message #${esc(m.id)}">Details</button>`;
+      return `<div class="message ${Number(m.sender) === 0 ? 'user' : ''} ${m.delivery || ''}" ${local ? 'data-pending-message' : 'data-message'}="${esc(m.id)}"><div class="message-head"><span>${Number(m.sender) === 0 ? 'you' : agentReference(m.sender, `agent ${m.sender}`)}${m.outside_membership ? ' · <span class="pill">Outside your membership</span>' : ''}</span><time>${when(m.at)}</time><span class="message-tools">${reference}<button type="button" class="copy-button small" data-copy-message="${esc(m.id)}" aria-label="Copy message" title="Copy message">${svgIcon('copy')}</button>${details}</span>${receipts}</div><div class="message-bubble"><div class="message-text">${includeText ? renderMessageText(m.text) : ''}</div>${delivery ? `<div class="message-delivery" role="status">${delivery}</div>` : ''}</div></div>`;
     }
     function messageText(id) {
       return state.thread?.messages.find(message => String(message.id) === id)?.text ?? [...outgoingMessages.values()].find(message => message.project===state.selectedProject&&message.thread===state.selectedThread&&(message.id === id || String(message.serverId) === id))?.text;
@@ -4217,10 +4267,13 @@
       if(event.target.closest('#message-search-clear-filters')){const form=$('#message-search-form');for(const key of ['sender','threads','from','to'])form.elements[key].value='';form.dispatchEvent(new Event('input',{bubbles:true}));return;}
       const searchResult=event.target.closest('[data-message-result]');
       if(searchResult){$('#message-search-dialog').close();await openThreadReference(Number(searchResult.dataset.resultThread),Number(searchResult.dataset.messageResult));return;}
-      const reference=event.target.closest('[data-copy-message-reference], [data-copy-message-link]');
+      const reference=event.target.closest('[data-copy-message-reference], [data-copy-message-link], #receipt-reference, #receipt-link');
       if(reference){
-        const id=Number(reference.dataset.copyMessageReference||reference.dataset.copyMessageLink);
-        const link=reference.hasAttribute('data-copy-message-link');await copyText(link?referenceLink(state.selectedThread,id):`thread #${state.selectedThread}, message #${id}`,link?'Message link':'Message reference',true);return;
+        const dialog=reference.closest('#message-receipts-dialog');
+        const thread=dialog?recipientPage.thread:state.selectedThread;
+        const id=dialog?recipientPage.message:Number(reference.dataset.copyMessageReference||reference.dataset.copyMessageLink);
+        const link=reference.hasAttribute('data-copy-message-link')||reference.id==='receipt-link';
+        await copyText(link?referenceLink(thread,id,dialog?recipientPage.project:state.selectedProject):`thread #${thread}, message #${id}`,link?'Message link':'Message reference',true);return;
       }
       if(event.target.closest('#copy-thread-link')){await copyText(referenceLink(state.selectedThread),'Thread link',true);return;}
       if(event.target.closest('#thread-filter-members-more')){await loadThreadMemberPicker(true);return;}
@@ -4231,11 +4284,14 @@
       if(event.target.closest('#agent-threads-view-all')){
         const id=selectedAgent;$('#agent-dialog').close();closeThreadDialogs();$('#thread-search').value='';$('#thread-search-id').value='';$('#thread-member-filter').value=String(id);$('#thread-member-match').value='all';state.threadFilter='all';storeValue('thread-filter','all');$('#thread-search-filters').open=true;renderThreadMemberPicker();$('[data-page=threads]').click();await applyThreadFilters();return;
       }
-      const receipts=event.target.closest('[data-message-receipts]');
+      const receipts=event.target.closest('[data-message-receipts], [data-message-details]');
       if (receipts && state.thread) {
-        const id=Number(receipts.dataset.messageReceipts);
-        recipientPage={project:state.thread.project,message:id,pages:[null]};
-        setText($('#message-receipts-title'),`Message #${id} recipients`);
+        const id=Number(receipts.dataset.messageReceipts || receipts.dataset.messageDetails);
+        recipientPage={project:state.thread.project,thread:state.thread.id,message:id,pages:[null]};
+        setText($('#message-receipts-title'),`Message #${id} details`);
+        const head=receipts.closest('.message-head');
+        setText($('#receipt-sent'),`Sent ${$('time',head).textContent}`);
+        setReceiptHeading($('[data-message-receipts]',head).textContent);
         clearContent($('#receipt-items'));setText($('#receipt-status'),'Loading recipients…');
         for(const id of ['receipt-more','receipt-prev','receipt-retry'])document.getElementById(id).hidden=true;
         openDialog($('#message-receipts-dialog'));await loadRecipientPage();return;
@@ -5046,19 +5102,24 @@
       try {await loading;} catch (error) {toast(error.message,true);}
       renderThreads();updatePaging();
     });
-    $('#confirm-agent-actions').checked = state.confirmAgentActions;
-    $('#confirm-agent-actions').addEventListener('change', event => {
-      state.confirmAgentActions = event.target.checked;
-      const saved = storeValue('acom:confirm-agent-actions', String(state.confirmAgentActions));
+    function savePreference(key, value) {
+      const saved = storeValue(key, value);
       const status = $('#preferences-status');
       status.textContent = saved ? 'Saved in this browser.' : 'Applies in this tab only: browser storage is unavailable. This preference may reset when you reload.';
       status.classList.toggle('inline-error', !saved);
+    }
+    $('#confirm-agent-actions').checked = state.confirmAgentActions;
+    $('#confirm-agent-actions').addEventListener('change', event => {
+      state.confirmAgentActions = event.target.checked;
+      savePreference('acom:confirm-agent-actions', String(state.confirmAgentActions));
     });
     window.addEventListener('storage', event => {
-      if (event.key !== null && event.key !== 'acom:confirm-agent-actions') return;
-      state.confirmAgentActions = stored('acom:confirm-agent-actions') !== 'false';
-      $('#confirm-agent-actions').checked = state.confirmAgentActions;
-      $('#preferences-status').textContent = '';
+      if (event.key === null || event.key === 'acom:theme') applyTheme(stored('acom:theme'));
+      if (event.key === null || event.key === 'acom:message-layout') applyMessageLayout(stored('acom:message-layout'));
+      if (event.key === null || event.key === 'acom:confirm-agent-actions') {
+        state.confirmAgentActions = stored('acom:confirm-agent-actions') !== 'false';
+        $('#confirm-agent-actions').checked = state.confirmAgentActions;
+      }
     });
     $('#agent-filter-builder').addEventListener('input', event => {
       if (!event.target.matches('[data-filter-value]')) return;

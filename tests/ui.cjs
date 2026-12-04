@@ -656,7 +656,8 @@ async function fixture(run) {
   let browser;
   try {
     browser = await playwright[browserName].launch({headless:true, executablePath:process.env['PLAYWRIGHT_'+browserName.toUpperCase()] || undefined});
-    const page = await browser.newPage();
+    const context = await browser.newContext();
+    const page = await context.newPage();
     if(process.env.ACOM_UI_TIMEOUT)page.setDefaultTimeout(Number(process.env.ACOM_UI_TIMEOUT));
     await page.addInitScript(`window.projectId=${projectId.toString()};window.configId=${configId.toString()};`);
     page.on('dialog', dialog => { if (page.listenerCount('dialog') === 1) dialog.accept(); });
@@ -2707,7 +2708,7 @@ test('persisted message IDs, copy references and deep links remain distinct from
   assert.equal(url.searchParams.get('project'),projectId(1));assert.equal(url.searchParams.get('thread'),'1');assert.equal(url.searchParams.get('message'),'1');
   const held=await holdRequest(page,'**/messages');await page.locator('#message-form textarea').fill('Pending reply');await page.locator('#message-form button').click();await held.started;
   const pending=page.locator('[data-pending-message]');await pending.waitFor();
-  assert.equal(await pending.locator('[data-message-id],[data-copy-message-reference],[data-copy-message-link]').count(),0,'local attempt IDs are never exposed as persisted references');
+  assert.equal(await pending.locator('[data-message-id],[data-copy-message-reference],[data-copy-message-link],[data-message-details]').count(),0,'local attempt IDs are never exposed as persisted references');
   held.release();await held.remove();await page.locator('[data-message="2"] [data-message-id]').waitFor();
   await page.goto(link);await page.waitForFunction(()=>state.selectedThread===1&&document.querySelector('#messages [data-message="1"].message-target'));
   assert.equal(await page.locator('#page-threads').evaluate(node=>node.classList.contains('active')),true);
@@ -6280,6 +6281,12 @@ test('workspace theme follows the system until changed and persists the explicit
   assert.equal(await page.evaluate(()=>localStorage.getItem('acom:theme')),'light');
   await page.emulateMedia({colorScheme:'dark'}); await reloadPage(page);
   assert.equal(await background(),light);
+  const preference=await visibleControl(page,'#theme-preference');
+  assert.equal(await preference.inputValue(),'light');
+  await preference.selectOption('system');assert.equal(await background(),dark);
+  assert.equal(await page.evaluate(()=>localStorage.getItem('acom:theme')),null);
+  await page.emulateMedia({colorScheme:'light'});
+  await page.waitForFunction(light=>getComputedStyle(document.body).backgroundColor===light,light);
 }));
 
 test('workspace theme stays usable when browser storage is unavailable', async () => fixture(async (page,data) => {
@@ -7950,11 +7957,75 @@ test('closing a nested modal restores its parent without unlocking or dismissing
   assert.deepEqual(data.requests,[]);
 }));
 
+test('sticky message headers keep the full date and actions with their message on a phone',async()=>fixture(async(page,data)=>{
+  const source='A **long** reply with an exact copy.\n\n'.repeat(100);
+  const at=Date.UTC(2024,8,10,12,34)/1000;
+  data.threads=[conversation([{...incoming(1,source),at},{id:2,sender:0,at,text:source},incoming(3,'The next reply')])];
+  data.reads[1]=3;
+  await manualPolling(page);await page.setViewportSize({width:375,height:760});await reloadPage(page);
+  await page.evaluate(()=>Object.defineProperty(navigator,'clipboard',{value:{writeText:async value=>{window.lastCopy=value;}}}));
+  await openSidebar(page);await page.locator('[data-page=threads]').click();await page.locator('[data-thread="1"]').click();
+  for(const id of [1,2]) {
+    const row=page.locator(`[data-message="${id}"]`),head=row.locator('.message-head');
+    await row.waitFor();
+    assert.match(await head.locator('time').textContent(),/2024/);
+    for(const fraction of [.25,.75]) {
+      const metrics=await row.evaluate((el,fraction)=>{
+        const box=el.closest('#messages'),top=box.getBoundingClientRect().top;
+        box.scrollTop+=el.getBoundingClientRect().top-top+el.clientHeight*fraction;
+        const header=el.querySelector('.message-head').getBoundingClientRect();
+        return {top:header.top-top,aligned:Math.abs(header.width-el.querySelector('.message-bubble').getBoundingClientRect().width)<=1,visible:el.getBoundingClientRect().bottom>=header.bottom,overflow:box.scrollWidth-box.clientWidth};
+      },fraction);
+      assert.ok(Math.abs(metrics.top)<=2 && metrics.aligned && metrics.visible && metrics.overflow<=1,JSON.stringify(metrics));
+    }
+    await head.getByRole('button',{name:'Copy message',exact:true}).click();
+    assert.equal(await page.evaluate(()=>window.lastCopy),source);
+    const details=head.locator('[data-message-details]');
+    await details.focus();await page.keyboard.press('Enter');
+    await page.locator('#message-receipts-dialog[open]').waitFor();
+    assert.equal(await page.locator('#message-receipts-title').textContent(),`Message #${id} details`);
+    assert.match(await page.locator('#receipt-sent').textContent(),/2024/);
+    await page.locator('#receipt-reference').click();
+    assert.equal(await page.evaluate(()=>window.lastCopy),`thread #1, message #${id}`);
+    await page.locator('#receipt-link').click();
+    const link=new URL(await page.evaluate(()=>window.lastCopy));
+    assert.equal(link.searchParams.get('project'),projectId(1));
+    assert.equal(link.searchParams.get('thread'),'1');assert.equal(link.searchParams.get('message'),String(id));
+    await page.keyboard.press('Escape');
+    assert.equal(await details.evaluate(el=>el===document.activeElement),true);
+  }
+  assert.ok(await page.locator('[data-message="1"] .message-head').evaluate(el=>el.getBoundingClientRect().bottom<=el.closest('#messages').getBoundingClientRect().top),'the previous header leaves with its message');
+}));
+
+test('message layout preference overrides resizing, survives reload and synchronizes with other tabs',async()=>fixture(async page=>{
+  const layout=()=>page.locator('html').getAttribute('data-message-layout');
+  await manualPolling(page);await page.setViewportSize({width:1200,height:800});await reloadPage(page);
+  assert.equal(await layout(),'side');
+  const pref=await visibleControl(page,'#message-layout-preference');
+  await pref.selectOption('header');assert.equal(await layout(),'header');
+  await reloadPage(page);assert.equal(await layout(),'header');
+  const other=await page.context().newPage();
+  try {
+    await other.goto(page.url());const second=await visibleControl(other,'#message-layout-preference');
+    assert.equal(await second.inputValue(),'header');
+    await second.selectOption('side');
+    await page.waitForFunction(()=>document.documentElement.dataset.messageLayout==='side');
+    await page.setViewportSize({width:375,height:760});assert.equal(await layout(),'side');
+    await second.selectOption('auto');
+    await page.waitForFunction(()=>document.documentElement.dataset.messageLayout==='header');
+    assert.equal(await page.locator('#message-layout-preference').inputValue(),'auto');
+    await page.setViewportSize({width:1200,height:800});
+    await page.waitForFunction(()=>document.documentElement.dataset.messageLayout==='side');
+    assert.equal(await page.evaluate(()=>localStorage.getItem('acom:message-layout')),null);
+  } finally {await other.close();}
+}));
+
 for(const viewport of [{width:1280,height:900},{width:375,height:760}])test(`message metadata floats outside the correct side of short, medium and long bubbles at ${viewport.width}px`,async()=>fixture(async(page,data)=>{
   const source='Review paragraph with **emphasis** and an exact copy.\n\n'.repeat(100);
   const medium=Array.from({length:6},(_,index)=>`Medium line ${index+1}`).join('\n');
   data.threads=[conversation([incoming(1,source),{id:2,sender:0,at:2,text:source},incoming(3,'Short agent reply'),{id:4,sender:0,at:4,text:'Short user reply'},incoming(5,medium),{id:6,sender:0,at:6,text:medium},incoming(7,'Keep space after the medium replies.\n'.repeat(30))])]; data.reads[1]=7;
   await manualPolling(page); await page.setViewportSize(viewport); await reloadPage(page);
+  if (viewport.width===375) await (await visibleControl(page,'#message-layout-preference')).selectOption('side');
   await page.context().grantPermissions(['clipboard-read','clipboard-write']);
   await openSidebar(page); await page.locator('[data-page=threads]').click(); await page.locator('[data-thread="1"]').click();
   for(const id of [1,2,3,4,5,6]) {
@@ -8289,6 +8360,7 @@ test('message receipts distinguish overlapping recipients and update previously 
   const summary=page.locator('[data-message-receipts="1"]');
   assert.match(await summary.textContent(),/2\/3 notified.*2\/3 fetched/);
   await summary.click();await page.locator('#receipt-items [data-recipient="3"]').waitFor();
+  assert.match(await page.locator('#receipt-heading').textContent(),/2\/3 notified.*2\/3 fetched/);
   await page.locator('#receipt-more').click();await page.locator('#receipt-items [data-recipient="1"]').waitFor();
   assert.match(await page.locator('#receipt-items').textContent(),/in-progress/);
   await page.locator('#message-receipts-dialog .dialog-close').click();
@@ -8302,7 +8374,8 @@ test('message receipts distinguish overlapping recipients and update previously 
     for(const width of [1440,390]){
       await page.setViewportSize({width,height:850});
       await page.screenshot({path:path.join(process.env.ACOM_UI_SCREENSHOT_DIR,`thread-receipt-bubble-${width}.png`)});
-      await summary.click();await page.locator('#receipt-items [data-recipient]').first().waitFor();
+      await (width===390?page.locator('[data-message-details="1"]'):summary).click();
+      await page.locator('#receipt-items [data-recipient]').first().waitFor();
       assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
       await page.screenshot({path:path.join(process.env.ACOM_UI_SCREENSHOT_DIR,`receipts-${width}.png`)});
       await page.locator('#message-receipts-dialog .dialog-close').click();
