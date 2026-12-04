@@ -55,7 +55,9 @@ test('dashboard keeps a stable visible page as counts, queries and layouts chang
   assert.equal(await rows.first().locator('.dashboard-name').getAttribute('href'), '/?project=1');
   const agents = rows.first().locator('[data-metric="agents"]');
   assert.equal(await agents.innerText(), '1');
-  assert.equal(await agents.getByRole('link').count(), 0);
+  const destinations = ['agents-all','agents-working','agents-idle','agents-paused','agents-crashed','threads-unread'];
+  assert.deepEqual(await rows.first().locator('.dashboard-metric a').evaluateAll(links=>links.map(link=>link.getAttribute('href'))),
+    destinations.map(hash=>'/?project=1#'+hash));
   await page.click('#dashboard-next');
   await page.waitForFunction(() => document.querySelector('#dashboard-range').textContent.startsWith('26–30'));
   assert.equal(await rows.count(), 5);
@@ -76,7 +78,15 @@ test('dashboard keeps a stable visible page as counts, queries and layouts chang
   assert.equal(await rows.last().locator('[data-metric="unread"] a').getAttribute('href'), '/?project=30#threads-unread');
   assert.equal(await rows.last().locator('[data-metric="working"]').isVisible(), true);
   await page.setViewportSize({width: 390, height: 844});
-  assert.equal(await rows.last().locator('[data-metric="working"]').isVisible(), false);
+  for (const hash of destinations) assert.equal(await rows.last().locator(`a[href$="#${hash}"]`).isVisible(),true);
+  const unreadLink = rows.last().locator('[data-metric="unread"] a');
+  await unreadLink.focus();
+  await page.evaluate(async () => { entries.at(-1).unread=0; delete entries.at(-1).working; window.rev++; await dash.refresh(); });
+  assert.equal(await unreadLink.evaluate(link=>link===document.activeElement),true);
+  assert.equal(await unreadLink.getAttribute('aria-label'),'View unread messages in Project 30 (0)');
+  const unknown = rows.last().locator('[data-metric="working"] a');
+  assert.equal(await unknown.locator('span').first().textContent(),'—');
+  assert.equal(await unknown.getAttribute('aria-label'),'View working agents in Project 30 (count unavailable)');
   assert.equal(await rows.last().locator('[data-metric="unread"] .dashboard-metric-label').isVisible(), true);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
   await page.evaluate(async () => { window.staleCursor = true; await dash.refresh(); });

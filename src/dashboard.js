@@ -9,7 +9,7 @@ window.createProjectDashboard = function ({api, onStatus}) {
   const previous = find('#dashboard-prev');
   const next = find('#dashboard-next');
   const metrics = [
-    ['agents', 'agents'], ['working', 'working', 'agents-working'],
+    ['agents', 'agents', 'agents-all'], ['working', 'working', 'agents-working'],
     ['idle', 'idle', 'agents-idle'], ['paused', 'paused', 'agents-paused'],
     ['crashed', 'crashed', 'agents-crashed'], ['unread', 'unread messages', 'threads-unread']
   ];
@@ -46,10 +46,11 @@ window.createProjectDashboard = function ({api, onStatus}) {
       const cell = child(row, 'td', 'dashboard-metric');
       cell.dataset.metric = key;
       cell.setAttribute('role', 'cell');
-      const link = child(cell, hash ? 'a' : 'span');
+      const link = child(cell, 'a');
+      link.href = name.getAttribute('href') + '#' + hash;
       const number = child(link, 'span');
       const mobileLabel = child(link, 'span', 'dashboard-metric-label');
-      return {cell, link, number, key, label, mobileLabel, href: hash && name.getAttribute('href') + '#' + hash};
+      return {link, number, key, label, mobileLabel};
     });
     return {row, name, hold, path, counts};
   }
@@ -69,21 +70,15 @@ window.createProjectDashboard = function ({api, onStatus}) {
       write(item.name, projectName);
       write(item.path, project.path ?? 'Path omitted from this page.');
       item.hold.hidden = !project.starts_held;
-      for (const {cell, link, number, key, label, mobileLabel, href} of item.counts) {
+      for (const {link, number, key, label, mobileLabel} of item.counts) {
         const count = project[key];
         const units = count === 1 ? label.replace(/s$/, '') : label;
+        const value = count?.toLocaleString();
         write(mobileLabel, units);
-        write(number, count?.toLocaleString() ?? '—');
-        cell.classList.toggle('is-zero', count === 0);
-        if (!href) continue;
-        if (count > 0) {
-          if (!link.hasAttribute('href')) link.setAttribute('href', href);
-          const description = count + ' ' + units + ' in ' + projectName;
-          if (link.getAttribute('aria-label') !== description) link.setAttribute('aria-label', description);
-        } else {
-          link.removeAttribute('href');
-          link.removeAttribute('aria-label');
-        }
+        write(number, value ?? '—');
+        const subject = key === 'agents' ? 'all agents' : key === 'unread' ? 'unread messages' : label + ' agents';
+        const description = `View ${subject} in ${projectName} (${value ?? 'count unavailable'})`;
+        if (link.getAttribute('aria-label') !== description) link.setAttribute('aria-label', description);
       }
       if (item.row !== position) body.insertBefore(item.row, position);
       position = item.row.nextElementSibling;

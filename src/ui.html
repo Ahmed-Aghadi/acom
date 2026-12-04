@@ -262,7 +262,6 @@
     .dashboard-path { display: block; margin-top: 3px; color: var(--muted); line-height: 1.4; }
     .dashboard-hold { margin-left: 8px; color: var(--warn); font-size: 12px; white-space: nowrap; }
     .dashboard-metric { font-variant-numeric: tabular-nums; }
-    .dashboard-metric.is-zero > * { color: var(--muted); }
     .dashboard-metric > * { display: inline-flex; gap: 4px; align-items: center; justify-content: end; min-width: 28px; min-height: 28px; }
     .dashboard-metric-label { display: none; }
     .dashboard-pager { display: flex; justify-content: end; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
@@ -282,7 +281,6 @@
       .dashboard-table tbody tr { display: flex; flex-wrap: wrap; column-gap:14px; padding:14px 16px; border-top:1px solid var(--line); background: var(--panel); }
       .dashboard-table td { display: block; padding: 0; border: 0; }
       .dashboard-table td:first-child { flex-basis: 100%; margin-bottom: 4px; }
-      .dashboard-metric.is-zero:not([data-metric="agents"]) { display: none; }
       .dashboard-metric-label { display: inline; color: var(--secondary); }
     }
     @container (max-width: 420px) {

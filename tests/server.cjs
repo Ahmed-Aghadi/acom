@@ -2679,6 +2679,12 @@ async function browserDashboardChecks(browser, url, home, first, second) {
   const db = new DatabaseSync(path.join(projectHome(home, first), 'acom.db'));
   const other = new DatabaseSync(path.join(projectHome(home, second), 'acom.db'));
   try {
+    await page.goto(url);
+    const emptyAgents = page.locator(`a[href="/?project=${first}#agents-all"]`);
+    assert.equal(await emptyAgents.locator('span').first().textContent(),'0');
+    await emptyAgents.click();
+    await page.locator('#agents').getByText('No agents yet',{exact:true}).waitFor();
+
     const insertAgent = "INSERT INTO agents(id,project,name,task,harness,model,effort,state,launched_by,launched_at) VALUES(?,1,?,'Sample task','codex','test','medium',?,0,0)";
     const agent = db.prepare(insertAgent);
     other.prepare(insertAgent).run(1, 'Editor', 'closed');
@@ -2700,16 +2706,23 @@ async function browserDashboardChecks(browser, url, home, first, second) {
     assert.deepEqual(projectRequests, [], 'the home page must not fetch a project workspace');
     page.off('request', track);
     await search.fill('');
-    const projectRow = rows.filter({has:page.locator('a[href$="#agents-crashed"]')});
-    await projectRow.locator('a[href$="#agents-crashed"]').click();
-    await page.locator('[data-agent-filter="crashed"][aria-pressed="true"]').waitFor();
-    await page.locator('#agents [data-agent="1"]').waitFor();
-    assert.equal(new URL(page.url()).searchParams.get('project'), first);
-    assert.equal(await page.locator('#agents [data-agent]').count(), 1);
-    await page.goBack();
+    const projectRow = rows.filter({has:page.locator(`.dashboard-name[href="/?project=${first}"]`)});
+    for (const [category,count] of [['all',3],['working',0],['idle',1],['paused',0],['crashed',1]]) {
+      await projectRow.locator(`a[href$="#agents-${category}"]`).click();
+      await page.locator(`[data-agent-filter="${category}"][aria-pressed="true"]`).first().waitFor({state:'attached'});
+      await page.locator('#agent-count').filter({hasText:`Showing ${count} of ${count} matches · 3 total`}).waitFor();
+      assert.equal(new URL(page.url()).searchParams.get('project'),first);
+      assert.equal(await page.locator('#agents [data-agent]').count(),count);
+      if (!count) await page.locator('#agents').getByText('No agents match',{exact:true}).waitFor();
+      await page.goBack();
+    }
     await projectRow.locator('a[href$="#threads-unread"]').click();
     await page.locator('#thread-list [data-thread="1"]').waitFor();
     assert.equal(await page.locator('[data-thread-filter="unread"]').getAttribute('aria-pressed'), 'true');
+    await page.goBack();
+    await rows.locator(`a[href="/?project=${second}#threads-unread"]`).click();
+    await page.locator('#thread-list').getByText('No unread messages in this project',{exact:true}).waitFor();
+    assert.equal(await page.locator('[data-thread-filter="unread"]').getAttribute('aria-pressed'),'true');
     await page.goBack();
     await rows.locator('a[href$="' + second + '"]').click();
     await page.locator('#page-overview').waitFor();
