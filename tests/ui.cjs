@@ -7,7 +7,9 @@ const fs = require('node:fs');
 const http = require('node:http');
 const path = require('node:path');
 const { createHash } = require('node:crypto');
-const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
+const playwright = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
+const browserName = process.env.ACOM_UI_BROWSER || 'chromium';
+if (!['chromium','webkit'].includes(browserName)) throw new Error('ACOM_UI_BROWSER must be chromium or webkit');
 const markdownAsset = '/assets/markdown-it-15.0.3.min.js';
 const projectId = id => `10000000-0000-4000-8000-${String(id).padStart(12,'0')}`;
 const configId = id => Number(id)===1 ? 'default' : `20000000-0000-4000-8000-${String(id).padStart(12,'0')}`;
@@ -296,7 +298,7 @@ async function fixture(run) {
     }
     if (pathname === '/dashboard') {
       const rows=projectRows().map(p=>({...p, ...Object.fromEntries(['working','idle','paused','crashed'].map(state=>[state,data.agents.filter(a=>a.project===p.id&&a.state===state).length])),starts_held:!!data.holdExceptions&&!data.holdExceptions.includes(p.id)}));
-      return send({items:rows,total:rows.length,total_projects:rows.length,total_agents:data.agents.length,revision:hash([rows,data.holdExceptions]),has_more:false,next_cursor:null,
+      return send({items:rows,total:rows.length,total_projects:rows.length,total_agents:data.agents.length,total_working:rows.reduce((n,p)=>n+p.working,0),total_paused:rows.reduce((n,p)=>n+p.paused,0),revision:hash([rows,data.holdExceptions]),has_more:false,next_cursor:null,
         ...globalEligible(),restart_paused:data.agents.filter(a=>a.state==='paused'&&a.pause_reason==='restart').length,startup_hold:{active:!!data.holdExceptions,project_held:false}});
     }
     if (req.url.startsWith('/overview')) {
@@ -643,7 +645,7 @@ async function fixture(run) {
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   let browser;
   try {
-    browser = await chromium.launch({ headless: true, ...(process.env.PLAYWRIGHT_CHROMIUM ? { executablePath: process.env.PLAYWRIGHT_CHROMIUM } : {}) });
+    browser = await playwright[browserName].launch({headless:true, executablePath:process.env['PLAYWRIGHT_'+browserName.toUpperCase()] || undefined});
     const page = await browser.newPage();
     if(process.env.ACOM_UI_TIMEOUT)page.setDefaultTimeout(Number(process.env.ACOM_UI_TIMEOUT));
     await page.addInitScript(`window.projectId=${projectId.toString()};window.configId=${configId.toString()};`);
@@ -955,8 +957,12 @@ test('permission drafts preserve focus across polling and selection, then reject
   await page.locator('[data-id="1"][data-action=details]').click();await (await visibleControl(page,'#agent-permissions > summary')).click();
   assert.equal(await page.locator('#permission-state-0-working').isChecked(),true);
   await page.waitForFunction(()=>!permissionEntry().loading);
+  const staleWrite=await holdRequest(page, url=>url.pathname==='/agents/1/permissions','PUT');
+  await (await visibleControl(page,'#permission-save')).click();
+  await staleWrite.started;
   data.permissionGrants[key]=[];
-  await (await visibleControl(page,'#permission-save')).click();await page.waitForFunction(()=>permissionEntry().conflict&&!permissionEntry().saving);
+  staleWrite.release();await staleWrite.remove();
+  await page.waitForFunction(()=>permissionEntry().conflict&&!permissionEntry().saving);
   assert.equal(await page.locator('#permission-state-0-working').isChecked(),true,'a rejected save retains its draft');
   assert.deepEqual(data.permissionGrants[key],[],'a stale version cannot restore permissions');
   assert.equal(await page.locator('#permission-save').isDisabled(),true);await page.evaluate(()=>refresh());
@@ -1016,16 +1022,16 @@ test('history panels load only on demand and keep project, agent and account req
   await manualPolling(page);await reloadPage(page);
   assert.equal(data.wireRequests.filter(request=>/^\/(?:p\/[^/]+\/)?metrics(?:\?|\/)/.test(request.url)).length,0);
   const overview=page.locator('#overview-history-host');
-  await page.locator('[data-page=usage]').click();await overview.getByRole('status').filter({hasText:'stored envelopes loaded'}).waitFor();
+  await page.locator('[data-page=usage]').click();await overview.getByRole('status').filter({hasText:/history records? loaded/}).waitFor();
   const projectRequest=data.wireRequests.find(request=>request.url.startsWith('/metrics/projects?'));
   assert.equal(new URL(projectRequest.url,'http://test').searchParams.get('projects'),projectId(1));
   assert.equal(new URL(projectRequest.url,'http://test').searchParams.get('scope'),'recorded_here');
   const accountLoaded=page.waitForResponse(response=>{const url=new URL(response.url());return url.pathname==='/metrics'&&url.searchParams.get('entity')==='account:claude:five_hour';});
-  await overview.getByLabel('Source',{exact:true}).selectOption('account');await accountLoaded;await overview.getByRole('status').filter({hasText:'stored envelopes loaded'}).waitFor();
+  await overview.getByLabel('Source',{exact:true}).selectOption('account');await accountLoaded;await overview.getByRole('status').filter({hasText:/history records? loaded/}).waitFor();
   assert.ok(data.wireRequests.some(request=>request.url.startsWith('/metrics/series?')));
   assert.ok(data.wireRequests.some(request=>request.url.startsWith('/metrics?')&&new URL(request.url,'http://test').searchParams.get('entity')==='account:claude:five_hour'));
   await page.locator('[data-page=overview]').click();await page.locator('[data-action=details]').click();const agent=page.locator('#agent-history-host');
-  await page.locator('#agent-tabs-usage').click();await agent.getByRole('status').filter({hasText:'stored envelopes loaded'}).waitFor();
+  await page.locator('#agent-tabs-usage').click();await agent.getByRole('status').filter({hasText:/history records? loaded/}).waitFor();
   assert.ok(data.wireRequests.some(request=>request.url.startsWith(`/p/${projectId(1)}/metrics?`)&&new URL(request.url,'http://test').searchParams.get('entity')==='agent:1'));
   assert.equal(data.wireRequests.some(request=>request.url.startsWith(`/p/${projectId(1)}/metrics/projects`)),false,'global project aggregation is not implicitly retargeted');
   assert.equal(data.requests.length,0,'reading charts does not modify saved data');
@@ -1308,10 +1314,13 @@ test('thread disclosure resizing keeps latest readers at the bottom and does not
     assert.equal(position.following,true,`${selector} preserves follow-latest mode`);
   }
   await page.locator('#messages').evaluate(node=>{node.scrollTop=160;});
-  const selected=await selectText(page,'[data-message="2"] .message-text');
   const scroll=await page.locator('#messages').evaluate(node=>node.scrollTop);
   for(const selector of ['#thread-details','#thread-history','#thread-details']) {
-    await page.locator(`${selector} > summary`).focus(); await page.locator(`${selector} > summary`).press('Enter');
+    const summary=page.locator(`${selector} > summary`);
+    await summary.focus();
+    // WebKit clears a document selection on focus changes. Exercise expansion with text selected.
+    const selected=await selectText(page,'[data-message="2"] .message-text');
+    await summary.press('Enter');
     await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
     assert.equal(await page.locator('#messages').evaluate(node=>node.scrollTop),scroll,`${selector} keeps the earlier reading position`);
     assert.equal(await page.evaluate(()=>getSelection().toString()),selected,`${selector} preserves selected message text`);
@@ -2373,6 +2382,7 @@ test('prompt guidance is literal and recovery settings persist independently of 
   assert.equal(await page.locator('[name=prompt_resume]').inputValue(),text);
   assert.equal(data.settings.prompts.resume,text);
   await page.locator('[data-page=application]').click();
+  await page.waitForFunction(() => !document.querySelector('[name=usage_poll_secs]').disabled);
   assert.equal(await page.locator('[name=usage_poll_secs]').inputValue(),'120');
   assert.equal(await page.locator('[name=auto_resume]').isChecked(),false);
 }));
@@ -3941,6 +3951,34 @@ test('mobile sidebar defaults closed and navigation gives the conversation the v
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
 }));
 
+test('phone navigation overlays the workspace and restores keyboard focus without moving the reader', async () => fixture(async (page,data) => {
+  data.agents=designAgents();await manualPolling(page);await page.setViewportSize({width:390,height:700});await reloadPage(page);
+  await page.locator('#sidebar-toggle').focus();
+  await page.keyboard.press('Enter');
+  const drawer=page.getByRole('dialog',{name:'Workspace navigation'});
+  assert.equal(await drawer.isVisible(),true);
+  assert.ok(await page.locator('.workspace').evaluate(node=>node.inert));
+  assert.equal(await drawer.locator('.sidebar-close').evaluate(node=>node===document.activeElement),true);
+  await page.keyboard.press('Shift+Tab');
+  assert.equal(await page.evaluate(()=>document.activeElement===document.querySelector('#system-menu summary')),true);
+  await page.keyboard.press('Tab');
+  assert.equal(await drawer.locator('.sidebar-close').evaluate(node=>node===document.activeElement),true);
+  const position=await page.locator('#main-content').boundingBox();
+  await page.keyboard.press('Escape');
+  assert.equal(await page.locator('#sidebar-toggle').evaluate(node=>node===document.activeElement),true);
+  assert.deepEqual(await page.locator('#main-content').boundingBox(),position);
+  await openSidebar(page);
+  const scrim=page.locator('.nav-scrim');
+  await scrim.click({position:{x:(await scrim.boundingBox()).width-10,y:200}});
+  assert.equal(await drawer.count(),0);
+  assert.equal(await page.locator('.workspace').evaluate(node=>node.inert),false);
+  await openSidebar(page);
+  await page.locator('[data-page=settings]').click();
+  await page.locator('#settings-jump-models').focus();
+  await page.keyboard.press('ArrowRight');
+  assert.equal(await page.locator('#settings-jump-limits').getAttribute('aria-selected'),'true');
+}));
+
 test('copy controls preserve exact project paths and agent detail values across polling', async () => fixture(async (page, data) => {
   const task = 'Review "quoted" paths & <tags>\nKeep this second line.';
   data.projects[0].path = '/projects/example with "quotes" & spaces';
@@ -5139,7 +5177,7 @@ test('restart-paused counts refresh across projects without disturbing selected 
   await page.evaluate(()=>getSelection().removeAllRanges());
   await page.locator('[data-agent="1"] [data-action=details]').click();
   await page.locator('#agent-details dt[data-key=pause_reason]').waitFor();
-  assert.equal(await page.locator('#agent-details dt[data-key=pause_reason] + dd').textContent(),'user');
+  assert.equal(await page.locator('#agent-details dt[data-key=pause_reason] + dd').textContent(),'manual');
   await page.locator('#agent-dialog [data-close=agent-dialog]').click();
   await page.setViewportSize({width:390,height:844});
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth),true,'the global count and scope fit the mobile header');
@@ -5427,6 +5465,7 @@ test('current-project bulk counts ignore search and paging, reset on project swi
   assert.equal(await page.locator('#pause-project').isDisabled(),true);
   assert.equal(await page.locator('#resume-project').isDisabled(),true);
   await page.setViewportSize({width:390,height:844});
+  await page.waitForFunction(()=>document.querySelector('#sidebar-toggle').getAttribute('aria-expanded')==='false');
   assert.equal(await page.locator('#system-menu').evaluate(menu=>menu.open),false);
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
   await openGlobalActions(page); await page.locator('#system-menu > summary').focus(); await page.evaluate(()=>refresh());
@@ -7086,7 +7125,7 @@ for(const theme of ['light','dark'])for(const width of [1600,1024,390,320])test(
   await openSidebar(page);await page.locator('[data-page=threads]').click();await page.locator('[data-thread="1"]').click();await page.locator('[data-message="2"]').waitFor();await capture('conversation');
 }));
 
-for (const width of [1600,1024,390,320]) for (const scenario of ['empty','populated','large-counts']) test(`agent quick filters align and wrap at ${width}px with ${scenario}`,async()=>fixture(async(page,data)=>{
+for (const width of [1600,1024]) for (const scenario of ['empty','populated','large-counts']) test(`agent quick filters align and wrap at ${width}px with ${scenario}`,async()=>fixture(async(page,data)=>{
   data.agents=scenario==='empty'?[]:['working','idle','paused','crashed','done','closed','replaced'].map((state,index)=>({id:index+1,project:projectId(1),name:`Worker ${state}`,state}));
   await manualPolling(page);await page.setViewportSize({width,height:900});await reloadPage(page);
   if(scenario==='large-counts')await page.locator('[data-agent-count]').evaluateAll(nodes=>nodes.forEach(node=>node.textContent='1,000,000'));
@@ -7111,14 +7150,9 @@ for (const width of [1600,1024,390,320]) for (const scenario of ['empty','popula
   assert.equal(closed.overlaps,false,'controls never overlap');
   assert.equal(closed.countOverflow,false,'full counts stay within their buttons');
   assert.ok(closed.heights.every(height=>height>=32),'every quick-filter control has a usable height');
-  if(width>=1024||scenario!=='large-counts')assert.ok(closed.heights.every(height=>Math.abs(height-32)<1),'buttons and More states share the same compact height');
+  assert.ok(closed.heights.every(height=>Math.abs(height-32)<1),'buttons and More states share the same compact height');
   if(scenario==='large-counts')assert.ok(closed.counts.every(count=>count==='1,000,000'),'large counts remain exact, not truncated or abbreviated');
-  if(width<=480)for(const group of closed.groups){
-    assert.ok(Math.abs(group[0].top-group[1].top)<1&&Math.abs(group[2].top-group[3].top)<1,'mobile shortcuts form two intentional rows');
-    assert.ok(Math.abs(group[0].left-group[2].left)<1&&Math.abs(group[1].left-group[3].left)<1,'mobile shortcut columns align');
-    assert.ok(Math.abs(group[0].height-group[1].height)<1&&Math.abs(group[2].height-group[3].height)<1,'wrapped counts preserve equal row heights');
-  }
-  if(width>=1024&&scenario!=='large-counts')assert.ok(Math.abs(closed.more.top-closed.first.top)<1,'More states aligns with the exact-state row, not above it');
+  if(scenario!=='large-counts')assert.ok(Math.abs(closed.more.top-closed.first.top)<1,'More states aligns with the exact-state row, not above it');
   await more.focus();await more.press('Enter');assert.equal(await page.locator('.state-shortcuts > details').evaluate(node=>node.open),true);
   const expanded=await check();assert.equal(expanded.overflow,false);assert.equal(expanded.outside,false);assert.equal(expanded.overlaps,false);assert.equal(expanded.countOverflow,false);
   const terminals=await page.locator('[aria-label="Additional agent states"]').boundingBox();
@@ -7129,6 +7163,30 @@ for (const width of [1600,1024,390,320]) for (const scenario of ['empty','popula
   assert.equal(await page.locator('[data-agent-filter][aria-pressed=true]').count(),1);
   await more.focus();await more.press('Space');assert.equal(await page.locator('.state-shortcuts > details').evaluate(node=>node.open),false);
   assert.match(await page.locator('#agent-filter-chips').textContent(),/closed/i,'the selected terminal state remains visible when collapsed');
+}));
+
+for (const width of [320,390]) test(`phone agent view preserves category, query and counts on resize at ${width}px`, async () => fixture(async (page,data) => {
+  data.agents=designAgents();
+  await manualPolling(page);
+  await page.setViewportSize({width,height:780});
+  await reloadPage(page);
+  const picker=page.getByLabel('Agent view',{exact:true});
+  assert.equal(await picker.isVisible(),true);
+  assert.equal(await picker.locator('option').count(),11);
+  assert.equal(await picker.locator('option[value=crashed]').textContent(),'Crashed (1)');
+  await picker.selectOption('crashed');
+  await page.waitForFunction(()=>state.agentBrowser.length===1 && state.agentBrowser[0].state==='crashed');
+  const search=page.getByRole('searchbox',{name:'Search agents'});
+  await search.fill('name:"does not match"');
+  await page.waitForFunction(()=>document.querySelector('#compact-agent-view option:checked').textContent==='Crashed (0)');
+  await page.setViewportSize({width:1280,height:800});
+  assert.equal(await picker.isVisible(),false);
+  assert.equal(await page.locator('[data-agent-filter=crashed]').getAttribute('aria-pressed'),'true');
+  await page.locator('[data-agent-filter=all]').click();
+  await page.setViewportSize({width,height:780});
+  assert.equal(await picker.inputValue(),'all');
+  assert.equal(await search.inputValue(),'name:"does not match"');
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
 }));
 
 test('state shortcuts replace summary views rather than stacking incompatible categories and keep whole-project counts',async()=>fixture(async(page,data)=>{
@@ -7773,7 +7831,9 @@ test('workspace sections separate settings scopes and keep agent reading and edi
 
 test('section navigation is keyboard accessible and retains drafts, read-only access and hidden validation',async()=>fixture(async(page,data)=>{
   await manualPolling(page);await reloadPage(page);await page.locator('[data-page=settings]').click();
-  const models=page.locator('#settings-jump-models');await models.focus();await models.press('ArrowRight');
+  const models=page.locator('#settings-jump-models');
+  assert.equal(await page.locator('#settings-jump').getAttribute('aria-orientation'),'vertical');
+  await models.focus();await models.press('ArrowDown');
   assert.equal(await page.locator('#settings-jump-limits').getAttribute('aria-selected'),'true');
   assert.equal(await page.locator('#settings-jump-limits').evaluate(node=>document.activeElement===node),true);
   await page.locator('[data-limit=active] [name=soft]').fill('4');

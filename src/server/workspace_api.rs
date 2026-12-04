@@ -843,6 +843,8 @@ mod tests {
         let filtered = get("search=TWO");
         assert_eq!(filtered["total"], 1);
         assert_eq!(filtered["total_agents"], 2);
+        assert_eq!(filtered["total_paused"], 1);
+        assert_eq!(filtered["total_working"], 1);
         assert_eq!(filtered["items"][0]["id"], f.ids[1]);
         assert_eq!(get("search=%25")["total"], 0);
         assert_eq!(get("search=workspace-api-test")["total"], 2);

@@ -75,6 +75,8 @@ impl Workspace {
         let engines = self.engines();
         let total_projects = engines.len();
         let mut total_agents = 0;
+        let mut total_working = 0;
+        let mut total_paused = 0;
         let mut pause = 0;
         let mut resume = 0;
         let mut restart = 0;
@@ -82,6 +84,8 @@ impl Workspace {
             let index = indexes.get(&id);
             let (counts, unread, held) = engine.dashboard_counts(index.is_some())?;
             total_agents += counts["agents"].as_i64().unwrap();
+            total_working += counts["working"].as_i64().unwrap();
+            total_paused += counts["paused"].as_i64().unwrap();
             pause += counts["pause_eligible"].as_i64().unwrap();
             if !held {
                 resume += counts["resume_eligible"].as_i64().unwrap();
@@ -98,6 +102,7 @@ impl Workspace {
         }
         let mut page = json!({
             "items":[], "total":total, "total_projects":total_projects, "total_agents":total_agents,
+            "total_working":total_working, "total_paused":total_paused,
             "pause_eligible":pause,"resume_eligible":resume,"restart_paused":restart,
             "startup_hold":self.startup_hold(None)?, "revision":"0000000000000000",
             "has_more":false,"next_cursor":null

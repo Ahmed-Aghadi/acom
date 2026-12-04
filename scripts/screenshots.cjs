@@ -116,6 +116,8 @@ async function main() {
     const page = await browser.newPage({ viewport: { width: 1600, height: 1000 }, deviceScaleFactor: 1, colorScheme: 'dark', locale: 'en-US', timezoneId: 'UTC' });
     const pageErrors = [];
     page.on('pageerror', error => pageErrors.push(error.message));
+    const images = process.env.ACOM_SCREENSHOT_DIR || path.resolve(__dirname, '../docs/images');
+    fs.mkdirSync(images, { recursive: true });
     await page.goto(`${base}/?project=${project.id}`);
     await page.locator('#agents [data-agent]').nth(3).waitFor();
     await page.waitForFunction(() => document.querySelector('#live-text').textContent === 'live');
@@ -125,8 +127,6 @@ async function main() {
     assert.equal(await page.locator('#agents [data-agent]').count(), 4);
     assert.equal(await page.locator('#usage').innerText().then(text => (text.match(/unknown/g) || []).length), 4);
     assert.doesNotMatch(await page.locator('body').innerText(), /\/home\/|\/tmp\/acom-/);
-    const images = process.env.ACOM_SCREENSHOT_DIR || path.resolve(__dirname, '../docs/images');
-    fs.mkdirSync(images, { recursive: true });
     await page.setViewportSize({ width: 1600, height: await page.evaluate(() => document.documentElement.scrollHeight) });
     await page.screenshot({ path: path.join(images, 'overview.png'), fullPage: true, animations: 'disabled' });
     await page.setViewportSize({ width: 1600, height: 1000 });
@@ -160,6 +160,20 @@ async function main() {
     assert.ok(await page.locator('#message-search-results mark').count() >= 3);
     await page.mouse.move(0, 0);
     await page.locator('#message-search-dialog').screenshot({ path: path.join(images, 'search.png'), animations: 'disabled' });
+    // The directory includes projects that have no agents yet.
+    for (const name of ['client-app', 'release-tools']) {
+      const folder = path.join(root, name);
+      fs.mkdirSync(folder);
+      const added = await api('POST', '/projects', {path:folder});
+      const registry = new DatabaseSync(path.join(home, 'global', 'acom.db'));
+      try { registry.prepare('UPDATE workspace_projects SET path=? WHERE id=?').run('/workspace/' + name, added.id); }
+      finally { registry.close(); }
+    }
+    await page.goto(base);
+    await page.waitForFunction(() => document.querySelectorAll('.dashboard-name').length === 3 && document.querySelector('[data-total="total_agents"]').textContent === '4');
+    assert.doesNotMatch(await page.locator("body").innerText(), /\/home\/|\/tmp\//);
+    const directory = await page.locator('.dashboard-directory').boundingBox();
+    await page.screenshot({path:path.join(images,'dashboard.png'),animations:'disabled',clip:{x:0,y:0,width:1600,height:Math.ceil(directory.y + directory.height + 32)}});
     assert.deepEqual(pageErrors, []);
     const agents = (await api('GET', `/agents?project=${project.id}`)).items;
     assert.deepEqual(agents.map(agent => agent.state).sort(), ['closed', 'idle', 'paused', 'working']);
@@ -171,7 +185,7 @@ async function main() {
     for (const dir of [path.join(runtimeHome, 'logs'), env.CODEX_HOME, env.CLAUDE_CONFIG_DIR]) {
       assert.ok(!fs.existsSync(dir) || fs.readdirSync(dir).length === 0, `capture must not create harness logs or native files: ${dir}`);
     }
-    console.log(`Captured dark overview.png, agent.png, settings.png, threads.png and search.png in ${images}; sample fixture only, no provider turns.`);
+    console.log(`Captured dark dashboard.png, overview.png, agent.png, settings.png, threads.png and search.png in ${images}; sample fixture only, no provider turns.`);
   } finally {
     try { if (browser) await browser.close(); }
     finally {

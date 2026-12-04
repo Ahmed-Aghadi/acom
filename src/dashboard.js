@@ -57,7 +57,7 @@ window.createProjectDashboard = function ({api, onStatus}) {
 
   function render(page) {
     const totals = (count, noun) => count.toLocaleString() + ' ' + noun + (count === 1 ? '' : 's');
-    write(find('#dashboard-summary'), totals(page.total_projects, 'project') + ' · ' + totals(page.total_agents, 'agent'));
+    for (const field of view.querySelectorAll('[data-total]')) write(field, page[field.dataset.total]?.toLocaleString() ?? '—');
     const keep = new Set(page.items.map(project => project.id));
     for (const [id, item] of rows) {
       if (!keep.has(id)) { item.row.remove(); rows.delete(id); }

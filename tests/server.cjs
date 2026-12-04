@@ -2589,7 +2589,7 @@ async function browserMessageChecks(url, api, project, agent, thread, home) {
     await page.locator(`[data-message="${closedMessage.id}"]`).waitFor();
     await until(async()=>(await api('GET',`/threads/${thread}`)).unread===0,'reopening marks the displayed message read');
     await page.locator('[data-page=overview]').click();
-    await page.locator(`[data-action=details][data-id="${agent}"]`).click();
+    await page.locator(`#agents [data-action=details][data-id="${agent}"]`).click();
     await page.waitForFunction(() => document.querySelector('#agent-detail-status').textContent.startsWith('Live'));
     const details = await api('GET', `/agents/${agent}`);
     assert.ok((await page.locator('#agent-details').textContent()).includes(details.conversation_history));
@@ -2684,7 +2684,7 @@ async function browserDashboardChecks(browser, url, home, first, second) {
     const track = req => { const path = new URL(req.url()).pathname; if (path === '/overview' || path.startsWith('/p/')) projectRequests.push(path); };
     page.on('request', track);
     await page.goto(url);
-    await page.waitForFunction(() => /4 agents/i.test(document.querySelector('#dashboard-summary').textContent));
+    await page.waitForFunction(() => document.querySelector('[data-total="total_agents"]').textContent === '4');
     const rows = page.locator('#dashboard-rows tr');
     assert.equal(await rows.count(), 2);
     await dashboardLayouts(page, 'populated');
@@ -2692,7 +2692,7 @@ async function browserDashboardChecks(browser, url, home, first, second) {
     await search.fill('second');
     await page.waitForFunction(() => document.querySelectorAll('#dashboard-rows tr').length === 1);
     assert.match(await rows.first().innerText(), /second/);
-    assert.match(await page.locator('#dashboard-summary').innerText(), /4 agents/i);
+    assert.equal(await page.locator('[data-total="total_agents"]').textContent(), '4');
     assert.deepEqual(projectRequests, [], 'the home page must not fetch a project workspace');
     page.off('request', track);
     await search.fill('');
@@ -2745,7 +2745,7 @@ async function browserChecks(url, api, first, second, defaults, mineId, home) {
     await page.goto(url);
     await page.waitForFunction(() => document.querySelector('#live-text').textContent === 'live');
     await page.locator('#dashboard-title').waitFor();
-    await page.waitForFunction(() => /0 projects/i.test(document.querySelector('#dashboard-summary').textContent));
+    await page.waitForFunction(() => document.querySelector('[data-total="total_projects"]').textContent === '0');
     await dashboardLayouts(page, 'empty');
     await page.getByRole('button', {name:'Add project', exact:true}).click();
     await page.locator('#project-form [name=path]').fill(first + '/missing');

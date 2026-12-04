@@ -71,6 +71,12 @@ ACOM_BROWSER_TEST=1 node --test tests/server.cjs
 ACOM_BROWSER_TEST=1 node --test tests/search.cjs
 ```
 
+With Playwright WebKit available, use `ACOM_UI_BROWSER=webkit` to exercise the same responsive views in a second browser engine. For example:
+
+```sh
+ACOM_UI_BROWSER=webkit node --test --test-name-pattern='workspace design has readable|phone navigation|phone agent view' tests/ui.cjs
+```
+
 For the real-server browser dashboard, project setup, settings and filter flows:
 
 ```sh
@@ -106,13 +112,13 @@ Each model gets an isolated project, a medium-effort turn, then a same-session R
 
 ## Screenshots
 
-The README images show the actual dark-mode server/UI with synthetic sample data: Overview, agent details, project settings, a conversation and project-wide message search. No model turns run, and subscription usage remains unknown. The script uses a temporary data directory, an empty client PATH and isolated provider configuration; it never reads your acom database. It requires the optional Playwright setup above and a built binary.
+The README images show the actual dark-mode server/UI with synthetic sample data: the installation dashboard, project overview, agent details, project settings, a conversation and project-wide message search. No model turns run, and subscription usage remains unknown. The script uses a temporary data directory, an empty client PATH and isolated provider configuration; it never reads your acom database. It requires the optional Playwright setup above and a built binary.
 
 ```sh
 node scripts/screenshots.cjs
 ```
 
-Set `ACOM_BINARY` to an isolated binary when developing beside a running server. `PLAYWRIGHT_MODULE` and `PLAYWRIGHT_CHROMIUM` can select an existing Playwright installation/browser. The script writes `overview.png`, `agent.png`, `settings.png`, `threads.png` and `search.png` under `docs/images`; set `ACOM_SCREENSHOT_DIR` for disposable review captures. Inspect the captures before committing; passing functional checks does not establish readable screenshots.
+Set `ACOM_BINARY` to an isolated binary when developing beside a running server. `PLAYWRIGHT_MODULE` and `PLAYWRIGHT_CHROMIUM` can select an existing Playwright installation/browser. The script writes `dashboard.png`, `overview.png`, `agent.png`, `settings.png`, `threads.png` and `search.png` under `docs/images`; set `ACOM_SCREENSHOT_DIR` for disposable review captures. Inspect the captures before committing; passing functional checks does not establish readable screenshots.
 
 ## Proposal for agents to delegate lifecycle controls
 

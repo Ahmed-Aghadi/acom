@@ -34,7 +34,9 @@ Agents receive their identity, task, limits and the built-in [agent guide](src/g
 
 ## Workspace
 
-**All projects** shows every project and the total number of agents across them, including finished agents. Open a project by name, or click a count to see its working, idle, paused or crashed agents or its unread threads.
+**All projects** shows how many projects and agents you have and how many agents are working or paused. These totals cover every project, even while searching. Open a project by name, or click a count to see its working, idle, paused or crashed agents or its unread threads.
+
+![Installation dashboard with project totals and links to agent states](docs/images/dashboard.png)
 
 **Settings** edits the selected project's configuration, with sections for models, limits, locks and behavior, recovery, and prompt guidance. **Application settings** holds installation-wide check intervals and browser preferences. **Storage & archives** handles disk usage and project snapshots separately.
 

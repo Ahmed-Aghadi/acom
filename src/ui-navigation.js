@@ -1,9 +1,15 @@
 /* Shared local navigation. Switching panels keeps their DOM, drafts and selections intact. */
 (() => {
   'use strict';
+  const wide = matchMedia('(min-width:801px)');
+  function orient(root) {
+    root.setAttribute('aria-orientation', wide.matches ? 'vertical' : 'horizontal');
+  }
+  wide.addEventListener('change', () => document.querySelectorAll('.section-tabs').forEach(orient));
   function tabs(root, items, {selected=items[0]?.id, onSelect=()=>{}}={}) {
     root.classList.add('section-tabs');
     root.setAttribute('role','tablist');
+    orient(root);
     const buttons=items.map(({id,label,panel})=>{
       const button=document.createElement('button');
       button.type='button';button.id=`${root.id}-${id}`;button.textContent=label;
@@ -13,7 +19,10 @@
       button.addEventListener('click',()=>select(id));
       button.addEventListener('keydown',event=>{
         const index=buttons.indexOf(button);
-        const next=event.key==='Home'?0:event.key==='End'?items.length-1:event.key==='ArrowRight'?(index+1)%items.length:event.key==='ArrowLeft'?(index+items.length-1)%items.length:null;
+        const vertical = root.getAttribute('aria-orientation') === 'vertical';
+        const nextKey = vertical ? 'ArrowDown' : 'ArrowRight';
+        const prevKey = vertical ? 'ArrowUp' : 'ArrowLeft';
+        const next=event.key==='Home'?0:event.key==='End'?items.length-1:event.key===nextKey?(index+1)%items.length:event.key===prevKey?(index+items.length-1)%items.length:null;
         if(next===null)return;
         event.preventDefault();buttons[next].focus();select(items[next].id);
       });

@@ -41,16 +41,16 @@ test('dashboard keeps a stable visible page as counts, queries and layouts chang
         const revision = [window.rev, cursor, search].join('/');
         if (query.get('since') === revision) return {unchanged: true, revision};
         return {items, total: rows.length, total_projects: entries.length, total_agents: entries.reduce((sum, x) => sum + x.agents, 0),
-          has_more: cursor + items.length < rows.length, next_cursor: String(cursor + items.length), revision, startup_hold: {active: false}};
+          total_working: 0, total_paused: 0, has_more: cursor + items.length < rows.length, next_cursor: String(cursor + items.length), revision, startup_hold: {active: false}};
       }
     });
     await dash.refresh();
   });
 
   const rows = page.locator('#dashboard-rows tr');
-  const summary = page.locator('#dashboard-summary');
+  const totals = () => page.locator('#dashboard-summary dd').allTextContents();
   const search = page.locator('#dashboard-search');
-  assert.equal(await summary.textContent(), '30 projects · 33 agents');
+  assert.deepEqual(await totals(), ['30','33','0','0']);
   assert.equal(await rows.count(), 25);
   assert.equal(await rows.first().locator('.dashboard-name').getAttribute('href'), '/?project=1');
   assert.equal(await rows.first().locator('[data-metric="agents"] a').getAttribute('href'), '/?project=1#agents-all');
@@ -85,11 +85,11 @@ test('dashboard keeps a stable visible page as counts, queries and layouts chang
   await page.waitForFunction(() => document.querySelectorAll('#dashboard-rows tr').length === 1);
   await page.evaluate(() => window.release());
   assert.equal(await rows.first().locator('.dashboard-name').textContent(), 'Project 30');
-  assert.equal(await summary.textContent(), '30 projects · 33 agents');
+  assert.deepEqual(await totals(), ['30','33','0','0']);
   await search.fill('no such project');
   await page.getByText('No matching projects.', {exact: true}).waitFor();
   await page.evaluate(() => { window.entries = []; window.rev++; });
   await search.fill('');
   await page.getByText('No projects yet.', {exact: true}).waitFor();
-  assert.equal(await summary.textContent(), '0 projects · 0 agents');
+  assert.deepEqual(await totals(), ['0','0','0','0']);
 });

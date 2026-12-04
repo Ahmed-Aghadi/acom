@@ -23,6 +23,11 @@ test('counter point text and scaling remain exact above JavaScript precision, wi
   assert.match(await page.locator('.acom-chart-readout').innerText(),/18,446,744,073,709,551,614/);
   await plot.press('End');assert.match(await page.locator('.acom-chart-readout').innerText(),/18,446,744,073,709,551,615/);
   assert.equal(await page.locator('.acom-chart-readout').getAttribute('aria-live'),'polite');
+  const ticks=await plot.getByRole('group',{name:'Value axis'}).locator('text').evaluateAll(nodes=>nodes.map(node=>({label:node.textContent,left:node.getBBox().x})));
+  assert.deepEqual(ticks.map(tick=>tick.label),['18,446,744,073,709,551,615','18,446,744,073,709,551,614']);
+  assert.ok(ticks.every(tick=>tick.left>=0),'the whole counter label fits inside the plot');
+  const times=await plot.getByRole('group',{name:'Time axis'}).locator('text').evaluateAll(nodes=>nodes.map(node=>{const {x,width}=node.getBBox();return {x,width};}));
+  assert.ok(times.every((tick,i)=>i===0||tick.x>times[i-1].x+times[i-1].width),'time labels remain separate when long values widen the margin');
   const ys=await plot.locator('g').first().locator('circle').evaluateAll(nodes=>nodes.map(node=>Number(node.getAttribute('cy'))));
   assert.ok(Math.abs(ys[0]-ys[1])>100,'a one-token change is visible despite the large absolute count');
   assert.equal(await page.locator('#chart img').count(),0);assert.equal(await page.evaluate(()=>window.injected),undefined);
@@ -68,12 +73,45 @@ test('panel is lazy and bounded, merges explicit pages once, and does not poll w
     window.requests=[];window.panel=acomCharts.createPanel(document.querySelector('#chart'),{project:'project-a',projects:[{id:'project-a',name:'Sample'}],current:()=>true,request:async(path,options)=>{requests.push({path,options});const paging=new URL(path,'http://fixture').searchParams.has('cursor');return {items:paging?rows:rows.slice(0,1),summaries:[],next:paging?null:{page:1}};}});
   },[sample(1,Math.floor(Date.now()/1000)-30,'10'),sample(2,Math.floor(Date.now()/1000)-10,'20')]);
   assert.equal(await page.evaluate(()=>requests.length),0);
-  await page.locator('#chart > details > summary').click();await page.waitForFunction(()=>document.querySelector('#chart p[role=status]').textContent.includes('1 stored envelopes'));
+  await page.locator('#chart > details > summary').click();await page.waitForFunction(()=>document.querySelector('#chart p[role=status]').textContent.includes('1 history record loaded'));
   assert.equal(await page.evaluate(()=>requests.length),1);
-  await page.getByRole('button',{name:'Load more',exact:true}).click();await page.waitForFunction(()=>document.querySelector('#chart p[role=status]').textContent.includes('2 stored envelopes'));
+  await page.getByRole('button',{name:'Load more',exact:true}).click();await page.waitForFunction(()=>document.querySelector('#chart p[role=status]').textContent.includes('2 history records loaded'));
   await page.evaluate(()=>panel.refresh());assert.equal(await page.evaluate(()=>requests.length),2);
   const request=await page.evaluate(()=>requests[1]);const params=new URL(request.path,'http://fixture').searchParams;
   assert.equal(params.get('order'),'desc');assert.equal(params.get('limit'),'100');assert.equal(params.get('max_bytes'),'16000');assert.equal(params.get('projects'),'project-a');assert.deepEqual(JSON.parse(params.get('cursor')),{page:1});
+  await page.evaluate(()=>panel.destroy());
+}));
+
+test('changing a chart range during a read honors the new range and a failed metric change clears old values',async()=>browserTest(async page=>{
+  const row=sample(1,Math.floor(Date.now()/1000)-60,'18');
+  await page.evaluate(()=>{
+    window.pending=[];
+    window.panel=acomCharts.createPanel(document.querySelector('#chart'),{project:'a',projects:[{id:'a',name:'A'}],request:path=>new Promise((resolve,reject)=>pending.push({path,resolve,reject}))});
+  });
+  const status=page.locator('p[role=status]');
+  await page.locator('#chart > details > summary').click();
+  await page.waitForFunction(()=>pending.length===1);
+  await page.evaluate(row=>pending[0].resolve({items:[row]}),row);
+  await page.getByRole('button',{name:'Follow latest'}).click();
+  await page.waitForFunction(()=>pending.length===2);
+  await page.getByRole('button',{name:'Zoom in'}).click();
+  await page.waitForFunction(()=>pending.length===3);
+  const bounds=await page.evaluate(()=>pending.slice(1).map(item=>{const p=new URL(item.path,'http://fixture').searchParams;return p.get('to')-p.get('from');}));
+  assert.ok(bounds[1]<bounds[0]);
+  await page.evaluate(row=>{pending[2].resolve({items:[row]});pending[1].resolve({items:[]});},row);
+  await page.waitForFunction(()=>document.querySelector('p[role=status]').textContent==='1 history record loaded.');
+  assert.equal(await page.getByRole('button',{name:'Follow latest'}).getAttribute('aria-pressed'),'false');
+  await page.getByLabel('Metric',{exact:true}).selectOption('output');
+  await page.waitForFunction(()=>pending.length===4);
+  assert.equal(await page.locator('.acom-chart-panel').count(),0);
+  await page.evaluate(()=>pending[3].reject(new Error('Unavailable history')));
+  await page.waitForFunction(()=>document.querySelector('p[role=status]').textContent==='Unavailable history');
+  assert.equal(await page.locator('.acom-chart').getAttribute('aria-busy'),'false');
+  await page.getByLabel('Source',{exact:true}).selectOption('account');
+  await page.waitForFunction(()=>pending.length===5);
+  await page.evaluate(()=>pending[4].reject(new Error('Account readings are unavailable')));
+  await page.waitForFunction(()=>document.querySelector('p[role=status]').textContent==='Account readings are unavailable');
+  assert.equal(await status.textContent(),'Account readings are unavailable');
   await page.evaluate(()=>panel.destroy());
 }));
 
@@ -87,7 +125,8 @@ test('panel ignores stale project responses and recovers after becoming inactive
   await page.locator('#chart svg').focus();await page.locator('#chart svg').press('Home');assert.match(await page.locator('.acom-chart-readout').innerText(),/project-b/);assert.doesNotMatch(await page.locator('.acom-chart-readout').innerText(),/project-a/);
   await page.getByRole('button',{name:'Refresh',exact:true}).click();await page.waitForFunction(()=>pending.length===3);
   await page.evaluate(row=>{visible=false;pending[2].resolve({items:[row],next:null});},sample(2,Math.floor(Date.now()/1000)-5,'25',{project:'project-b'}));
-  await page.waitForTimeout(20);await page.evaluate(()=>{visible=true;});await page.getByRole('button',{name:'Refresh',exact:true}).click();await page.waitForFunction(()=>pending.length===4);
+  await page.waitForFunction(()=>document.querySelector('.acom-chart').getAttribute('aria-busy')==='false');
+  await page.evaluate(()=>{visible=true;void panel.refresh();});await page.waitForFunction(()=>pending.length===4);
   await page.evaluate(row=>pending[3].resolve({items:[row],next:null}),sample(3,Math.floor(Date.now()/1000)-2,'30',{project:'project-b'}));
   await page.waitForFunction(()=>!document.querySelector('.acom-chart').classList.contains('acom-chart-loading'));
   await page.evaluate(()=>panel.destroy());
@@ -115,7 +154,10 @@ test('narrow charts retain readable labels in a named scroll region without wide
   const region=page.getByRole('region',{name:'total tokens chart. Scroll horizontally to view the plot.',exact:true});
   const dimensions=await region.evaluate(item=>({width:item.clientWidth,scroll:item.scrollWidth,page:document.documentElement.scrollWidth,viewport:innerWidth,label:parseFloat(getComputedStyle(item.querySelector('text')).fontSize)*item.querySelector('svg').getBoundingClientRect().width/960}));
   assert.ok(dimensions.scroll>dimensions.width);assert.ok(dimensions.page<=dimensions.viewport);assert.ok(dimensions.label>=12);
-  await region.focus();await region.press('ArrowRight');await page.waitForFunction(()=>document.querySelector('.acom-chart-viewport').scrollLeft>0);
+  await region.focus();
+  await region.evaluate(item=>item.addEventListener('scrollend',()=>item.dataset.scrollFinished='true',{once:true}));
+  await region.press('ArrowRight');
+  await page.waitForFunction(()=>document.querySelector('.acom-chart-viewport').dataset.scrollFinished==='true');
   assert.ok(await region.evaluate(item=>item.scrollLeft)>0,'the chart region supports keyboard horizontal scrolling');
   const plot=page.locator('#chart svg');await plot.focus();await plot.press('Home');
   assert.match(await page.locator('.acom-chart-readout').innerText(),/10 · final/);
