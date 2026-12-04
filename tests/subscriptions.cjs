@@ -782,8 +782,8 @@ test('shared lock form, project selection and scoped list', {skip:process.env.AC
     const page=await browser.newPage({viewport:{width:1280,height:900}});
     await page.goto(url+'/?project='+project.id);
     const panel=page.locator('#global-lock-panel');
-    await panel.locator('summary').click();
-    await panel.getByText('No cross-project locks available to this project.').waitFor();
+    await panel.getByRole('heading',{name:'Global locks'}).waitFor();
+    await panel.getByText('No global locks available to this project.').waitFor();
     if(process.env.ACOM_LOCK_SCREENSHOTS) await panel.screenshot({path:path.join(process.env.ACOM_LOCK_SCREENSHOTS,'desktop-empty.png')});
     await panel.getByRole('button',{name:'Create shared lock'}).click();
     const form=page.locator('#global-lock-form');

@@ -127,7 +127,11 @@
     .fill { height: 100%; border-radius: inherit; background: var(--accent); }
     .mark { position: absolute; top: 0; bottom: 0; z-index: 1; width: 1px; background: var(--panel); box-shadow: 0 0 0 1px var(--muted); }
     .fill.warn { background: var(--warn); } .fill.hard { background: var(--danger); }
-    .stat-note { grid-column:1/-1; margin-top: 0; font-size: 12px; color: var(--muted); }
+    .visually-hidden { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
+    .stats { display:flex; flex-wrap:wrap; gap:4px 24px; padding:0 0 12px; margin-bottom:16px; border-bottom:1px solid var(--line); }
+    .stat { display:flex; align-items:baseline; gap:6px; }
+    .stat .stat-value { font-size:15px; font-variant-numeric:tabular-nums; font-weight:650; }
+    .agent-paging { display:flex; align-items:center; flex-wrap:wrap; gap:8px; padding:12px 20px; }
     .stat.attention .stat-value { color: var(--warn); }
     .grid { display: grid; grid-template-columns:minmax(0,1fr) clamp(280px,23%,380px); gap:20px; align-items: start; }
     .stack { display:grid; gap:20px; min-width: 0; }
@@ -224,12 +228,12 @@
     tr:last-child td { border-bottom: 0; }
     #page-dashboard { container-type: inline-size; }
     #dashboard-summary { font-variant-numeric: tabular-nums; }
-    .dashboard-totals, .stats { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); margin:0 0 20px; border-block:1px solid var(--line); padding:16px 0; }
-    .dashboard-totals > div, .stat { min-width:0; padding:0 20px; border-right:1px solid var(--line); }
-    .dashboard-totals > div:first-child, .stat:first-child { padding-left:0; }
-    .dashboard-totals > div:last-child, .stat:last-child { border-right:0; }
+    .dashboard-totals { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); margin:0 0 20px; border-block:1px solid var(--line); padding:16px 0; }
+    .dashboard-totals > div { min-width:0; padding:0 20px; border-right:1px solid var(--line); }
+    .dashboard-totals > div:first-child { padding-left:0; }
+    .dashboard-totals > div:last-child { border-right:0; }
     .dashboard-totals dt, .stat-label { font-size:13px; color:var(--secondary); }
-    .dashboard-totals dd, .stat-value { margin:3px 0 0; font-size:clamp(26px,2.4vw,34px); font-weight:550; letter-spacing:-.035em; line-height:1.2; }
+    .dashboard-totals dd { margin:3px 0 0; font-size:clamp(26px,2.4vw,34px); font-weight:550; letter-spacing:-.035em; line-height:1.2; }
     .dashboard-directory { overflow:hidden; border:1px solid var(--line); border-radius:10px; background:var(--panel); }
     .dashboard-search { width:min(100% - 32px,420px); margin:14px 16px; }
     #dashboard-empty, #dashboard-error { padding:32px 16px; margin:0; text-align:center; border-top:1px solid var(--line); }
@@ -266,8 +270,9 @@
       .dashboard-metric.is-zero:not([data-metric="agents"]) { display: none; }
       .dashboard-metric-label { display: inline; color: var(--secondary); }
     }
-    #global-lock-panel { border-top: 1px solid var(--line); padding: 12px 16px; }
-    #global-lock-panel summary { width: fit-content; cursor: pointer; }
+    #global-lock-list { padding: 0 16px; }
+    .lock-empty { margin:12px 0; color:var(--muted); font-size:13px; }
+    #locks .lock-empty { margin-inline:16px; }
     .global-lock-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 0; }
     .global-lock-row > div { min-width: 0; overflow-wrap: anywhere; }
     .global-lock-row .meta { white-space: normal; }
@@ -490,7 +495,6 @@
       .grid { grid-template-columns: minmax(0,1fr); } .activity { max-height: 320px; }
       .usage { grid-template-columns: repeat(4,minmax(0,1fr)); }
       .thread-layout { grid-template-columns: 272px minmax(0,1fr); }
-      .stat { padding:0 16px; }
     }
     @media (max-width: 800px) {
       :root { --workspace-gutter: 16px; }
@@ -504,7 +508,6 @@
       .usage-bar { display: block; } .usage-heading { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; margin-bottom: 12px; }
       .usage { gap: 16px; }
       .page-heading { margin-bottom: 20px; }
-      .stat { padding:0 16px; } .stat-value { font-size: 24px; }
       .thread-layout { grid-template-columns: 1fr; }
       .thread-list { border-right: 0; } .thread-main { display: none; }
       .thread-layout.conversation-open .thread-list { display: none; }
@@ -528,10 +531,10 @@
       .top .live { gap: 4px; }
       .top .icon-button { width: 32px; padding: 6px; }
       .usage { grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; }
-      .stats, .dashboard-totals { grid-template-columns:repeat(2,minmax(0,1fr)); row-gap:12px; padding:12px 0; }
-      .dashboard-totals > div:nth-child(odd), .stat:nth-child(odd) { padding-left:0; }
+      .dashboard-totals { grid-template-columns:repeat(2,minmax(0,1fr)); row-gap:12px; padding:12px 0; }
+      .dashboard-totals > div:nth-child(odd) { padding-left:0; }
       .dashboard-totals > div:nth-child(even) { border-right:0; }
-      .stat:nth-child(2) { border-right: 0; }
+      .stats { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:4px 12px; }
 
       .agent { grid-template-columns: minmax(0,1fr); gap: 12px; padding: 16px; } .agent-buttons { grid-column: auto; }
       .panel-head { padding: 12px 16px; } .agent-toolbar { padding: 12px 16px; }
@@ -626,8 +629,6 @@
     @media(max-width:480px) {
       .agent-toolbar > .search-field { margin-right:70px; }
       .agent-filters > summary { top:13px; right:12px; }
-      .stat { padding-block:0; }
-      .stat-value { font-size:22px; }
       .limit-row { grid-template-columns:minmax(0,1fr) minmax(0,1fr); }
       .limit-heading { display:none; }
       .limit-caption { display:block; }
@@ -713,12 +714,13 @@
     </section>
 
     <section class="page active" id="page-overview" aria-labelledby="overview-title">
-      <div class="page-heading"><div><h1 id="overview-title">Workspace overview</h1></div></div>
+      <h1 class="visually-hidden" id="overview-title">Project overview</h1>
       <div class="stats" id="workspace-stats" aria-label="Project summary"></div>
       <div class="grid">
         <div class="stack">
           <section class="panel">
-            <div class="panel-head"><h2>Agents</h2><span class="count" id="agent-count"></span></div>
+            <div class="panel-head"><h2>Agents</h2><span class="count" id="agent-count"></span><button type="button" class="small" id="toggle-agents" aria-controls="agent-panel-body" aria-label="Collapse agents" aria-expanded="true">Collapse</button></div>
+            <div id="agent-panel-body">
             <div class="agent-toolbar"><label class="search-field"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/></svg><input type="search" id="agent-search" aria-label="Search agents" placeholder="Search agents"></label><div class="compact-agent-view"><label for="compact-agent-view">Agent view</label><select id="compact-agent-view"></select></div><div class="filter-actions" role="group" aria-label="Agent views"></div>
               <div class="state-shortcuts" role="group" aria-label="Agent states"><div class="filter-actions"></div><details><summary>More states</summary><div class="filter-actions" role="group" aria-label="Additional agent states"></div></details></div>
               <details class="agent-filters" id="agent-filters"><summary>Filters</summary><p class="query-help">Match all = AND, match any = OR. Exclude = NOT. Add groups to combine them. Values are literal, including spaces and commas; Text matches one phrase in agent metadata, not conversations or files.</p><div class="filter-builder" id="agent-filter-builder"></div><datalist id="filter-options-provider"><option value="claude"></option><option value="codex"></option></datalist><datalist id="filter-options-state"><option value="working"></option><option value="idle"></option><option value="paused"></option><option value="crashed"></option><option value="done"></option><option value="closed"></option><option value="replaced"></option></datalist><datalist id="filter-options-pause_reason"><option value="manual"></option><option value="limit"></option><option value="restart"></option></datalist><p class="query-help" id="agent-filter-draft-status" role="status"></p><p class="inline-error" id="agent-filter-draft-error" role="alert" hidden></p><pre class="filter-preview" id="agent-filter-preview" aria-label="Filter query preview" hidden></pre><div class="filter-editor-actions"><button type="button" class="small primary" id="apply-agent-filter">Apply filters</button><button type="button" class="small" id="cancel-agent-filter">Reset editor</button></div><p class="query-help">The search box also supports uppercase <code>NOT</code>, <code>AND</code>, <code>OR</code> in that precedence; spaces mean AND and parentheses group conditions. The selected agent view also applies to this search. Pause reasons: <code>manual</code>, <code>limit</code>, <code>restart</code>; a positive reason implies paused.</p></details>
@@ -727,17 +729,18 @@
               <p class="filter-scope-note" id="agent-filter-scope" hidden>Project and all-project actions ignore these filters.</p>
             </div>
             <div id="agents"></div>
-            <button class="small" data-more="agentBrowser" hidden>Load more agents</button>
+            <div class="agent-paging" hidden><button class="small" data-more="agentBrowser" hidden>Load more agents</button><button class="small" id="load-all-agents" hidden>Load all agents</button><span class="meta" id="agent-load-progress" role="status"></span></div>
+            </div>
           </section>
           <section class="panel">
-            <div class="panel-head"><h2>Locks</h2><span class="count" id="lock-count"></span><span class="panel-caption">Advisory coordination</span></div>
+            <div class="panel-head"><h2>Project locks</h2><span class="count" id="lock-count"></span></div>
             <div id="locks"></div>
             <button class="small" data-more="locks" hidden>Load more locks</button>
-            <details id="global-lock-panel"><summary>Cross-project locks</summary>
-              <div id="global-lock-list" aria-live="polite"></div>
-              <button type="button" class="small" data-more="global-locks" hidden>Load more shared locks</button>
-              <button type="button" class="small" id="new-global-lock">Create shared lock</button>
-            </details>
+          </section>
+          <section class="panel" id="global-lock-panel" aria-labelledby="global-lock-heading">
+            <div class="panel-head"><h2 id="global-lock-heading">Global locks</h2><span class="count" id="global-lock-count"></span><button type="button" class="small" id="new-global-lock">Create shared lock</button></div>
+            <div id="global-lock-list"></div>
+            <button type="button" class="small" data-more="global-locks" hidden>Load more shared locks</button>
           </section>
         </div>
         <div class="stack overview-rail">
@@ -1092,7 +1095,7 @@
     state.confirmAgentActions = stored('acom:confirm-agent-actions') !== 'false';
     const storage = { scope: null, revision: 0, pending: null, reports: new Map(), errors: new Map() };
     const serverSettings = {value:null,revision:null,loading:null,saving:false,dirty:false,conflict:false,error:null};
-    let agentSearchTimer = null;
+    let agentSearchTimer = null, allAgentPages = null;
     let agentQuerySequence = 0;
     let filterNodeSequence = 0;
     let filterContextRevision = 0;
@@ -1389,9 +1392,10 @@
       const path=key==='agentBrowser' ? query('/agents',{category:state.agentFilter,search:state.agentSearch}) : key==='threads' ? query('/threads',{sort:state.threadSort,category:state.threadFilter,...state.threadListFilter}) : `/${key}`;
       return ['agents','agentBrowser','threads','locks','global-locks','activity'].includes(key)&&project ? projectPath(path,project) : path;
     }
-    async function loadCollection(key, more = false) {
+    async function loadCollection(key, more = false, batch = null) {
       if (key === 'agentBrowser' && !await agentQuery()) return;
       const scope = collectionPath(key), page = state.pages[key] ||= {scope, items:[], loaded:0};
+      if (batch && (batch !== allAgentPages || page !== batch.page || !page.has_more || page.scope !== scope)) return;
       if (['agents','agentBrowser','threads','locks','global-locks','activity'].includes(key)&&!state.selectedProject) {
         Object.assign(page,{scope,items:[],loaded:0,revision:'none',total:0,project_total:0,counts:{all:0,active:0,attention:0,finished:0,working:0,idle:0,paused:0,crashed:0,done:0,closed:0,replaced:0},has_more:false});
         state[key]=[];return;
@@ -1400,8 +1404,8 @@
       const sourceRevision = state.revisions?.[key === 'agentBrowser' ? 'agents' : key];
       const cursorPage=['threads','projects','configs'].includes(key);
       if (!more && page.revision && sourceRevision!=null && sourceRevision === (['agents','agentBrowser'].includes(key)||cursorPage ? page.sourceRevision : page.revision)) return;
-      if (page.pending) { try { await page.pending; } catch (error) { if (error.status !== 409) throw error; } return more ? loadCollection(key, true) : undefined; }
-      const current = () => state.pages[key] === page && collectionPath(key) === scope;
+      if (page.pending) { try { await page.pending; } catch (error) { if (error.status !== 409) throw error; } return more ? loadCollection(key, true, batch) : undefined; }
+      const current = () => state.pages[key] === page && collectionPath(key) === scope && (!batch || batch === allAgentPages);
       page.pending = (async () => {
         if (key === 'activity' && page.revision && !more) {
           let after = page.next_after || 0, through = null, revision = null, incoming = [], next;
@@ -1439,8 +1443,9 @@
               ...(direct ? cursorPage ? {cursor:page.next_cursor,revision:page.revision} : {before:page.next_before, through:page.through, revision:page.revision} : {since:!more ? page.revision : null})}));
             if (!current() || next.unchanged) return;
             let items = direct ? [...page.items, ...next.items] : [...next.items];
-            const target = direct ? items.length : Math.max(page.loaded, more ? page.loaded + pageSize : 0);
+            const target = batch ? Infinity : direct ? items.length : Math.max(page.loaded, more ? page.loaded + pageSize : 0);
             while (next.has_more && items.length < target) {
+              if (batch) setText($('#agent-load-progress'), `Loading ${fmt(items.length)} of ${fmt(next.total)}…`);
               const before = cursorPage ? next.next_cursor : next.next_before;
               if (before == null) throw new Error('Missing collection cursor');
               next = await api(query(scope, {...(cursorPage ? {cursor:before} : {before,through:next.through}), revision:next.revision, limit:pageSize, max_bytes:pageBytes}));
@@ -1479,6 +1484,12 @@
         const page = state.pages[button.dataset.more];
         button.hidden = !page?.has_more || (button.dataset.more === 'agentBrowser' && (page.scope !== collectionPath('agentBrowser') || !currentAgentQuery()?.value)); button.disabled = !!page?.pending;
       });
+      const more = $('[data-more="agentBrowser"]'), all = $('#load-all-agents');
+      all.hidden = !allAgentPages && more.hidden;
+      all.parentElement.hidden = all.hidden && more.hidden;
+      all.disabled = !allAgentPages && more.disabled;
+      if (allAgentPages) more.disabled = true;
+      setText(all, allAgentPages ? 'Stop loading' : state.agentFilter==='all' && !state.agentSearch ? 'Load all agents' : 'Load all matches');
     }
     async function configSettings(id, current = () => true) {
       const config = state.configs.find(c => c.id === id);
@@ -1551,7 +1562,7 @@
           state.overviewRevision = overview.revision;
           state.revisions = overview.revisions;
         }
-        const collections = ['projects','configs','agents','threads','locks','activity',...($('#global-lock-panel').open ? ['global-locks'] : []),...(!agentSearchTimer ? ['agentBrowser'] : [])];
+        const collections = ['projects','configs','agents','threads','locks','activity',...($('#page-overview').classList.contains('active') ? ['global-locks'] : []),...(!agentSearchTimer && !allAgentPages && !$('#agent-panel-body').hidden ? ['agentBrowser'] : [])];
         const results = await Promise.allSettled(collections.map(key => loadCollection(key)));
         panelErrors = results.flatMap((result,index)=>result.status === 'rejected' ? [`${collections[index] === 'agentBrowser' ? 'agent results' : collections[index]}: ${result.reason.message}`] : []);
         if (request !== state.overviewRequest) return;
@@ -1620,6 +1631,8 @@
 
     function setSelectedProject(project) {
       if (state.selectedProject !== project) {
+        if (allAgentPages) stopLoadingAgents();
+        setAgentsCollapsed(false);
         if (state.startupHold?.active) state.startupHold.project_held = null;
         storage.scope = project; storage.revision++; state.configLoading = null;
         deferredContent.clear();deferredRemovals.clear();
@@ -1697,7 +1710,7 @@
         ['Unread messages',project?.unread ?? 0,'Conversations you have joined',''],
         ['Project locks held',held,partialLocks ? 'In loaded locks · load more below' : `${fmt(lockTotal)} project lock${lockTotal === 1 ? '' : 's'}`,''],
       ];
-      setHTML($('#workspace-stats'), metrics.map(([label,value,note,kind]) => `<div class="stat ${kind}"><div class="stat-label">${label}</div><div class="stat-value">${value == null ? '—' : fmt(value)}${label === 'Project locks held' && partialLocks ? '+' : ''}</div><div class="stat-note">${note}</div></div>`).join(''));
+      setHTML($('#workspace-stats'), metrics.map(([label,value,note,kind]) => `<div class="stat ${kind}" title="${esc(note)}"><div class="stat-label">${label}</div><div class="stat-value">${value == null ? '—' : fmt(value)}${label === 'Project locks held' && partialLocks ? '+' : ''}</div><div class="stat-note visually-hidden">${esc(note)}</div></div>`).join(''));
     }
     function syncLaunchHold() {
       const target = $('#launch-project-select');
@@ -1747,7 +1760,6 @@
       setText($('#workspace-project'), p?.name || (p ? `Project #${p.id}` : 'Workspace'));
       $('#workspace-project').title = p?.path || '';
       setText($('#project-url'), state.url || '');
-      setText($('#overview-title'), p?.name || (p ? `Project #${p.id}` : 'Workspace overview'));
       $('#remove-project').disabled = state.saving || !p || p.truncated || pendingProjectRemovals.has(p.id) || (p.agents ?? state.pages.agents?.total ?? state.agents.length) > 0;
       $('#remove-project').title = state.agents.length ? 'Projects with agents cannot be removed' : 'Remove project registration';
       const unread = state.unreadTotal ?? state.projects.reduce((n, p) => n + (p.unread || 0), 0);
@@ -1779,6 +1791,20 @@
       $('.thread-layout').classList.remove('conversation-open');
       $('#thread-main').innerHTML = emptyState('chat', 'Select a thread', 'Open a conversation on the left, or create a new thread to bring your team together.');
     }
+    function dismissConversation() {
+      const id=state.selectedThread;
+      resetThread();
+      renderThreads();
+      ($(`[data-thread="${id}"]`) || $('#thread-search')).focus({preventScroll:true});
+    }
+    document.addEventListener('keydown', event => {
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.repeat || $('dialog[open]')) return;
+      if (compactNavigation.matches && document.documentElement.dataset.sidebarCollapsed === 'false') return;
+      if (!$('#page-threads').classList.contains('active') || !state.selectedThread || !$('#close-thread')?.getClientRects().length) return;
+      if (event.target.matches?.('select, input[list]') || event.target.matches?.('input[type=search]') && event.target.value) return;
+      event.preventDefault();
+      dismissConversation();
+    });
     function closeThreadDialogs() {
       for (const id of ['members-dialog', 'remove-members-dialog', 'thread-owner-dialog', 'thread-access-dialog', 'message-receipts-dialog']) {
         const dialog = document.getElementById(id);
@@ -1983,6 +2009,36 @@
       const input = exact || (field == null ? $('[data-filter-op]',root) : fields.find(input => input.value === field));
       (input || $('#cancel-agent-filter')).focus({preventScroll:true});
     }
+    function stopLoadingAgents() {
+      allAgentPages = null;
+      setText($('#agent-load-progress'),'');
+      updatePaging();
+    }
+    $('#load-all-agents').addEventListener('click', async () => {
+      if (allAgentPages) { stopLoadingAgents(); return; }
+      const page = state.pages.agentBrowser;
+      if (!page?.has_more || page.pending || page.scope !== collectionPath('agentBrowser')) return;
+      const batch = allAgentPages = {page};
+      updatePaging();
+      try {
+        await loadCollection('agentBrowser', true, batch);
+        if (batch === allAgentPages && page.retrying) toast('Agents changed during loading. Try Load all again.');
+      } catch (error) { if (batch === allAgentPages) toast(error.message, true); }
+      finally { if (batch === allAgentPages) { stopLoadingAgents(); renderAgents(); } }
+    });
+    function setAgentsCollapsed(collapsed) {
+      $('#agent-panel-body').hidden = collapsed;
+      const toggle = $('#toggle-agents'), label = collapsed ? 'Expand' : 'Collapse';
+      toggle.setAttribute('aria-expanded',String(!collapsed));
+      toggle.setAttribute('aria-label', label+' agents');
+      setText(toggle,label);
+      if (collapsed) stopLoadingAgents();
+    }
+    $('#toggle-agents').addEventListener('click', () => {
+      setAgentsCollapsed(!$('#agent-panel-body').hidden);
+      renderAgents();
+      if (!$('#agent-panel-body').hidden) refreshAgentBrowser();
+    });
     function selectAgentCategory(category) {
       clearEntryHash();
       clearTimeout(agentSearchTimer);
@@ -1997,6 +2053,10 @@
       return refreshAgentBrowser();
     }
     function renderAgents() {
+      if ($('#agent-panel-body').hidden) {
+        setText($('#agent-count'),state.agentCounts?.all==null?'':fmt(state.agentCounts.all));
+        return;
+      }
       const root = $('#agents');
       const page = state.pages.agentBrowser, current = page?.scope === collectionPath('agentBrowser');
       const parsed = currentAgentQuery(), invalid = !!parsed?.error;
@@ -2044,6 +2104,7 @@
       updateWaitTimers();
     }
     async function refreshAgentBrowser() {
+      if (allAgentPages && allAgentPages.page.scope !== collectionPath('agentBrowser')) stopLoadingAgents();
       renderAgents();
       try { if (!await agentQuery()) { renderAgents(); updatePaging(); return; } }
       catch (error) { toast(error.message, true); return; }
@@ -2196,17 +2257,22 @@
 
     function renderLocks() {
       $('#new-global-lock').disabled = !state.selectedProject;
-      if ($('#global-lock-panel').open) {
+      if ($('#page-overview').classList.contains('active')) {
         const page = state.pages['global-locks'];
         const current = page?.scope===collectionPath('global-locks') && page.revision;
         const items = current ? page.items : [];
+        setText($('#global-lock-count'), current ? fmt(page.total) : '');
         setHTML($('#global-lock-list'), items.length ? items.map(l=>l.truncated
           ? `<div class="global-lock-row"><div><button class="small" data-record="global-locks" data-record-id="${l.id}">Read shared lock #${l.id}</button>${l.disabled ? ' <span class="pill">Disabled</span>' : ''}</div>${lockButtons(l,true)}</div>`
-          : `<div class="global-lock-row"><div><strong>${esc(l.name)}</strong> · ${esc(l.about)}<div class="meta">${l.disabled ? 'Disabled · ' : ''}${l.holder ? `Held by <span title="${esc(l.holder_project)}">${esc(l.holder_project_label)}</span> / agent #${l.holder} · expires ${when(l.expires_at)}` : l.disabled ? 'No holder' : 'Available'} · Maximum lease ${fmt(l.max_ttl)}s · ${l.project_count==null?'All projects':`${fmt(l.project_count)} project${l.project_count===1?'':'s'}`}</div></div>${lockButtons(l, true)}</div>`).join('') : `<p class="meta">${current?'No cross-project locks available to this project.':'Loading…'}</p>`);
+          : `<div class="global-lock-row"><div><strong>${esc(l.name)}</strong> · ${esc(l.about)}<div class="meta">${l.disabled ? 'Disabled · ' : ''}${l.holder ? `Held by <span title="${esc(l.holder_project)}">${esc(l.holder_project_label)}</span> / agent #${l.holder} · expires ${when(l.expires_at)}` : l.disabled ? 'No holder' : 'Available'} · Maximum lease ${fmt(l.max_ttl)}s · ${l.project_count==null?'All projects':`${fmt(l.project_count)} project${l.project_count===1?'':'s'}`}</div></div>${lockButtons(l, true)}</div>`).join('') : `<p class="lock-empty">${current?'No global locks available to this project.':page?.error?'Global locks unavailable.':'Loading global locks…'}</p>`);
       }
       const localCount = state.pages.locks?.total ?? state.locks.length;
-      setText($('#lock-count'), `${localCount} project lock${localCount === 1 ? '' : 's'}`);
-      if (!state.locks.length) { setHTML($('#locks'), emptyState('lock', 'No locks', 'Agents create locks when they need exclusive access to shared work.')); return; }
+      setText($('#lock-count'), fmt(localCount));
+      if (!state.locks.length) {
+        const page=state.pages.locks;
+        const text=page?.revision?'No locks in this project.':page?.error?'Project locks unavailable.':'Loading project locks…';
+        setHTML($('#locks'), `<p class="lock-empty">${text}</p>`); return;
+      }
       setHTML($('#locks'), `<table><thead><tr><th>Name</th><th>Purpose</th><th>Status</th><th>Since</th><th>Expires</th><th>Actions</th></tr></thead><tbody>${state.locks.map(l => l.truncated ? `<tr><td colspan="5">Lock #${l.id}${l.disabled ? ' <span class="pill">Disabled</span>' : ''}${l.holder_stopping ? ' · Releasing after stop' : ''} · Details exceed the preview budget. <button type="button" class="small" data-record="locks" data-record-id="${l.id}">Load full lock</button></td><td>${lockButtons(l,false)}</td></tr>` : `<tr>
         <td><code>${esc(l.name)}</code>${l.disabled ? ' <span class="pill">Disabled</span>' : ''}</td><td>${esc(l.about)}</td>
         <td>${l.holder ? `Held by #${l.holder} ${esc(l.holder_name || '')}` : l.disabled ? 'No holder' : 'Available'}${l.queue?.length ? `<div class="meta">queue: ${l.queue.map(x => `#${x}`).join(', ')}</div>` : ''}</td>
@@ -2378,7 +2444,7 @@
       if(!project)return;
       saveVisibleDraft();resetThread();state.selectedThread=thread;
       messageTarget=message==null?null:{thread,message,project};
-      $('#thread-main').innerHTML='<div class="thread-header"><button type="button" id="close-thread" aria-label="Dismiss conversation pane" title="Dismiss conversation pane">×</button></div><div class="empty" role="status">Loading conversation…</div>';
+      $('#thread-main').innerHTML='<div class="thread-header"><button type="button" id="close-thread" aria-label="Dismiss conversation pane" aria-keyshortcuts="Escape" title="Dismiss conversation pane (Esc)">×</button></div><div class="empty" role="status">Loading conversation…</div>';
       $('[data-page=threads]').click();await refreshThread();
       if(project!==state.selectedProject||thread!==state.selectedThread)return;
       const url=new URL(location.href);url.searchParams.set('thread',thread);if(message!=null)url.searchParams.set('message',message);else url.searchParams.delete('message');history.replaceState(null,'',url);
@@ -2674,7 +2740,7 @@
         if (!sameThread) {
           saveVisibleDraft();
           messageSizes.disconnect();
-          $('#thread-main').innerHTML = `<div class="thread-header"><div class="thread-title-row"><button type="button" id="back-to-threads" aria-label="All threads" title="All threads">←</button><h2>${esc(t.title)}</h2></div><p class="meta" id="thread-summary"></p><details id="thread-details"><summary aria-label="Thread details">Details</summary><div class="thread-details-content"><div class="meta" id="thread-metadata"></div><p class="meta launch-project" id="thread-watch" hidden></p><div class="actions"><button type="button" id="copy-thread">Copy reference</button><button type="button" id="thread-membership"></button><button type="button" id="add-thread-members">Add members</button><button type="button" id="remove-thread-members">Remove members</button><button type="button" id="change-thread-owner">Change owner</button><button type="button" id="change-thread-access">Change access</button><button type="button" id="toggle-thread-closed"></button></div><details id="thread-history" hidden><summary>Thread history</summary><div id="thread-events" role="region" aria-label="Thread history" tabindex="0"></div></details></div></details><button type="button" id="close-thread" aria-label="Dismiss conversation pane" title="Dismiss conversation pane">×</button><p class="inline-error" id="thread-read-error" role="status" hidden></p></div>
+          $('#thread-main').innerHTML = `<div class="thread-header"><div class="thread-title-row"><button type="button" id="back-to-threads" aria-label="All threads" title="All threads">←</button><h2>${esc(t.title)}</h2></div><p class="meta" id="thread-summary"></p><details id="thread-details"><summary aria-label="Thread details">Details</summary><div class="thread-details-content"><div class="meta" id="thread-metadata"></div><p class="meta launch-project" id="thread-watch" hidden></p><div class="actions"><button type="button" id="copy-thread">Copy reference</button><button type="button" id="thread-membership"></button><button type="button" id="add-thread-members">Add members</button><button type="button" id="remove-thread-members">Remove members</button><button type="button" id="change-thread-owner">Change owner</button><button type="button" id="change-thread-access">Change access</button><button type="button" id="toggle-thread-closed"></button></div><details id="thread-history" hidden><summary>Thread history</summary><div id="thread-events" role="region" aria-label="Thread history" tabindex="0"></div></details></div></details><button type="button" id="close-thread" aria-label="Dismiss conversation pane" aria-keyshortcuts="Escape" title="Dismiss conversation pane (Esc)">×</button><p class="inline-error" id="thread-read-error" role="status" hidden></p></div>
             <div class="actions"><button type="button" class="small" id="thread-older">Load older messages</button><button type="button" class="small" id="thread-newer" hidden>Load newer messages</button><span class="meta launch-project" id="thread-catchup" role="status"></span><button type="button" class="small" id="thread-live" hidden>Jump to latest</button><button type="button" class="small" id="thread-unread" hidden></button></div>
             <div class="messages" id="messages" role="region" aria-label="Conversation messages" tabindex="0"><div class="empty">No messages yet</div></div>
             <p id="thread-readonly" class="meta" hidden>This thread is closed to new messages.<button type="button" id="copy-closed-draft" class="small" hidden>Copy saved draft</button></p><form class="composer" id="message-form" data-draft-project="${t.project}" data-draft-thread="${t.id}"><textarea name="text" aria-label="Message" placeholder="Message this thread" required></textarea><button class="primary"${pendingSends.has(draftKey(t.project, t.id)) ? ' disabled' : ''}>Send</button><span class="composer-hint">Enter for a new line · Ctrl / ⌘ + Enter to send</span></form>`;
@@ -3043,21 +3109,25 @@
       if (!permissionDrafts.has(key)) permissionDrafts.set(key,{id,project,rules:[],baseline:[],loaded:false,version:null,generation:0});
       return permissionDrafts.get(key);
     }
+    function permissionRuleCount(entry) {
+      return entry.rules.reduce((count,rule)=>count+(rule.action==='multiple'?Math.max(1,rule.actions.length):1),0);
+    }
     function permissionValue(entry) {
-      if (entry.rules.length>64) throw new Error('At most 64 rules are allowed.');
-      return entry.rules.map((rule,index)=>{
+      if (permissionRuleCount(entry)>64) throw new Error('At most 64 rules are allowed.');
+      return entry.rules.flatMap((rule,index)=>{
         const fail=message=>{throw new Error(`Rule ${index+1}: ${message}`);};
-        if (!permissionStates[rule.action]) fail('choose an action.');
+        const multiple=rule.action==='multiple', actions=multiple?rule.actions:[rule.action];
+        if (!actions.length || actions.some(action=>!permissionStates[action])) fail('choose an action.');
         if (!['launched','selected','project'].includes(rule.scope)) fail('choose a scope.');
-        if (!rule.states.length || rule.states.some(value=>!permissionStates[rule.action].includes(value))) fail('select at least one eligible state.');
-        const value={action:rule.action,scope:rule.scope,states:[...new Set(rule.states)].sort()};
+        if (!multiple && (!rule.states.length || rule.states.some(value=>!permissionStates[rule.action].includes(value)))) fail('select at least one eligible state.');
+        let agents;
         if (rule.scope==='selected') {
           const parts=rule.targets.trim().split(/[\s,]+/);
           if (!parts.length || parts.some(part=>!/^\d+$/.test(part)||!Number.isSafeInteger(Number(part))||Number(part)<=0)) fail('enter positive agent IDs separated by commas or spaces.');
-          value.agents=[...new Set(parts.map(Number))].sort((a,b)=>a-b);
-          if (value.agents.length>200 || value.agents.includes(entry.id)) fail('select 1–200 other agents in this project.');
+          agents=[...new Set(parts.map(Number))].sort((a,b)=>a-b);
+          if (agents.length>200 || agents.includes(entry.id)) fail('select 1–200 other agents in this project.');
         }
-        return value;
+        return actions.map(action=>({action,scope:rule.scope,states:[...new Set(multiple?permissionStates[action]:rule.states)].sort(),...(agents?{agents}:{})}));
       });
     }
     function permissionDirty(entry) {
@@ -3071,7 +3141,7 @@
       let invalid='';try {permissionValue(entry);} catch(error) {invalid=error.message;}
       panel.setAttribute('aria-busy',String(!!(entry.loading||entry.saving)));
       $('#permission-rules').querySelectorAll('input,select,button').forEach(control=>control.disabled=!!locked);
-      $('#permission-add').disabled=locked||entry.rules.length>=64;
+      $('#permission-add').disabled=locked||permissionRuleCount(entry)>=64;
       $('#permission-revoke').disabled=locked||!entry.rules.length;
       $('#permission-save').disabled=locked||!!entry.loading||!dirty||!!invalid||entry.conflict;
       $('#permission-reset').disabled=!!entry.saving||(!dirty&&!entry.conflict&&!entry.error);
@@ -3079,13 +3149,30 @@
       setText($('#permission-status'),entry.readOnly?`Replaced agents cannot receive permissions.${dirty?' Unsaved rules are not active; Reset draft to view saved permissions.':''}${entry.error?` ${entry.error}`:''}`:entry.error?entry.error:entry.conflict?'Permissions changed elsewhere. Reset draft to reload before saving.':!entry.loaded?'Loading permissions…':invalid?invalid:dirty?'Unsaved permissions.':entry.baseline.length?`${entry.baseline.length} saved rule${entry.baseline.length===1?'':'s'}.`:'No delegated permissions.');
       $('#permission-status').classList.toggle('inline-error',!!entry.error||!!entry.conflict);
     }
+    function permissionChoices(rule,index,prefix) {
+      const multiple=rule.action==='multiple';
+      const choices=multiple?Object.keys(permissionStates):permissionStates[rule.action];
+      if (!choices) return '';
+      const selected=multiple?rule.actions:rule.states, type=multiple?'action':'state';
+      const all=multiple?'All actions':'All eligible states';
+      return `<div class="permission-states" role="group" aria-label="${multiple?'Actions':'Eligible states'} for rule ${index+1}"><label class="inline-check"><input type="checkbox" data-permission-all ${selected.length===choices.length?'checked':''}> ${all}</label>${choices.map(value=>`<label class="inline-check"><input type="checkbox" id="${prefix}-${type}-${index}-${value}" data-permission-${type}="${value}"${selected.includes(value)?' checked':''}> ${value}</label>`).join('')}</div>${multiple?'<p class="meta launch-project">Each selected action gets a separate rule for all its eligible states.</p>':''}`;
+    }
+    function syncPermissionSelections(root) {
+      for (const all of root.querySelectorAll('[data-permission-all]')) {
+        const choices=all.closest('.permission-states').querySelectorAll('[data-permission-action],[data-permission-state]');
+        const selected=[...choices].filter(input=>input.checked).length;
+        all.checked=selected===choices.length;
+        all.indeterminate=selected>0&&!all.checked;
+      }
+    }
     function permissionMarkup(entry,prefix,agents) {
-      return entry.rules.map((rule,index)=>`<fieldset class="permission-rule" data-permission-rule="${index}" data-generation="${entry.generation}"><legend>Rule ${index+1}</legend><div class="form-grid"><label>Action <select id="${prefix}-action-${index}" data-permission-field="action"><option value="">Choose action</option>${options(Object.keys(permissionStates),rule.action)}</select></label><label>Scope <select id="${prefix}-scope-${index}" data-permission-field="scope"><option value="">Choose scope</option>${[['launched','Agents it launched'],['selected','Selected agents'],['project','All project agents']].map(([value,label])=>`<option value="${value}"${value===rule.scope?' selected':''}>${label}</option>`).join('')}</select></label></div><div class="permission-states" role="group" aria-label="Eligible states for rule ${index+1}">${(permissionStates[rule.action]||[]).map(value=>`<label class="inline-check"><input type="checkbox" id="${prefix}-state-${index}-${value}" data-permission-state="${value}"${rule.states.includes(value)?' checked':''}> ${value}</label>`).join('')}</div>${rule.scope==='selected'?`<label>Agent IDs <input id="${prefix}-targets-${index}" data-permission-field="targets" value="${esc(rule.targets)}" placeholder="IDs separated by commas or spaces"></label><details><summary>Choose from loaded agents</summary><label>Find agents <input type="search" data-permission-search placeholder="Name, ID or group"></label><div class="member-list">${agents.map(agent=>`<label data-permission-candidate data-search="${esc(`${agent.id} ${agent.name||''} ${agent.group||''}`.toLowerCase())}"><input type="checkbox" id="${prefix}-agent-${index}-${agent.id}" data-permission-target="${agent.id}"${rule.targets.split(/[\s,]+/).map(Number).includes(agent.id)?' checked':''}><span>#${agent.id} ${esc(agent.name||'')}<span class="meta"> · ${esc(agent.state)}</span></span></label>`).join('')||'<p class="meta">No other loaded agents.</p>'}</div><button type="button" class="small" data-permission-more${state.pages.agents?.has_more?'':' hidden'}>Load more agents</button></details>`:''}<button type="button" class="small" data-permission-remove="${index}">Remove rule</button></fieldset>`).join('');
+      return entry.rules.map((rule,index)=>`<fieldset class="permission-rule" data-permission-rule="${index}" data-generation="${entry.generation}"><legend>Rule ${index+1}</legend><div class="form-grid"><label>Action <select id="${prefix}-action-${index}" data-permission-field="action"><option value="">Choose action</option>${options(Object.keys(permissionStates),rule.action)}<option value="multiple"${rule.action==='multiple'?' selected':''}>Multiple actions…</option></select></label><label>Scope <select id="${prefix}-scope-${index}" data-permission-field="scope"><option value="">Choose scope</option>${[['launched','Agents it launched'],['selected','Selected agents'],['project','All project agents']].map(([value,label])=>`<option value="${value}"${value===rule.scope?' selected':''}>${label}</option>`).join('')}</select></label></div>${permissionChoices(rule,index,prefix)}${rule.scope==='selected'?`<label>Agent IDs <input id="${prefix}-targets-${index}" data-permission-field="targets" value="${esc(rule.targets)}" placeholder="IDs separated by commas or spaces"></label><details><summary>Choose from loaded agents</summary><label>Find agents <input type="search" data-permission-search placeholder="Name, ID or group"></label><div class="member-list">${agents.map(agent=>`<label data-permission-candidate data-search="${esc(`${agent.id} ${agent.name||''} ${agent.group||''}`.toLowerCase())}"><input type="checkbox" id="${prefix}-agent-${index}-${agent.id}" data-permission-target="${agent.id}"${rule.targets.split(/[\s,]+/).map(Number).includes(agent.id)?' checked':''}><span>#${agent.id} ${esc(agent.name||'')}<span class="meta"> · ${esc(agent.state)}</span></span></label>`).join('')||'<p class="meta">No other loaded agents.</p>'}</div><button type="button" class="small" data-permission-more${state.pages.agents?.has_more?'':' hidden'}>Load more agents</button></details>`:''}<button type="button" class="small" data-permission-remove="${index}">Remove rule</button></fieldset>`).join('');
     }
     function renderPermissionEditor() {
       const entry=permissionEntry();if (!entry) return;
       const agents=state.agents.filter(agent=>agent.id!==entry.id).sort((a,b)=>a.id-b.id);
       setHTML($('#permission-rules'),permissionMarkup(entry,'permission',agents));
+      syncPermissionSelections($('#permission-rules'));
       permissionControls();
     }
     async function loadPermissions(id, request) {
@@ -3117,11 +3204,20 @@
       const rule=entry.rules[Number(row.dataset.permissionRule)];
       if (event.target.dataset.permissionField) {
         const field=event.target.dataset.permissionField;rule[field]=event.target.value;
-        if (field==='action') rule.states=rule.states.filter(value=>permissionStates[rule.action]?.includes(value));
+        if (field==='action') {
+          rule.states=rule.states.filter(value=>permissionStates[rule.action]?.includes(value));
+          rule.actions=[];
+        }
         if (field!=='targets') {entry.generation++;render();}
         else row.querySelectorAll('[data-permission-target]').forEach(input=>input.checked=rule.targets.split(/[\s,]+/).map(Number).includes(Number(input.dataset.permissionTarget)));
-      } else if (event.target.dataset.permissionState) {
-        rule.states=[...row.querySelectorAll('[data-permission-state]:checked')].map(input=>input.dataset.permissionState);
+      } else if (event.target.matches('[data-permission-all],[data-permission-state],[data-permission-action]')) {
+        const multiple=rule.action==='multiple';
+        const inputs=[...row.querySelectorAll(multiple?'[data-permission-action]':'[data-permission-state]')];
+        const all=row.querySelector('[data-permission-all]');
+        if (event.target===all) inputs.forEach(input=>input.checked=all.checked);
+        const selected=inputs.filter(input=>input.checked);
+        rule[multiple?'actions':'states']=selected.map(input=>multiple?input.dataset.permissionAction:input.dataset.permissionState);
+        syncPermissionSelections(row);
       } else if (event.target.dataset.permissionTarget) {
         const values=new Set(rule.targets.split(/[\s,]+/).map(Number).filter(value=>Number.isSafeInteger(value)&&value>0)),id=Number(event.target.dataset.permissionTarget);
         if(event.target.checked)values.add(id);else values.delete(id);
@@ -3136,7 +3232,7 @@
       if (!entry||entry.saving||((entry.readOnly||!entry.loaded)&&button.id!=='permission-reset')) return;
       const row=button.closest('[data-permission-rule]');
       if(row&&Number(row.dataset.generation)!==entry.generation)return;
-      if (button.id==='permission-add') {if(entry.rules.length>=64)return;entry.rules.push({action:'',scope:'',states:[],targets:''});}
+      if (button.id==='permission-add') {if(permissionRuleCount(entry)>=64)return;entry.rules.push({action:'',scope:'',states:[],targets:''});}
       else if (button.hasAttribute('data-permission-remove')) entry.rules.splice(Number(button.dataset.permissionRemove),1);
       else if (button.id==='permission-revoke') entry.rules=[];
       else if (button.id==='permission-reset') {
@@ -3160,7 +3256,7 @@
     });
     const launchPermissions={id:null,project:null,rules:[],generation:0};
     function launchPermissionControls() {
-      const count=launchPermissions.rules.length;
+      const count=permissionRuleCount(launchPermissions);
       setText($('#launch-permission-count'),count?`· ${count} rule${count===1?'':'s'}`:'· none');
       $('#launch-permission-add').disabled=count>=64;
       let invalid='';try {permissionValue(launchPermissions);} catch(error) {invalid=error.message;}
@@ -3169,6 +3265,7 @@
     function renderLaunchPermissions() {
       const agents=launchPermissions.project===state.selectedProject?state.agents:[];
       setHTML($('#launch-permission-rules'),permissionMarkup(launchPermissions,'launch-permission',agents));
+      syncPermissionSelections($('#launch-permission-rules'));
       $('#launch-permission-rules').querySelectorAll('[data-permission-more]').forEach(button=>button.hidden=launchPermissions.project!==state.selectedProject||!state.pages.agents?.has_more);
       launchPermissionControls();
     }
@@ -3178,7 +3275,7 @@
       const row=button.closest('[data-permission-rule]');
       if(row&&Number(row.dataset.generation)!==launchPermissions.generation)return;
       if(button.id==='launch-permission-add') {
-        if(launchPermissions.rules.length>=64)return;
+        if(permissionRuleCount(launchPermissions)>=64)return;
         launchPermissions.rules.push({action:'',scope:'',states:[],targets:''});
       } else if(button.hasAttribute('data-permission-remove')) launchPermissions.rules.splice(Number(button.dataset.permissionRemove),1);
       else if(button.hasAttribute('data-permission-more')) {
@@ -3852,7 +3949,7 @@
       const threadFilter = event.target.closest('[data-thread-filter]');
       if(threadFilter) { clearEntryHash(); state.threadFilter=threadFilter.dataset.threadFilter; storeValue('thread-filter',state.threadFilter); await applyThreadFilters(); return; }
       if (event.target.closest('#close-thread')) {
-        resetThread(); renderThreads(); return;
+        dismissConversation(); return;
       }
       if (event.target.closest('#copy-closed-draft')) {
         if (state.thread?.closed) await copyText(threadDraft(state.thread.project,state.thread.id),'Draft',true);
@@ -4007,6 +4104,7 @@
       if (page) {
         if (event.isTrusted) clearEntryHash();
         $('#all-projects-link').removeAttribute('aria-current');
+        if (page.dataset.page !== 'overview' && allAgentPages) stopLoadingAgents();
         const previous=$('.page.active');
         if(previous)previous._scrollTop=window.scrollY;
         document.querySelectorAll('[data-page]').forEach(x => {
@@ -4018,6 +4116,7 @@
         window.scrollTo({top:$(`#page-${page.dataset.page}`)._scrollTop||0,behavior:'instant'});
         if (compactNavigation.matches) { applySidebar(true); $('#main-content').focus({preventScroll:true}); }
         if (page.dataset.page === 'threads' && state.selectedThread) { restoreThreadScroll(); await refreshThread(false); }
+        if (page.dataset.page === 'overview') { try { await loadCollection('global-locks'); renderLocks(); } catch(error) { toast(error.message,true); } }
         if (page.dataset.page === 'application') await loadServerSettings();
         if (!installationRoute) syncHistoryPanels();
         if (page.dataset.page === 'storage') renderStorage();
@@ -4029,7 +4128,7 @@
         const id = Number(thread.dataset.thread);
         if (id !== state.selectedThread) {
           resetThread(); state.selectedThread = id;
-          $('#thread-main').innerHTML = `<div class="thread-header"><button type="button" id="close-thread" aria-label="Dismiss conversation pane" title="Dismiss conversation pane">×</button><h2>Thread #${id}</h2></div><div class="empty" role="status">Loading conversation…</div>`;
+          $('#thread-main').innerHTML = `<div class="thread-header"><button type="button" id="close-thread" aria-label="Dismiss conversation pane" aria-keyshortcuts="Escape" title="Dismiss conversation pane (Esc)">×</button><h2>Thread #${id}</h2></div><div class="empty" role="status">Loading conversation…</div>`;
         }
         $('.thread-layout').classList.add('conversation-open');
         restoreThreadScroll();
@@ -4126,11 +4225,6 @@
 
     $('#launch-harness').addEventListener('change', setLaunchChoices);
     $('#launch-model').addEventListener('change', () => { showCustom($('#launch-model'), $('#launch-custom-row')); setLaunchEfforts(); showModelWarning(); });
-    $('#global-lock-panel').addEventListener('toggle', async event => {
-      if (!event.target.open) return;
-      renderLocks();
-      try { await loadCollection('global-locks'); renderLocks(); } catch (error) { toast(error.message,true); }
-    });
     const sharedForm=$('#global-lock-form'), lockDialog=$('#global-lock-dialog');
     const lockSubmit=sharedForm.querySelector('[type=submit]');
     let lockDraft;
@@ -4659,6 +4753,7 @@
     });
     $('#agent-search').addEventListener('input', () => {
       filterContextRevision++;
+      if (allAgentPages) stopLoadingAgents();
       state.agentSearch = $('#agent-search').value;
       clearTimeout(agentSearchTimer);
       agentSearchTimer = setTimeout(() => { agentSearchTimer = null; refreshAgentBrowser(); }, 200);

@@ -174,6 +174,36 @@ test('control requires grants and a current working caller', async () => fixture
   assert.equal(state(2), 'paused');
 }));
 
+test('bulk grants saved in Details authorize only the chosen scope', {skip: !process.env.ACOM_BROWSER_TEST}, async () => fixture(async ({execute, db, projectUrl, state}) => {
+  db.exec('DELETE FROM control_grants');
+  const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
+  const browser = await chromium.launch({executablePath: process.env.PLAYWRIGHT_CHROMIUM || undefined});
+  try {
+    const page = await browser.newPage();
+    const url = new URL(projectUrl);
+    await page.goto(url.origin + '/?project=' + url.pathname.split('/').pop());
+    await page.locator('[data-agent="1"] [data-action=details]').click();
+    await page.locator('#agent-tabs').getByText('Configuration', {exact:true}).click();
+    await page.locator('#agent-permissions > summary').click();
+    await page.locator('#permission-add').click();
+    await page.locator('#permission-action-0').selectOption('multiple');
+    await page.locator('#permission-scope-0').selectOption('launched');
+    await page.getByRole('checkbox', {name:'All actions', exact:true}).check();
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM control_grants').get().n, 0);
+    await page.locator('#permission-save').click();
+    await page.getByText('4 saved rules.', {exact:true}).waitFor();
+    const {grants} = await (await fetch(projectUrl + '/agents/1/permissions')).json();
+    assert.deepEqual(grants.map(rule=>rule.action).sort(), ['close','pause','reopen','resume']);
+    assert.ok(grants.every(rule=>rule.scope==='launched'));
+    const result = await execute(['close','--agents','3,4']);
+    assert.deepEqual(result.value.results.map(row=>row.outcome), ['applied','rejected']);
+    assert.equal(state(3), 'closed');
+    assert.equal(state(4), 'idle');
+  } finally {
+    await browser.close();
+  }
+}));
+
 test('controls reject explicit nulls and malformed fields before business mutations', async () => fixture(async ({ api, snapshot, state }) => {
   const base = { agent: 1, action: 'close', agents: [2] };
   const invalid = [

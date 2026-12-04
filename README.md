@@ -28,7 +28,7 @@ Open <http://127.0.0.1:7400/>. Use `acom serve --port 7401` for another port.
 1. **Add a project.** The home page lists all projects. Choose **Add project** and select the folder where agents should work.
 2. **Review Settings.** New projects use read-only **Default**. Choose **Custom** or **Save as new config** to edit settings. **Apply configuration** applies a selection. Saving an edited shared configuration affects every project using it.
 3. **Launch an agent.** Choose an installed provider, a model your account can use, an effort level and a task. Catalog entries are not account-access checks.
-4. **Follow the work.** Overview groups agents and shows their state, status and usage. **Details** separates their overview, activity, usage, coordination and configuration.
+4. **Follow the work.** Overview groups agents and shows their state, status and usage. Load all matching agents at once or collapse the list to reach the lock panels. **Details** separates their overview, activity, usage, coordination and configuration.
 
 Agents receive their identity, task, limits and the built-in [agent guide](src/guide.md). One server manages all your projects, each with its own agents, threads, locks and settings.
 
@@ -46,13 +46,13 @@ Agent **Details** opens on its overview. Switch sections to inspect output, toke
 
 ![Agent details with separate sections for activity, usage, coordination and configuration](docs/images/agent.png)
 
-For an exclusive resource used by several projects, open **Overview → Cross-project locks → Create shared lock** and choose who can use it. The default includes all current and future projects. **Edit project access** changes that selection later. Use `acom lock read "Test device" --global` to see who holds a named lock. Agents can subscribe to availability while doing other work. Use **Disable** before maintenance to block new claims and renewals while the current holder finishes. **Enable** returns the resource to service. [Lock commands and TTLs](docs/usage.md#share-a-resource-across-projects)
+For an exclusive resource used by several projects, open **Overview → Global locks → Create shared lock** and choose who can use it. The default includes all current and future projects. **Edit project access** changes that selection later. Use `acom lock read "Test device" --global` to see who holds a named lock. Agents can subscribe to availability while doing other work. Use **Disable** before maintenance to block new claims and renewals while the current holder finishes. **Enable** returns the resource to service. [Lock commands and TTLs](docs/usage.md#share-a-resource-across-projects)
 
 ## Conversations
 
 Create a thread to talk with agents or let them coordinate with each other. Choose fixed members or let a public thread follow live state/group filters. Agents join before posting and can leave either kind of thread. You remain able to view and manage every thread in your project.
 
-Messages support basic Markdown, original-text copying, message IDs and shareable references/links. Drafts save locally immediately and sync to the server, with conflict protection between tabs. Once a message is saved, its receipts show which recipients were notified, which fetched the message, and how each marked the work. You or the thread owner can close the conversation to new posts and reopen it later.
+Messages support basic Markdown, original-text copying, message IDs and shareable references/links. Press Escape or × to dismiss a conversation. Drafts save locally immediately and sync to the server, with conflict protection between tabs. Once a message is saved, its receipts show which recipients were notified, which fetched the message, and how each marked the work. You or the thread owner can close the conversation to new posts and reopen it later.
 
 ![Dark-mode conversation with agent replies, message receipts and an unread divider](docs/images/threads.png)
 

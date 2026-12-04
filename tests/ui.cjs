@@ -8075,7 +8075,7 @@ test('project and cross-project locks can be disabled and enabled independently 
   data['global-locks'] = [{id:1,name,about:'Shared test device',holder:2,holder_project:projectId(2),holder_project_label:'other',expires_at:3600,max_ttl:900,project_count:2,disabled:true}];
   await manualPolling(page); await reloadPage(page);
   const local = page.locator('#locks'), shared = page.locator('#global-lock-list');
-  await page.locator('#global-lock-panel summary').click();
+  await page.getByRole('heading',{name:'Global locks'}).waitFor();
   const enable = region => region.getByRole('button',{name:'Enable',exact:true});
   const disable = region => region.getByRole('button',{name:'Disable',exact:true});
   const free = region => region.getByRole('button',{name:'Free',exact:true});
@@ -8119,7 +8119,7 @@ test('oversized lock previews support availability changes in both scopes', asyn
   data.locks = [{id:1,project,name:'Local & test',about,disabled:false}];
   data['global-locks'] = [{id:1,name:'Shared test',about,disabled:true}];
   await manualPolling(page); await reloadPage(page);
-  await page.locator('#global-lock-panel summary').click();
+  await page.getByRole('heading',{name:'Global locks'}).waitFor();
   await page.getByRole('button',{name:'Load full lock'}).waitFor();
   await page.getByRole('button',{name:'Read shared lock #1'}).waitFor();
   const prompts = [];
@@ -8142,7 +8142,7 @@ test('shared lock access defaults to all and preserves selected projects outside
   data.pageLimit=2;
   data['global-locks']=[{id:1,name:'Test device',about:'Shared equipment',max_ttl:900,projects:[c,a,c],project_count:3}];
   await manualPolling(page); await reloadPage(page);
-  await page.locator('#global-lock-panel summary').click();
+  await page.getByRole('heading',{name:'Global locks'}).waitFor();
   assert.equal(await page.evaluate(id=>state.projects.some(p=>p.id===id),c),false);
   await page.getByRole('button',{name:'Create shared lock',exact:true}).click();
   const dialog=page.locator('#global-lock-dialog'), all=dialog.getByLabel('All current and future projects');
@@ -8180,7 +8180,7 @@ test('shared lock access defaults to all and preserves selected projects outside
 test('late shared lock access details cannot overwrite a new form', async () => fixture(async (page,data) => {
   data['global-locks']=[{id:1,name:'Test device',about:'Shared equipment',projects:[projectId(1)],project_count:1}];
   await manualPolling(page); await reloadPage(page);
-  await page.locator('#global-lock-panel summary').click();
+  await page.getByRole('heading',{name:'Global locks'}).waitFor();
   const gate=await holdRequest(page,url=>url.pathname==='/global-locks/1','GET');
   await page.getByRole('button',{name:'Edit project access'}).click();
   await gate.started;
@@ -8333,4 +8333,148 @@ test('manual pause badges and details identify the recorded actor', async () => 
   await page.locator('#agents [data-action=details][data-id="1"]').click();
   await page.waitForFunction(()=>document.querySelector('#agent-field-paused_by')?.textContent==='agent #1');
   assert.equal(await page.locator('#agent-field-pause_reason').textContent(),'manual');
+}));
+
+test('Escape dismisses the visible conversation after nested dialogs and restores its draft and list focus',async()=>fixture(async(page,data)=>{
+  data.threads=[conversation([incoming(1)])];
+  await manualPolling(page);await reloadPage(page);
+  await page.locator('[data-page=threads]').click();
+  const row=page.locator('[data-thread="1"]');
+  await row.click();
+  const composer=page.getByRole('textbox',{name:'Message',exact:true});
+  await composer.fill('Return to this draft');
+  await page.locator('#thread-message-search').click();
+  await page.keyboard.press('Escape');
+  assert.equal(await composer.isVisible(),true);
+  await composer.press('Escape');
+  await row.waitFor();
+  assert.equal(await page.locator('#message-form').count(),0);
+  assert.equal(await row.evaluate(node=>node===document.activeElement),true);
+  await row.click();
+  assert.equal(await composer.inputValue(),'Return to this draft');
+  assert.equal(data.requests.filter(request=>request.url==='/messages').length,0);
+}));
+
+test('Overview loads all matching agents in bounded pages and collapses independently of both lock panels',async()=>fixture(async(page,data)=>{
+  data.pageLimit=4;
+  data.agents=Array.from({length:30},(_,i)=>({id:i+1,project:projectId(1),name:`Worker ${i+1}`,state:i%2?'closed':'idle'}));
+  await manualPolling(page);await reloadPage(page);
+  await page.locator('[data-agent-filter=idle]').click();
+  const more=page.locator('[data-more=agentBrowser]'),all=page.locator('#load-all-agents');
+  await more.click();
+  await page.waitForFunction(()=>document.querySelectorAll('#agents [data-agent]').length===8);
+  assert.equal(await all.innerText(),'Load all matches');
+  await all.click();
+  await page.waitForFunction(()=>document.querySelectorAll('#agents [data-agent]').length===15 && !allAgentPages);
+  const ids=await page.locator('#agents [data-agent]').evaluateAll(nodes=>nodes.map(node=>Number(node.dataset.agent)).sort((a,b)=>a-b));
+  assert.deepEqual(ids,data.agents.filter(a=>a.state==='idle').map(a=>a.id));
+  assert.equal(await more.isHidden(),true);assert.equal(await all.isHidden(),true);
+  await page.getByRole('button',{name:'Collapse agents'}).click();await page.evaluate(()=>refresh());
+  assert.equal(await page.locator('#agent-panel-body').isHidden(),true);
+  for(const title of ['Project locks','Global locks'])assert.equal(await page.getByRole('heading',{name:title,exact:true}).isVisible(),true);
+  assert.equal(await page.getByRole('button',{name:'Create shared lock'}).isVisible(),true);
+  await page.getByRole('button',{name:'Expand agents'}).click();
+  assert.equal(await page.locator('#agents [data-agent]').count(),15);
+  const requests=data.getRequests.map(url=>new URL(url,'http://fixture')).filter(url=>url.searchParams.get('category')==='idle'&&url.searchParams.has('before'));
+  assert.ok(requests.length>=3);
+  assert.ok(requests.every(url=>url.searchParams.get('limit')==='50'&&url.searchParams.get('max_bytes')==='16000'));
+}));
+
+test('stopping Load all or switching filters discards pending pages and permits a fresh load',async()=>fixture(async(page,data)=>{
+  data.pageLimit=3;
+  data.agents=Array.from({length:14},(_,i)=>({id:i+1,project:projectId(1),name:'Worker',state:i%2?'paused':'idle'}));
+  await manualPolling(page);await reloadPage(page);
+  const all=page.locator('#load-all-agents');
+  for (const action of ['stop','filter']) {
+    const held=await holdRequest(page,url=>url.pathname==='/agents' && url.searchParams.has('before') && url.searchParams.get('category')==='all','GET');
+    try {
+      await all.click();await held.started;
+      if(action==='stop')await page.getByRole('button',{name:'Stop loading'}).click();
+      else await page.locator('[data-agent-filter=paused]').click();
+      held.release();
+      await page.waitForFunction(()=>!allAgentPages&&!state.pages.agentBrowser.pending);
+      assert.equal(await page.locator('#agents [data-agent]').count(),3);
+    } finally {held.release();await held.remove();}
+  }
+  await all.click();await page.waitForFunction(()=>!allAgentPages&&!state.pages.agentBrowser.has_more);
+  assert.equal(await page.locator('#agents [data-agent]').count(),7);
+}));
+
+for(const launch of [false,true])test(`multiple delegated actions share one scope and save eligible states in ${launch?'Launch':'Details'}`,async()=>fixture(async(page,data)=>{
+  data.agents=[{id:1,name:'Coordinator',state:'idle',project:projectId(1)}];
+  await manualPolling(page);await reloadPage(page);
+  const prefix=launch?'launch-permission':'permission';
+  if(launch){
+    await openLaunch(page);await page.locator('#launch-form [name=task]').fill('Coordinate');
+    await page.locator('#launch-permissions > summary').click();
+  }else{
+    await page.locator('[data-action=details]').click();await (await visibleControl(page,'#agent-permissions > summary')).click();
+    await page.waitForFunction(()=>permissionEntry().loaded);
+  }
+  await page.locator('#'+prefix+'-add').click();
+  await page.locator('#'+prefix+'-action-0').selectOption('multiple');
+  await page.locator('#'+prefix+'-scope-0').selectOption(launch?'selected':'launched');
+  const row=page.locator('#'+prefix+'-rules fieldset');
+  if(launch)await row.locator('[data-permission-field=targets]').fill('1, 2');
+  assert.equal(await row.locator('[data-permission-action]:checked').count(),0);
+  await row.getByRole('checkbox',{name:'All actions',exact:true}).check();
+  if(launch)await row.locator('[data-permission-action=resume]').uncheck();
+  for(const width of [390,1280]){
+    await page.setViewportSize({width,height:850});
+    assert.ok(await row.evaluate(el=>el.scrollWidth<=el.clientWidth+1),'permission choices fit the dialog');
+    if(process.env.ACOM_UI_SCREENSHOT_DIR){
+      fs.mkdirSync(process.env.ACOM_UI_SCREENSHOT_DIR,{recursive:true});
+      await row.screenshot({path:path.join(process.env.ACOM_UI_SCREENSHOT_DIR,`permission-actions-${launch?'launch':'details'}-${width}.png`)});
+    }
+  }
+  assert.equal(data.requests.filter(req=>req.url==='/agents'||req.url.endsWith('/permissions')).length,0);
+  const expected={pause:['done','idle','working'],resume:['crashed','paused'],close:['crashed','done','idle','paused','working'],reopen:['closed']};
+  const grants=Object.entries(expected).filter(([action])=>!launch||action!=='resume').map(([action,states])=>({action,states,scope:launch?'selected':'launched',...(launch?{agents:[1,2]}:{})}));
+  if(launch){
+    await page.locator('#launch-form button.primary').click();await page.waitForFunction(()=>!document.querySelector('#launch-dialog').open);
+    assert.deepEqual(data.requests.find(req=>req.url==='/agents').body.grants,grants);
+  }else{
+    await page.locator('#permission-save').click();await page.waitForFunction(()=>!permissionEntry().saving&&!permissionDirty(permissionEntry()));
+    assert.deepEqual(data.permissionGrants[`${projectId(1)}:1`],grants);
+    const pause=row.filter({has:page.locator('[data-permission-field=action] option:checked[value=pause]')});
+    await pause.getByLabel('All eligible states',{exact:true}).uncheck();
+    assert.equal(await page.locator('#permission-save').isDisabled(),true);
+    await pause.getByLabel('All eligible states',{exact:true}).check();
+    assert.equal(await pause.locator('[data-permission-state]:checked').count(),3);
+  }
+}));
+
+test('Load all restarts a changed agent snapshot without mixing the old and new rosters',async()=>fixture(async(page,data)=>{
+  data.pageLimit=3;
+  data.agents=Array.from({length:12},(_,i)=>({id:i+1,name:'Worker',state:'idle',project:projectId(1)}));
+  await manualPolling(page);await reloadPage(page);
+  const held=await holdRequest(page,url=>url.pathname==='/agents'&&url.searchParams.has('before')&&url.searchParams.has('category'),'GET');
+  try {
+    await page.locator('#load-all-agents').click();await held.started;
+    data.agents=data.agents.filter(agent=>agent.id!==12);
+    data.agents.push({id:13,name:'New worker',state:'idle',project:projectId(1)});
+    data.activity=[{id:1,at:1,actor:'user',what:'Updated while agents are loading'}];
+    await page.evaluate(()=>{void refresh();});
+    await page.locator('#activity').getByText('Updated while agents are loading',{exact:false}).waitFor();
+    held.release();
+    await page.waitForFunction(()=>!allAgentPages&&!state.pages.agentBrowser.has_more);
+    const ids=await page.locator('#agents [data-agent]').evaluateAll(nodes=>nodes.map(node=>Number(node.dataset.agent)).sort((a,b)=>a-b));
+    assert.deepEqual(ids,data.agents.map(agent=>agent.id));
+  } finally {held.release();await held.remove();}
+}));
+
+test('on phones Escape dismisses a loading conversation and gives a navigation drawer priority',async()=>fixture(async(page,data)=>{
+  data.threads=[conversation([incoming(1)])];await manualPolling(page);await page.setViewportSize({width:390,height:800});await reloadPage(page);
+  await openSidebar(page);await page.locator('[data-page=threads]').click();
+  const row=page.locator('[data-thread="1"]');
+  const held=await holdRequest(page,url=>url.pathname==='/threads/1/metadata','GET');
+  try {
+    await row.click();await held.started;
+    await openSidebar(page);await page.keyboard.press('Escape');
+    assert.equal(await page.locator('#close-thread').isVisible(),true);
+    await page.keyboard.press('Escape');
+    held.release();await page.waitForFunction(()=>!threadLoading);
+    assert.equal(await row.evaluate(node=>document.activeElement===node),true);
+    assert.equal(await page.locator('#message-form').count(),0);
+  } finally {held.release();await held.remove();}
 }));
