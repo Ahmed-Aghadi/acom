@@ -651,13 +651,22 @@ pub struct St {
 }
 
 #[derive(Default)]
-struct DashboardCache {
+struct CountCache {
     agents: Option<(i64, Value)>,
     unread: Option<(i64, i64)>,
+    received: Option<ReceivedCount>,
+}
+
+struct ReceivedCount {
+    membership: String,
+    message_version: i64,
+    rows: i64,
+    through: i64,
+    total: i64,
 }
 
 pub struct App {
-    dashboard_cache: Mutex<DashboardCache>,
+    count_cache: Mutex<CountCache>,
     pub(crate) project_names: Arc<std::sync::RwLock<ProjectNames>>,
     pub st: Mutex<St>,
     pub cv: Condvar,
@@ -2214,7 +2223,7 @@ impl App {
             home.join("metrics.db"),
         ));
         let app = Arc::new(App {
-            dashboard_cache: Mutex::default(),
+            count_cache: Mutex::default(),
             project_names,
             st: Mutex::new(st),
             cv: Condvar::new(),
@@ -6245,17 +6254,7 @@ impl App {
         let st = self.lock();
         rows(
             &st.db,
-            "SELECT p.id, p.name, p.path,
-                    CASE WHEN p.custom IS NULL THEN p.config END config,
-                    CASE WHEN p.custom IS NOT NULL THEN 'Custom' WHEN p.config=1 THEN 'Default' ELSE c.name END config_name,
-                    (SELECT count(*) FROM agents a WHERE a.project=p.id) agents,
-                    (SELECT count(*) FROM agents a WHERE a.project=p.id AND a.state IN ('working','idle')) active,
-                    (SELECT count(*) FROM threads t JOIN members b ON b.thread_id=t.id AND b.agent_id=0
-                     JOIN messages m ON m.thread_id=t.id LEFT JOIN user_reads r ON r.thread_id=t.id
-                     WHERE t.project=p.id AND m.sender<>0 AND m.id>coalesce(r.message_id,0)
-                       AND EXISTS(SELECT 1 FROM member_intervals i WHERE i.thread_id=m.thread_id AND i.agent_id=0
-                         AND m.id>i.start_after AND (i.end_after IS NULL OR m.id<=i.end_after))) unread
-             FROM projects p LEFT JOIN global.configs c ON c.id=p.config ORDER BY p.name, p.id",
+            &format!("{} ORDER BY p.name, p.id", Self::project_sql()),
             [],
         )
     }
@@ -6386,16 +6385,20 @@ impl App {
         })
     }
 
-    fn project_sql() -> &'static str {
-        "SELECT p.id,p.name,p.path,CASE WHEN p.custom IS NULL THEN p.config END config,
+    const OWNER_RECEIVED_MESSAGES: &str =
+        "SELECT t.project,m.thread_id,m.id FROM threads t JOIN members b ON b.thread_id=t.id AND b.agent_id=0
+         JOIN messages m ON m.thread_id=t.id WHERE m.sender<>0
+         AND EXISTS(SELECT 1 FROM member_intervals i WHERE i.thread_id=t.id AND i.agent_id=0
+           AND m.id>i.start_after AND (i.end_after IS NULL OR m.id<=i.end_after))";
+
+    fn project_sql() -> String {
+        format!("SELECT p.id,p.name,p.path,CASE WHEN p.custom IS NULL THEN p.config END config,
           CASE WHEN p.custom IS NOT NULL THEN 'Custom' WHEN p.config=1 THEN 'Default' ELSE c.name END config_name,
           (SELECT count(*) FROM agents a WHERE a.project=p.id) agents,
           (SELECT count(*) FROM agents a WHERE a.project=p.id AND a.state IN ('working','idle')) active,
-          (SELECT count(*) FROM threads t JOIN members b ON b.thread_id=t.id AND b.agent_id=0 JOIN messages m ON m.thread_id=t.id
-           LEFT JOIN user_reads r ON r.thread_id=t.id WHERE t.project=p.id AND m.sender<>0 AND m.id>coalesce(r.message_id,0)
-           AND EXISTS(SELECT 1 FROM member_intervals i WHERE i.thread_id=m.thread_id AND i.agent_id=0 AND m.id>i.start_after
-             AND (i.end_after IS NULL OR m.id<=i.end_after))) unread
-         FROM projects p LEFT JOIN global.configs c ON c.id=p.config"
+          (SELECT count(*) FROM ({}) m LEFT JOIN user_reads r ON r.thread_id=m.thread_id
+           WHERE m.project=p.id AND m.id>coalesce(r.message_id,0)) unread
+         FROM projects p LEFT JOIN global.configs c ON c.id=p.config", Self::OWNER_RECEIVED_MESSAGES)
     }
 
     /// Each workspace engine contains one project. Polls read revision counters;
@@ -6408,10 +6411,7 @@ impl App {
             [],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
-        let mut cache = self
-            .dashboard_cache
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let mut cache = self.count_cache.lock().unwrap_or_else(|e| e.into_inner());
         if cache.agents.as_ref().map(|(version, _)| *version) != Some(agents_version) {
             let counts = rows(&st.db, &format!(
                 "SELECT count(*) agents, count(*) FILTER (WHERE state='working') working,
@@ -6482,7 +6482,7 @@ impl App {
                 "user_reads",
             ],
             "projects",
-            Self::project_sql(),
+            &Self::project_sql(),
             &[],
             true,
         )?
@@ -6956,6 +6956,78 @@ impl App {
         result
     }
 
+    fn received_count(&self, st: &St, project: i64) -> R<i64> {
+        let membership = self.view_revision(
+            st,
+            &["threads", "members", "member_intervals"],
+            &format!("received:{project}"),
+        )?;
+        let version: i64 = st.db.query_row(
+            "SELECT value FROM view_revisions WHERE name='messages'",
+            [],
+            |r| r.get(0),
+        )?;
+        let mut cache = self.count_cache.lock().unwrap_or_else(|e| e.into_inner());
+        let previous = cache
+            .received
+            .as_ref()
+            .filter(|c| c.membership == membership);
+        if let Some(c) = previous
+            && c.message_version == version
+        {
+            return Ok(c.total);
+        }
+        let (rows, through): (i64, i64) = st.db.query_row(
+            "SELECT (SELECT count(*) FROM messages), coalesce(max(id),0) FROM messages",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let (mut after, mut total) = (0, 0);
+        // Each changed row advances the revision. Reuse the old count only if every
+        // change added a row and all new IDs fall beyond the previous snapshot.
+        if let Some(c) = previous
+            && rows - c.rows == version - c.message_version
+        {
+            let appended: i64 = st.db.query_row(
+                "SELECT count(*) FROM messages WHERE id>?1",
+                [c.through],
+                |r| r.get(0),
+            )?;
+            if appended == rows - c.rows {
+                after = c.through;
+                total = c.total;
+            }
+        }
+        total += st.db.query_row(
+            &format!(
+                "SELECT count(*) FROM ({}) WHERE project=?1 AND id>?2",
+                Self::OWNER_RECEIVED_MESSAGES
+            ),
+            [project, after],
+            |r| r.get::<_, i64>(0),
+        )?;
+        cache.received = Some(ReceivedCount {
+            membership,
+            message_version: version,
+            rows,
+            through,
+            total,
+        });
+        Ok(total)
+    }
+
+    fn project_resource_counts(&self, st: &St, project: i64, unread: &Value) -> R<Value> {
+        let (held, locks): (i64, i64) = st.db.query_row(
+            "SELECT count(holder), count(*) FROM locks WHERE project=?1",
+            [project],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let received = self.received_count(st, project)?;
+        Ok(
+            json!({"locks":{"held":held,"total":locks},"messages":{"unread":unread,"total":received}}),
+        )
+    }
+
     pub fn overview(&self, project: Option<i64>, since: Option<&str>) -> R<Value> {
         let st = self.lock();
         let current = if let Some(id) = project {
@@ -7076,7 +7148,10 @@ impl App {
         if since == Some(revision.as_str()) {
             return Ok(json!({"unchanged":true,"revision":revision}));
         }
-        let unread_total:i64=st.db.query_row("SELECT count(*) FROM messages m JOIN members b ON b.thread_id=m.thread_id AND b.agent_id=0 LEFT JOIN user_reads r ON r.thread_id=m.thread_id WHERE m.sender<>0 AND m.id>coalesce(r.message_id,0) AND EXISTS(SELECT 1 FROM member_intervals i WHERE i.thread_id=m.thread_id AND i.agent_id=0 AND m.id>i.start_after AND (i.end_after IS NULL OR m.id<=i.end_after))",[],|r|r.get(0))?;
+        let unread_total: i64 = st.db.query_row(
+            &format!("SELECT count(*) FROM ({}) m LEFT JOIN user_reads r ON r.thread_id=m.thread_id WHERE m.id>coalesce(r.message_id,0)", Self::OWNER_RECEIVED_MESSAGES),
+            [], |r| r.get(0),
+        )?;
         let s = st.settings_for(pid);
         let global_actions = Self::action_counts(&st, None)?;
         let project_actions = match pid {
@@ -7084,10 +7159,14 @@ impl App {
             None => json!({"pause_eligible":0,"resume_eligible":0,"restart_paused":0}),
         };
         let agent_counts = Self::agent_counts(&st, pid, &ParsedAgentQuery::default())?;
+        let resources = match (pid, &current) {
+            (Some(id), Some(p)) => Some(self.project_resource_counts(&st, id, &p["unread"])?),
+            _ => None,
+        };
         let (total, per) = st.active_counts(pid)?;
         let limits = json!({"limits":s.limits,"active":{"total":total,"per_harness":per},"usage":rows(&st.db,"SELECT provider,win,used_pct,resets_at,at FROM global.usage ORDER BY provider,win",[])?,"checks":rows(&st.db,"SELECT provider,checked_at,attempted_at,next_check,error FROM global.usage_checks ORDER BY provider",[])?,"text":st.limits_text(pid)?});
         Ok(
-            json!({"url":self.url,"project":current,"unread_total":unread_total,"restart_paused":global_actions["restart_paused"],"resume_eligible":global_actions["resume_eligible"],"pause_eligible":global_actions["pause_eligible"],"project_actions":project_actions,"agent_counts":agent_counts,"limits":limits,"revisions":revisions,"revision":revision}),
+            json!({"url":self.url,"project":current,"unread_total":unread_total,"restart_paused":global_actions["restart_paused"],"resume_eligible":global_actions["resume_eligible"],"pause_eligible":global_actions["pause_eligible"],"project_actions":project_actions,"agent_counts":agent_counts,"resource_counts":resources,"limits":limits,"revisions":revisions,"revision":revision}),
         )
     }
 

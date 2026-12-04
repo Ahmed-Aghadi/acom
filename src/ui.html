@@ -1571,6 +1571,7 @@
           state.projectActions = overview.project_actions;
           state.startupHold = overview.startup_hold;
           state.agentCounts = overview.agent_counts;
+          state.resourceCounts = overview.resource_counts;
           state.overviewRevision = overview.revision;
           state.revisions = overview.revisions;
         }
@@ -1643,6 +1644,7 @@
 
     function setSelectedProject(project) {
       if (state.selectedProject !== project) {
+        state.agentCounts=null; state.resourceCounts=null;
         pinnedStat=null; showStat(null);
         if (allAgentPages) stopLoadingAgents();
         setAgentsCollapsed(false);
@@ -1733,14 +1735,14 @@
       const total = state.agentCounts?.all ?? project?.agents;
       const active = state.agentCounts?.active ?? project?.active;
       const attention = state.agentCounts?.attention;
-      const locks = state.pages.locks, partial = !!locks?.has_more;
-      const held = locks?.revision ? state.locks.filter(lock => lock.holder || lock.holder_stopping).length : null;
+      const locks = state.resourceCounts?.locks, messages = state.resourceCounts?.messages;
       const number = value => value == null ? '—' : fmt(value);
+      const ratio = (count, total) => number(count)+'/'+number(total);
       const metrics = [
-        ['Active agents',number(active)+'/'+number(total),total == null ? 'Checking project totals' : `${fmt(total)} agents in this project. Active includes working and idle agents.`],
-        ['Needs attention',number(attention),'Paused, crashed, stopping or queued to start.'],
-        ['Unread messages',number(project?.unread),'Unread messages in conversations you have joined.'],
-        ['Project locks held',number(held)+(partial?'+':''),partial ? 'Held among the loaded locks. Load more locks for the complete count.' : locks?.total == null ? 'Checking project locks' : `${fmt(locks.total)} project lock${locks.total===1?'':'s'}`],
+        ['Active agents',ratio(active,total),total == null ? 'Checking project totals' : `${fmt(total)} agents in this project. Active includes working and idle agents.`],
+        ['Needs attention',ratio(attention,total),'Agents paused, crashed, stopping or queued to start, out of all project agents.'],
+        ['Unread messages',ratio(messages?.unread,messages?.total),'Unread out of incoming messages sent while you were a member of threads you currently belong to.'],
+        ['Project locks held',ratio(locks?.held,locks?.total),locks?.total == null ? 'Checking project locks' : `${fmt(locks.total)} project lock${locks.total===1?'':'s'}. Includes disabled locks.`],
       ];
       const root = $('#workspace-stats');
       if (!root.children.length) {
@@ -2943,7 +2945,7 @@
         $('#thread-unread').hidden = !unread;
         setText($('#thread-unread'), `${fmt(unread)} unread · Jump to latest`);
       }
-      renderProject(); renderStats(); renderThreads();
+      renderProject(); renderThreads();
     }
 
     async function markThreadRead() {
@@ -4242,7 +4244,7 @@
         window.scrollTo({top:$(`#page-${page.dataset.page}`)._scrollTop||0,behavior:'instant'});
         if (compactNavigation.matches) { applySidebar(true); $('#main-content').focus({preventScroll:true}); }
         if (page.dataset.page === 'threads' && state.selectedThread) { restoreThreadScroll(); await refreshThread(false); }
-        if (page.dataset.page === 'overview') { try { await loadCollection('global-locks'); renderLocks(); } catch(error) { toast(error.message,true); } }
+        if (page.dataset.page === 'overview') await refresh();
         if (page.dataset.page === 'application') await loadServerSettings();
         if (!installationRoute) syncHistoryPanels();
         if (page.dataset.page === 'storage') renderStorage();
@@ -4488,7 +4490,7 @@
       state.projectActions = null;
       state.overviewRevision = null; state.settingsRevision = null;
       state.project = state.projects.find(p => p.id === state.selectedProject);
-      clearTimeout(agentSearchTimer); agentSearchTimer = null; state.agentCounts = null;
+      clearTimeout(agentSearchTimer); agentSearchTimer = null;
       for (const key of ['agents', 'agentBrowser', 'threads', 'locks', 'global-locks', 'activity']) state[key] = [];
       resetThread(); const navigation=$('#settings-jump'); navigation.remove(); $('#settings-form').replaceChildren(navigation); render(); await refresh();
     });

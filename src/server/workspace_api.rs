@@ -764,6 +764,56 @@ mod tests {
     }
 
     #[test]
+    fn overview_ratios_share_the_selected_project_and_membership_periods() {
+        let f = Fixture::new();
+        let engine = f.ws.lookup(&f.ids[0]).unwrap();
+        let update = |sql: &str| engine.lock().db.execute_batch(sql).unwrap();
+        let counts = |project: &str| {
+            f.request("GET", "/overview", &format!("project={project}"), json!({}))
+                .unwrap()["resource_counts"]
+                .clone()
+        };
+        update(
+            "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<17)
+                INSERT INTO locks(project,name,about,created_at) SELECT 1,'lock-'||i,'',0 FROM n;
+                INSERT INTO lock_controls VALUES(1,'lock-1',1,1);
+                INSERT INTO messages VALUES(2,1,0,'Own reply',0);
+                DELETE FROM members WHERE thread_id=1 AND agent_id=0;
+                INSERT INTO messages VALUES(3,1,1,'During absence',0);
+                INSERT INTO members(thread_id,agent_id) VALUES(1,0);
+                INSERT INTO messages VALUES(4,1,1,'New arrival',0);
+                INSERT INTO user_reads VALUES(1,1);",
+        );
+        let value = counts(&f.ids[0]);
+        assert_eq!(value["locks"], json!({"held":0,"total":17}));
+        assert_eq!(value["messages"], json!({"unread":1,"total":2}));
+        assert_eq!(
+            counts(&f.ids[1]),
+            json!({"locks":{"held":0,"total":0},"messages":{"unread":1,"total":1}})
+        );
+        update(
+            "UPDATE locks SET holder=1 WHERE name='lock-1';
+                UPDATE user_reads SET message_id=4;",
+        );
+        assert_eq!(
+            counts(&f.ids[0]),
+            json!({"locks":{"held":1,"total":17},"messages":{"unread":0,"total":2}})
+        );
+        update("INSERT INTO messages VALUES(5,1,1,'Another arrival',0);");
+        assert_eq!(counts(&f.ids[0])["messages"], json!({"unread":1,"total":3}));
+        update("UPDATE messages SET sender=0 WHERE id=1;");
+        assert_eq!(counts(&f.ids[0])["messages"], json!({"unread":1,"total":2}));
+        update(
+            "DELETE FROM messages WHERE id=4; INSERT INTO messages VALUES(7,1,0,'Own message',0);",
+        );
+        assert_eq!(counts(&f.ids[0])["messages"], json!({"unread":1,"total":1}));
+        update("INSERT INTO messages VALUES(6,1,1,'Earlier ID',0);");
+        assert_eq!(counts(&f.ids[0])["messages"], json!({"unread":2,"total":2}));
+        update("DELETE FROM members WHERE thread_id=1 AND agent_id=0;");
+        assert_eq!(counts(&f.ids[0])["messages"], json!({"unread":0,"total":0}));
+    }
+
+    #[test]
     fn dashboard_pages_aggregate_all_engines_and_poll_current_counts() {
         let f = Fixture::new();
         let get = |query: &str| f.request("GET", "/dashboard", query, json!({})).unwrap();

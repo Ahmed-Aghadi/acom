@@ -314,7 +314,9 @@ async function fixture(run) {
       const startup_hold={active:!!data.holdExceptions,project_held:!!project && !!data.holdExceptions && !data.holdExceptions.includes(project.id)};
       const rev=hash([revisions,data.usage,data.checks,restartPaused,globalEligible(),projectActions,data.unknownGlobalCounts,data.unknownProjectCounts,startup_hold]);
       if(params.get('since')===rev) return send({unchanged:true,revision:rev});
-      return send(bounded({revision:rev,revisions,startup_hold,unread_total:projectRows().reduce((n,p)=>n+p.unread,0),...(data.unknownGlobalCounts?{}:{restart_paused:restartPaused,...globalEligible()}),...(data.unknownProjectCounts?{}:{project_actions:projectActions}),agent_counts:agentCounts(projectAgents), limits:{usage:data.usage || [],checks:data.checks || [],limits:effective(project).limits},project:projectRows().find(p=>p.id===project?.id) || null,url:`http://127.0.0.1:${server.address().port}`},params));
+      const locks=collection('locks',project?.id), joined=data.threads.filter(t=>t.project===project?.id&&t.members.includes(0));
+      const resources={locks:{held:locks.filter(l=>l.holder!=null).length,total:locks.length},messages:{unread:joined.reduce((n,t)=>n+unread(t),0),total:joined.reduce((n,t)=>n+t.messages.filter(m=>m.sender!==0&&!m.outside_membership).length,0)}};
+      return send(bounded({resource_counts:project?resources:null,revision:rev,revisions,startup_hold,unread_total:projectRows().reduce((n,p)=>n+p.unread,0),...(data.unknownGlobalCounts?{}:{restart_paused:restartPaused,...globalEligible()}),...(data.unknownProjectCounts?{}:{project_actions:projectActions}),agent_counts:agentCounts(projectAgents), limits:{usage:data.usage || [],checks:data.checks || [],limits:effective(project).limits},project:projectRows().find(p=>p.id===project?.id) || null,url:`http://127.0.0.1:${server.address().port}`},params));
     }
     if(req.method==='GET' && pathname==='/catalog') return send(bounded(catalog,params));
     if(pathname==='/global-settings') {
@@ -1527,7 +1529,7 @@ test('project-lock and thread-message counts use singular only for one item', as
     data.locks = Array.from({length:count}, (_, index) => ({project:projectId(1),name:`lock-${index}`,holder:null}));
     data.threads = [conversation(Array.from({length:count}, (_, index) => ({id:index+1,sender:0,at:1700000000,text:'Sample'})))];
     await page.evaluate(() => refresh());
-    assert.equal(await page.locator('#workspace-stats .stat').last().locator('.stat-note').textContent(), `${count} project lock${count === 1 ? '' : 's'}`);
+    assert.equal(await page.locator('#workspace-stats .stat').last().locator('.stat-note').textContent(), `${count} project lock${count === 1 ? '' : 's'}. Includes disabled locks.`);
     assert.ok((await page.locator('[data-thread="1"] [data-part=summary]').textContent()).includes(`· ${count} message${count === 1 ? '' : 's'} ·`));
   }
   assert.equal(data.requests.length, 0);
@@ -5334,7 +5336,7 @@ test('server facets and search include off-page agents and full tasks while pick
   assert.equal(await page.locator('#agents [data-agent]').count(),1);
   assert.equal(await page.locator('#agent-count').textContent(),'Showing 1 of 30 matches · 30 total');
   for(const [key,count] of [['all',30],['active',4],['attention',5],['finished',24]])assert.equal(await page.locator(`[data-agent-count=${key}]`).textContent(),String(count));
-  assert.equal(await page.locator('.stat.attention .stat-value').textContent(),'5');
+  assert.equal(await page.locator('.stat.attention .stat-value').textContent(),'5/30');
   await page.locator('[data-agent-filter=attention]').click();
   await page.waitForFunction(()=>state.pages.agentBrowser?.counts?.attention===5&&!state.pages.agentBrowser.pending&&state.agentBrowser[0]?.id===10);
   assert.equal(await page.locator('#agents [data-agent]').count(),1,'a category change loads only its first bounded page');
@@ -5346,7 +5348,7 @@ test('server facets and search include off-page agents and full tasks while pick
   await page.locator('[data-agent-filter=active]').click(); await page.locator('#agents [data-agent="1"]').waitFor();
   assert.doesNotMatch(await page.locator('#agents').textContent(),/needle%_/i,'the server searched beyond the displayed task preview');
   assert.deepEqual(await page.evaluate(()=>state.agents.map(agent=>agent.id)),[30]);
-  assert.equal(await page.locator('.stat.attention .stat-value').textContent(),'5','project summary is not narrowed by browser search');
+  assert.equal(await page.locator('.stat.attention .stat-value').textContent(),'5/30','project summary is not narrowed by browser search');
   await page.locator('[data-page=threads]').click(); await page.locator('[data-open=thread-dialog]').click();
   assert.deepEqual(await page.locator('#thread-member-picker [name=member]').evaluateAll(nodes=>nodes.map(node=>Number(node.value))),[30]);
   assert.equal(data.requests.length,0);
@@ -8517,13 +8519,19 @@ test('the grant limit counts populated action rows across all scopes',async()=>f
   assert.equal(await page.locator('#permission-save').isEnabled(),true);
 }));
 
-test('project summary exposes the active ratio and selectable details across live updates',async()=>fixture(async(page,data)=>{
+test('project summary exposes exact ratios and selectable details across live updates',async()=>fixture(async(page,data)=>{
   data.pageLimit=2;
-  data.locks=Array.from({length:3},(_,i)=>({id:i+1,project:projectId(1),name:'Lock '+i,holder:1}));
-  data.agents=Array.from({length:20},(_,i)=>({id:i+1,project:projectId(1),state:i===0?'idle':'done',name:'Worker'}));
+  data.locks=Array.from({length:17},(_,i)=>({id:i+1,project:projectId(1),name:'Lock '+i,holder:null}));
+  data.agents=Array.from({length:20},(_,i)=>({id:i+1,project:projectId(1),state:i===0?'idle':i>=12?'paused':'done',name:'Worker'}));
+  data.threads=[conversation([incoming(1),incoming(2),{...incoming(3),sender:0},{...incoming(4),outside_membership:true}]),conversation([incoming(5)],{id:2,members:[1]})];
+  data.reads[1]=1;
   await manualPolling(page);await reloadPage(page);
   const active=page.locator('#workspace-stats .stat').first(), trigger=active.locator('summary'), note=active.locator('.stat-note');
-  assert.equal(await active.locator('.stat-value').textContent(),'1/20');
+  const counts=page.locator('#workspace-stats .stat-value');
+  assert.deepEqual(await counts.allTextContents(),['1/20','8/20','1/2','0/17']);
+  assert.equal(await page.locator('#locks tbody tr').count(),2);
+  data.locks[0].holder=1; await page.evaluate(()=>refresh());
+  assert.equal(await counts.last().textContent(),'1/17');
   await trigger.hover();await note.hover();
   assert.equal(await note.isVisible(),true);
   await selectText(page,'#workspace-stats .stat:first-child .stat-note');
@@ -8554,6 +8562,17 @@ test('project summary exposes the active ratio and selectable details across liv
       await trigger.hover();await note.hover();
       await page.screenshot({path:path.join(process.env.ACOM_UI_SCREENSHOT_DIR,`summary-${width}.png`)});
     }
+  }
+  await page.locator('[data-page=threads]').click();
+  await page.locator('[data-thread="1"]').click();
+  await page.waitForFunction(()=>state.thread?.unread===0);
+  await page.locator('[data-page=overview]').click();
+  await page.waitForFunction(()=>document.querySelectorAll('#workspace-stats .stat-value')[2].textContent==='0/2');
+  await page.locator('#project-select').selectOption(projectId(2));
+  await page.waitForFunction(()=>state.selectedProject===projectId(2)&&!refreshPending);
+  assert.deepEqual(await counts.allTextContents(),['0/0','0/0','0/0','0/0']);
+  if(process.env.ACOM_UI_SCREENSHOT_DIR) {
+    await page.screenshot({path:path.join(process.env.ACOM_UI_SCREENSHOT_DIR,'summary-empty.png')});
   }
 }));
 
