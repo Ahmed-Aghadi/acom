@@ -68,7 +68,7 @@ Find agents by name, group, provider, model, state and other fields using the se
 
 ![Dark-mode message search with highlighted matches across project threads](docs/images/search.png)
 
-Results are paginated. Opening a match highlights it with surrounding messages and keeps your draft. Search previews and historical context do not mark messages read; **Jump to latest** restores normal live reading.
+Results are paginated. Opening a match highlights it with surrounding messages and keeps your draft. Scroll up for earlier messages or choose **Load older messages**. Search previews and historical context do not mark messages read; **Jump to latest** restores normal live reading.
 
 The CLI provides the same bounded discovery:
 

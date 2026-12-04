@@ -84,6 +84,18 @@ test('real server search, membership discovery and deep links preserve project s
       const fallback=await prompt;assert.equal(fallback.type(),'prompt');
       assert.equal(fallback.defaultValue(),`${base}/?project=${projects[0].id}&thread=1&message=13`);
       await fallback.dismiss();await copy;
+      await browserPage.setViewportSize({width:390,height:844});
+      await browserPage.goto(`${base}/?project=${projects[0].id}&thread=1&message=55`);
+      const messages=browserPage.locator('#messages');
+      await messages.locator('[data-message="55"].message-target').waitFor();
+      assert.equal(await messages.locator('[data-message="1"]').count(),0);
+      await browserPage.locator('#thread-older').waitFor();
+      await messages.evaluate(el=>{el.scrollTop=40;});
+      await messages.locator('[data-message="1"]').waitFor({state:'attached'});
+      await browserPage.locator('#thread-older').waitFor({state:'hidden'});
+      const loaded=await messages.locator('[data-message]').evaluateAll(rows=>rows.map(row=>Number(row.dataset.message)));
+      assert.deepEqual(loaded,Array.from({length:loaded.at(-1)},(_,i)=>i+1));
+      assert.equal((await request(`${scoped}/threads/1/metadata`)).last_read,0);
       assert.deepEqual(pageErrors,[]);
     }
     for(const project of projects){const db=new DatabaseSync(path.join(projectHome(home,project.id),'acom.db'),{readOnly:true});try{assert.equal(db.prepare('SELECT count(*) n FROM agents WHERE pid IS NOT NULL OR session_id IS NOT NULL').get().n,0);}finally{db.close();}}

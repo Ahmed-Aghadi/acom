@@ -2661,6 +2661,8 @@ test('opening a search result loads exact surrounding history without gaps, dupl
   await page.locator('#messages [data-message="13"].message-target').waitFor();
   const ids=()=>page.locator('#messages [data-message]').evaluateAll(nodes=>nodes.map(node=>Number(node.dataset.message)));
   assert.deepEqual(await ids(),[11,12,13,14,15]);assert.equal(data.reads[1],undefined);
+  await page.evaluate(()=>refreshThread());
+  assert.equal(await page.evaluate(()=>state.thread.total),25,'refreshing a historical window preserves its message count');
   await page.locator('#thread-older').click();await page.locator('#messages [data-message="6"]').waitFor();
   assert.deepEqual(await ids(),Array.from({length:10},(_,index)=>index+6));
   await page.locator('#thread-newer').click();await page.locator('#messages [data-message="20"]').waitFor();
@@ -4441,24 +4443,72 @@ test('incremental paging deduplicates overlapping boundaries and resumes after a
   assert.equal(await page.locator('#thread-catchup').textContent(),'');
 }));
 
-test('loading older messages preserves the visible anchor, selection and draft without duplicates', async () => fixture(async (page,data) => {
+test('scrolling near older messages shares one request with the button and preserves the reading position', async () => fixture(async (page,data) => {
   data.pageLimit=2; data.threads=[conversation(Array.from({length:6},(_,i)=>incoming(i+1,`Message ${i+1}\n${'Long history line\n'.repeat(35)}`)))]; data.reads[1]=6;
   await manualPolling(page); await reloadPage(page); await page.locator('[data-page=threads]').click(); await page.locator('[data-thread="1"]').click();
   await page.waitForFunction(()=>state.thread && !state.thread.loadingNew);
   assert.deepEqual(await messageIds(page),[5,6]);
   await page.locator('#message-form textarea').fill('Keep this draft');
-  await page.locator('#messages').evaluate(el=>{el.scrollTop=10;});
+  const pending=await holdRequest(page,/\/threads\/1\/messages\?before=5(?:&|$)/,'GET');
+  const requests=[];
+  page.on('request',r=>{if(r.url().includes('/threads/1/messages?before='))requests.push(r.url());});
+  const older=page.locator('#thread-older'), messages=page.locator('#messages');
+  const buttonBox=await older.boundingBox();
+  await messages.evaluate(el=>{el.scrollTop=80;});
+  await page.getByRole('button',{name:'Loading history…'}).waitFor();
+  assert.deepEqual(await older.boundingBox(),buttonBox,'the loading label keeps the toolbar stable');
+  await older.click();
+  await messages.evaluate(el=>{el.scrollTop=25;});
   const selected=await selectText(page,'[data-message="5"] .message-text');
-  const top=await page.locator('[data-message="5"]').evaluate(el=>el.getBoundingClientRect().top);
-  await page.evaluate(()=>olderMessages());
+  const anchorTop=()=>page.locator('[data-message="5"]').evaluate(el=>el.getBoundingClientRect().top);
+  const top=await anchorTop();
+  await pending.started; pending.release(); await pending.remove();
+  await page.locator('[data-message="3"]').waitFor({state:'attached'});
   assert.deepEqual(await messageIds(page),[3,4,5,6]);
   assert.equal(await page.evaluate(()=>getSelection().toString()),selected);
   assert.equal(await page.evaluate(()=>document.querySelector('[data-message="5"] .message-text')===window.selectedNode),true);
-  assert.ok(Math.abs(await page.locator('[data-message="5"]').evaluate(el=>el.getBoundingClientRect().top)-top)<2);
+  assert.ok(Math.abs(await anchorTop()-top)<2);
+  assert.equal(requests.length,1);
   assert.equal(await page.locator('#message-form textarea').inputValue(),'Keep this draft');
-  await page.evaluate(()=>{getSelection().removeAllRanges();return olderMessages();});
+  await page.evaluate(()=>getSelection().removeAllRanges());
+  await older.focus(); await older.press('Enter');
+  await older.waitFor({state:'hidden'});
   assert.deepEqual(await messageIds(page),[1,2,3,4,5,6]);
-  assert.equal(await page.locator('#thread-older').isHidden(),true);
+  assert.ok(Math.abs(await anchorTop()-top)<2,'reaching the beginning keeps the same text on screen');
+  assert.equal(await messages.evaluate(el=>el===document.activeElement),true);
+  assert.equal(requests.length,2);
+}));
+
+test('a failed older message request leaves a manual retry and a late result cannot change a reopened thread', async () => fixture(async (page,data) => {
+  data.pageLimit=2; data.threads=[conversation(Array.from({length:4},(_,i)=>incoming(i+1,'Long message\n'.repeat(40))))]; data.reads[1]=4;
+  await manualPolling(page); await reloadPage(page); await page.locator('[data-page=threads]').click(); await page.locator('[data-thread="1"]').click();
+  await page.waitForFunction(()=>state.thread && !state.thread.loadingNew);
+  const pattern=/\/threads\/1\/messages\?before=3(?:&|$)/;
+  let requests=0;
+  await page.route(pattern,async route=>{
+    requests++;
+    await route.fulfill({status:503,json:{error:'History temporarily unavailable'}});
+  });
+  const messages=page.locator('#messages');
+  await messages.evaluate(el=>{el.scrollTop=70;});
+  const retry=page.getByRole('button',{name:'Retry older messages'});
+  await retry.waitFor();
+  await messages.evaluate(el=>{el.scrollTop=20;});
+  await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+  assert.equal(requests,1,'scrolling closer during the same attempt does not repeat a failed request');
+  assert.deepEqual(await messageIds(page),[3,4]);
+  await page.unroute(pattern);
+  const pending=await holdRequest(page,pattern,'GET');
+  await retry.click(); await pending.started;
+  await page.locator('#close-thread').click();
+  await page.locator('[data-thread="1"]').click();
+  await page.getByRole('button',{name:'Load older messages'}).waitFor();
+  const response=page.waitForResponse(pattern);
+  pending.release(); await pending.remove(); await (await response).finished();
+  assert.deepEqual(await messageIds(page),[3,4]);
+  await page.getByRole('button',{name:'Load older messages'}).click();
+  await page.locator('#thread-older').waitFor({state:'hidden'});
+  assert.deepEqual(await messageIds(page),[1,2,3,4]);
 }));
 
 test('an old incremental page cannot replace a newly selected conversation or its draft', async () => fixture(async (page,data) => {
@@ -4755,6 +4805,7 @@ test('rejoining backfills earlier unread messages in order and a failed middle p
   await manualPolling(page); await reloadPage(page); await page.locator('[data-page=threads]').click(); await page.locator('[data-thread-filter=all]').click(); await page.locator('[data-thread="1"]').click();
   await page.waitForFunction(()=>state.thread && !state.thread.loadingNew);
   assert.deepEqual(await messageIds(page),[5,6]);
+  const prefetch=await holdRequest(page,/\/threads\/1\/messages\?before=5(?:&|$)/,'GET');
   await openThreadDetails(page);
   await page.locator('#message-form textarea').fill('Retain rejoin draft');
   const selected=await selectText(page,'[data-message="5"] .message-text');
@@ -4764,6 +4815,7 @@ test('rejoining backfills earlier unread messages in order and a failed middle p
     await new Promise(requestAnimationFrame);
   });
   const top=await page.locator('[data-message="5"]').evaluate(node=>node.getBoundingClientRect().top-node.parentElement.getBoundingClientRect().top);
+  await page.getByRole('button',{name:'Loading history…'}).waitFor();
   const held=await holdRequest(page,/\/threads\/1\/messages\?after=2(?:&|$)/,'GET');
   let failed=false;
   await page.route(/\/threads\/1\/messages\?after=2(?:&|$)/,route=>{
@@ -4782,6 +4834,9 @@ test('rejoining backfills earlier unread messages in order and a failed middle p
   await page.evaluate(()=>{window.retryBackfill=refresh();}); await held.started;
   assert.equal(data.requests.filter(r=>r.url.endsWith('/read')).length,0);
   held.release(); await held.remove(); await page.evaluate(()=>window.retryBackfill);
+  prefetch.release(); await prefetch.remove();
+  await page.waitForFunction(()=>!document.querySelector('#thread-older').hasAttribute('aria-busy'));
+  assert.equal(await page.locator('#thread-older').isHidden(),true,'an overlapping older response keeps the completed history closed to further paging');
   assert.deepEqual(await messageIds(page),[1,2,3,4,5,6]);
   const finalTop=await page.locator('[data-message="5"]').evaluate(node=>node.getBoundingClientRect().top-node.parentElement.getBoundingClientRect().top);
   assert.ok(Math.abs(finalTop-top)<2,`later backfill moved the visible message from ${top} to ${finalTop}`);
@@ -7747,7 +7802,7 @@ test('new-message divider survives read acknowledgements, earlier paging and pol
   await page.evaluate(()=>refresh()); assert.equal(await boundary.count(),1,'automatic read ACK does not immediately erase the reading boundary');
   while(await page.locator('#thread-older').isVisible()) {
     await page.locator('#thread-older').click();
-    await page.waitForFunction(()=>{const button=document.querySelector('#thread-older');return button.hidden||!button.disabled;});
+    await page.waitForFunction(()=>{const button=document.querySelector('#thread-older');return button.hidden||!button.hasAttribute('aria-busy');});
   }
   assert.deepEqual(await page.locator('#messages [data-message]').evaluateAll(nodes=>nodes.map(node=>Number(node.dataset.message))),[1,2,3,4,5,6,7]);
   assert.equal(await boundary.evaluate(node=>node.previousElementSibling?.dataset.message),'5');

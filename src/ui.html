@@ -392,6 +392,7 @@
     #thread-events .event { grid-template-columns: 140px minmax(0,1fr); padding: 12px 0; font-size: 12px; }
     .thread-main > .actions { padding: 8px 16px; align-items: center; }
     .thread-main > .actions:not(:has(> button:not([hidden]))):has(> span:empty) { display: none; }
+    #thread-older { inline-size: 12em; max-inline-size: 100%; }
     #thread-unread { margin-left: auto; }
     .messages { --messages-padding: 24px; flex: 1; min-height: 160px; padding: var(--messages-padding); overflow: auto; overscroll-behavior: contain; background: var(--bg); }
     .message { --message-bg: var(--panel); display: grid; grid-template-columns: minmax(0,760px) 130px; align-items: center; column-gap: 16px; max-width: min(100%,1000px); width: fit-content; margin-bottom: 24px; font-size: 14px; }
@@ -1929,6 +1930,7 @@
         const anchor = saved.id && $(`[data-message="${saved.id}"]`, messages);
         if (anchor) messages.scrollTop += anchor.getBoundingClientRect().top - messages.getBoundingClientRect().top - saved.offset;
       }
+      messages._lastScrollTop = messages.scrollTop;
       delete messages._hiddenScroll;
     }
 
@@ -2808,7 +2810,14 @@
         const missingUnread = existing && !existing.messageWindow && metadata.first_unread != null && metadata.first_unread <= (existing.messages.at(-1)?.id || 0) && !existing.messages.some(m => m.id === metadata.first_unread);
         let cursor = missingUnread ? {after:metadata.first_unread-1, through:metadata.latest_message} : existing ? existing.resume || {after:existing.messages.at(-1)?.id || 0} : metadata.first_unread != null ? {after:metadata.first_unread-1, through:metadata.latest_message} : {through:metadata.latest_message};
         while (current()) {
-        const page = target?await api(query(`/threads/${selected}/messages/context`,{message:target.message,agent:0,limit:pageSize,max_bytes:pageBytes}),{project}):existing?.messageWindow?{items:[],total:metadata.messages,has_more:false}:await api(query(`/threads/${selected}/messages`, {...cursor, limit:pageSize, max_bytes:pageBytes}),{project});
+        let page;
+        if (target) {
+          page = await api(query(`/threads/${selected}/messages/context`, {message:target.message, agent:0, limit:pageSize, max_bytes:pageBytes}), {project});
+        } else if (existing?.messageWindow) {
+          page = {items:[], total:metadata === existing ? existing.total : metadata.messages, has_more:false};
+        } else {
+          page = await api(query(`/threads/${selected}/messages`, {...cursor, limit:pageSize, max_bytes:pageBytes}), {project});
+        }
         if (!current()) return;
         const t = {...metadata, metadataRevision};
         const incoming = [];
@@ -2854,7 +2863,16 @@
           messages._followLatest = true;
           messages.addEventListener('scroll', () => {
             if (!messages.getClientRects().length) return;
+            const top = Math.max(0, messages.scrollTop);
+            const movingUp = top < messages._lastScrollTop;
+            messages._lastScrollTop = top;
             messages._followLatest = messages.scrollHeight - messages.scrollTop - messages.clientHeight < 36;
+            if (top > Math.min(320, messages.clientHeight / 2)) {
+              delete messages._olderAttempt;
+            } else if (movingUp && !document.hidden && !document.querySelector('dialog[open]') &&
+                       messages._olderAttempt !== state.thread?.messages[0]?.id) {
+              void olderMessages();
+            }
             markThreadRead();
           });
           for (const summary of document.querySelectorAll('#thread-details > summary, #thread-history > summary')) {
@@ -2865,6 +2883,7 @@
               const disclosure = summary.parentElement;
               disclosure.open = !disclosure.open;
               messages.scrollTop = follow ? messages.scrollHeight : top;
+              messages._lastScrollTop = messages.scrollTop;
               messages._followLatest = follow;
             });
           }
@@ -2909,6 +2928,7 @@
           const node=$(`[data-message="${target.message}"]`,$('#messages'));
           if(node){node.classList.add('message-target');const box=$('#messages');box.scrollTop+=node.getBoundingClientRect().top-box.getBoundingClientRect().top-(box.clientHeight-node.clientHeight)/2;box._followLatest=false;messageTarget=null;}
         }
+        if (!sameThread || target) $('#messages')._lastScrollTop = $('#messages').scrollTop;
         if (!t.resume) break;
         cursor = t.resume;
         }
@@ -2932,19 +2952,26 @@
 
     async function olderMessages() {
       const t = state.thread, messages = $('#messages'), button = $('#thread-older');
-      if (!t || !messages || button.disabled) return;
-      const current = () => state.thread?.id === t.id && state.selectedThread === t.id && messages === $('#messages');
-      button.disabled = true;
+      const before = t?.messages[0]?.id;
+      if (!before || !messages || !button || button.hidden || button.getAttribute('aria-busy') === 'true') return;
+      const current = () => state.thread?.id === t.id && state.selectedThread === t.id && state.selectedProject === t.project && messages === $('#messages');
+      messages._olderAttempt = before;
+      button.setAttribute('aria-busy', 'true');
+      setText(button, 'Loading history…');
       try {
-        const page = await api(query(`/threads/${t.id}/messages`, {before:t.messages[0]?.id, limit:pageSize, max_bytes:pageBytes}),{project:t.project});
+        const page = await api(query(`/threads/${t.id}/messages`, {before, limit:pageSize, max_bytes:pageBytes}),{project:t.project});
         if (!current()) return;
-        const incoming = [];
+        if (page.has_more && !page.items.some(m => m.id < before)) throw new Error('Older message cursor did not advance');
+        const incoming = new Map();
         for (const m of page.items) {
-          incoming.push(m.truncated ? await record(projectPath(`/messages/${m.id}?agent=0`,t.project), m, current) : m);
+          if (m.id >= before || incoming.has(m.id)) continue;
+          incoming.set(m.id, m.truncated ? await record(projectPath(`/messages/${m.id}?agent=0`,t.project), m, current) : m);
           if (!current()) return;
         }
-        const known = new Set(state.thread.messages.map(m => m.id)), added = incoming.filter(m => !known.has(m.id)).sort((a,b) => a.id - b.id);
-        const top = messages.scrollTop, height = messages.scrollHeight;
+        const known = new Set(state.thread.messages.map(m => m.id));
+        const added = [...incoming.values()].filter(m => !known.has(m.id)).sort((a,b) => a.id - b.id);
+        const anchor = firstVisibleMessage(messages, messages.getBoundingClientRect().top);
+        const anchorTop = anchor?.getBoundingClientRect().top;
         messages.insertAdjacentHTML('afterbegin', added.map(message => messageHtml(message)).join(''));
         for (const message of added) {
           const node = $(`[data-message="${message.id}"]`, messages);
@@ -2953,11 +2980,18 @@
         }
         state.thread.messages = [...added, ...state.thread.messages].sort((a,b) => a.id - b.id);
         syncUnreadDivider(state.thread, messages);
-        messages.scrollTop = top + messages.scrollHeight - height;
-        state.thread.oldestReached = !page.has_more;
+        state.thread.oldestReached ||= !page.has_more || state.thread.total <= state.thread.messages.length;
+        if (state.thread.oldestReached && document.activeElement === button) messages.focus({preventScroll:true});
         button.hidden = state.thread.oldestReached;
-      } catch (error) { if (current()) toast(error.message, true); }
-      finally { if (current()) button.disabled = false; }
+        setText(button, 'Load older messages');
+        if (anchor) messages.scrollTop += anchor.getBoundingClientRect().top - anchorTop;
+        messages._lastScrollTop = messages.scrollTop;
+      } catch (error) {
+        if (current()) {
+          setText(button, 'Retry older messages');
+          toast(error.message, true);
+        }
+      } finally { button.removeAttribute('aria-busy'); }
     }
 
     async function newerMessages() {
