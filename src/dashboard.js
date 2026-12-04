@@ -2,7 +2,6 @@ window.createProjectDashboard = function ({api, onStatus}) {
   const view = document.querySelector('#page-dashboard');
   const find = selector => view.querySelector(selector);
   const search = find('#dashboard-search');
-  const table = find('.dashboard-table');
   const body = find('#dashboard-rows');
   const empty = find('#dashboard-empty');
   const errorMessage = find('#dashboard-error');
@@ -89,8 +88,7 @@ window.createProjectDashboard = function ({api, onStatus}) {
       if (item.row !== position) body.insertBefore(item.row, position);
       position = item.row.nextElementSibling;
     }
-    table.hidden = page.items.length === 0;
-    empty.hidden = !table.hidden;
+    empty.hidden = page.items.length > 0;
     write(empty, page.total_projects ? 'No matching projects.' : 'No projects yet.');
     const {offset} = pages.at(-1);
     pager.hidden = !page.has_more && pages.length === 1;

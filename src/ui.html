@@ -129,6 +129,7 @@
     .fill.warn { background: var(--warn); } .fill.hard { background: var(--danger); }
     .visually-hidden { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
     .stats { display:flex; flex-wrap:wrap; gap:4px 24px; padding:0 0 12px; margin-bottom:16px; border-bottom:1px solid var(--line); }
+    .stat-label { font-size:13px; color:var(--secondary); }
     .stat { position:relative; min-width:0; }
     .stat > summary { display:flex; align-items:baseline; gap:6px; min-height:24px; padding:1px 0; width:fit-content; cursor:pointer; list-style:none; border-radius:3px; }
     .stat > summary::-webkit-details-marker { display:none; }
@@ -231,18 +232,18 @@
     th { background: var(--surface); color: var(--muted); font-size: 12px; font-weight: 500; }
     tr:last-child td { border-bottom: 0; }
     #page-dashboard { container-type: inline-size; }
-    #dashboard-summary { font-variant-numeric: tabular-nums; }
-    .dashboard-totals { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); margin:0 0 20px; border-block:1px solid var(--line); padding:16px 0; }
-    .dashboard-totals > div { min-width:0; padding:0 20px; border-right:1px solid var(--line); }
-    .dashboard-totals > div:first-child { padding-left:0; }
-    .dashboard-totals > div:last-child { border-right:0; }
-    .dashboard-totals dt, .stat-label { font-size:13px; color:var(--secondary); }
-    .dashboard-totals dd { margin:3px 0 0; font-size:clamp(26px,2.4vw,34px); font-weight:550; letter-spacing:-.035em; line-height:1.2; }
-    .dashboard-resources { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr)); gap:16px; align-items:start; margin-top:16px; }
-    .dashboard-resources .usage { grid-template-columns:repeat(2,minmax(0,1fr)); }
-    @container (max-width:420px) { .dashboard-resources .usage { grid-template-columns:minmax(0,1fr); } }
+    #page-dashboard .usage-bar { display:grid; grid-template-columns:auto minmax(0,1fr); align-items:start; gap:8px 24px; padding:10px 16px; margin-bottom:12px; }
+    #page-dashboard .usage-heading { margin:2px 0 0; }
+    #page-dashboard .usage-heading span { display:none; }
+    #page-dashboard .usage { grid-template-columns:repeat(4,minmax(0,1fr)); gap:4px 16px; }
+    #page-dashboard .meter-label { margin-bottom:4px; }
+    #page-dashboard .meter .meta { display:block; min-height:1.4em; line-height:1.4; margin-top:2px; }
+    #dashboard-global-locks { margin-top:16px; }
     .dashboard-directory { overflow:hidden; border:1px solid var(--line); border-radius:10px; background:var(--panel); }
-    .dashboard-search { width:min(100% - 32px,420px); margin:14px 16px; }
+    .dashboard-toolbar { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:8px 12px; }
+    .dashboard-search { flex:1; min-width:0; max-width:420px; }
+    .dashboard-toolbar button { flex:none; }
+    .dashboard-table [data-total] { color:var(--ink); font-weight:600; font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
     #dashboard-empty, #dashboard-error { padding:32px 16px; margin:0; text-align:center; border-top:1px solid var(--line); }
     #dashboard-error { color:var(--danger); }
     .dashboard-pager { padding:10px 16px; }
@@ -251,7 +252,7 @@
     .dashboard-table table { table-layout: fixed; }
     .dashboard-table th, .dashboard-table td { padding: 12px; text-align: right; vertical-align: middle; }
     .dashboard-table th:first-child, .dashboard-table td:first-child { text-align: left; }
-    .dashboard-table th:first-child { width: 40%; }
+    .dashboard-table th:first-child { width:32%; }
     .dashboard-table td:first-child { overflow-wrap: anywhere; }
     .dashboard-table a { color: var(--ink); text-underline-offset: 3px; text-decoration: none; }
     .dashboard-table .dashboard-name { color:var(--ink); }
@@ -267,15 +268,32 @@
     .dashboard-pager { display: flex; justify-content: end; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
     #dashboard-range { margin-right: auto; color: var(--muted); }
     #dashboard-empty { color: var(--secondary); }
+    @container (max-width: 850px) {
+      #page-dashboard .usage-bar { grid-template-columns:1fr; }
+    }
     @container (max-width: 740px) {
+      #page-dashboard .usage { grid-template-columns:repeat(2,minmax(0,1fr)); }
       .dashboard-table { border: 0; background: none; overflow: visible; }
-      .dashboard-table thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+      .dashboard-table thead { display:block; }
+      .dashboard-table thead tr { display:flex; flex-wrap:wrap; gap:4px 14px; padding:8px 12px; border-top:1px solid var(--line); background:var(--surface); }
+      .dashboard-table th, .dashboard-table th:first-child { width:auto; padding:0; border:0; }
+      .dashboard-table th:not(:has([data-total])) { position:absolute; clip-path:inset(50%); width:1px; height:1px; overflow:hidden; }
       .dashboard-table table, .dashboard-table tbody { display: block; }
       .dashboard-table tbody tr { display: flex; flex-wrap: wrap; column-gap:14px; padding:14px 16px; border-top:1px solid var(--line); background: var(--panel); }
       .dashboard-table td { display: block; padding: 0; border: 0; }
       .dashboard-table td:first-child { flex-basis: 100%; margin-bottom: 4px; }
       .dashboard-metric.is-zero:not([data-metric="agents"]) { display: none; }
       .dashboard-metric-label { display: inline; color: var(--secondary); }
+    }
+    @container (max-width: 420px) {
+      .dashboard-toolbar { gap:8px; }
+      #page-dashboard .usage-bar { padding:8px 12px; gap:4px; }
+      #page-dashboard .meter { display:grid; grid-template-columns:auto minmax(0,1fr); grid-template-rows:1fr auto 4px; align-items:start; gap:1px 6px; min-height:44px; padding:2px 4px; line-height:16px; }
+      #page-dashboard .meter-label { display:contents; font-size:12px; }
+      #page-dashboard .meter-label span:first-child { grid-column:1/-1; grid-row:1; }
+      #page-dashboard .meter-label span:last-child { grid-column:1; grid-row:2; }
+      #page-dashboard .meter .meta { grid-column:2; grid-row:2; margin:0; min-height:0; line-height:16px; text-align:right; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+      #page-dashboard .meter .track { grid-column:1/-1; grid-row:3; }
     }
     .global-lock-list { padding: 0 16px; }
     .lock-empty { margin:12px 0; color:var(--muted); font-size:13px; }
@@ -547,9 +565,6 @@
       .top .live { gap: 4px; }
       .top .icon-button { width: 32px; padding: 6px; }
       .usage { grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; }
-      .dashboard-totals { grid-template-columns:repeat(2,minmax(0,1fr)); row-gap:12px; padding:12px 0; }
-      .dashboard-totals > div:nth-child(odd) { padding-left:0; }
-      .dashboard-totals > div:nth-child(even) { border-right:0; }
       .stats { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:4px 12px; }
 
       .agent { grid-template-columns: minmax(0,1fr); gap: 12px; padding: 16px; } .agent-buttons { grid-column: auto; }
@@ -708,32 +723,34 @@
     <p class="launch-project" id="result-notice" role="status" hidden></p>
 
     <section class="page" id="page-dashboard" aria-labelledby="dashboard-title">
-      <div class="page-heading"><h1 id="dashboard-title">All projects</h1><button class="primary" data-open="project-dialog">Add project</button></div>
-      <dl class="dashboard-totals" id="dashboard-summary" aria-label="Installation totals">
-        <div><dt>Projects</dt><dd data-total="total_projects">—</dd></div>
-        <div><dt>Agents</dt><dd data-total="total_agents">—</dd></div>
-        <div><dt>Working</dt><dd data-total="total_working">—</dd></div>
-        <div><dt>Paused</dt><dd data-total="total_paused">—</dd></div>
-      </dl>
+      <h1 class="visually-hidden" id="dashboard-title">All projects</h1>
       <div class="dashboard-directory">
-        <label class="search-field dashboard-search"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/></svg><input id="dashboard-search" type="search" aria-label="Search projects by name or path" placeholder="Search projects by name or path"></label>
+        <div class="dashboard-toolbar">
+          <label class="search-field dashboard-search"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/></svg><input id="dashboard-search" type="search" aria-label="Search projects by name or path" placeholder="Search projects"></label>
+          <button class="primary" data-open="project-dialog">Add project</button>
+        </div>
         <p id="dashboard-error" role="alert" hidden></p>
-        <p id="dashboard-empty" role="status">Loading projects…</p>
-        <div class="dashboard-table" hidden>
+        <div class="dashboard-table">
           <table role="table" aria-label="Project activity">
-            <thead role="rowgroup"><tr role="row"><th scope="col">Project</th><th scope="col">Agents</th><th scope="col">Working</th><th scope="col">Idle</th><th scope="col">Paused</th><th scope="col">Crashed</th><th scope="col">Unread</th></tr></thead>
+            <thead role="rowgroup"><tr role="row">
+              <th scope="col" title="Projects across the installation">Projects (<span data-total="total_projects">—</span>)</th>
+              <th scope="col" title="Agents across all projects">Agents (<span data-total="total_agents">—</span>)</th>
+              <th scope="col" title="Working agents across all projects">Working (<span data-total="total_working">—</span>)</th>
+              <th scope="col">Idle</th>
+              <th scope="col" title="Paused agents across all projects">Paused (<span data-total="total_paused">—</span>)</th>
+              <th scope="col">Crashed</th><th scope="col">Unread</th>
+            </tr></thead>
             <tbody id="dashboard-rows" role="rowgroup"></tbody>
           </table>
         </div>
+        <p id="dashboard-empty" role="status">Loading projects…</p>
         <nav class="dashboard-pager" aria-label="Project pages" hidden><span id="dashboard-range"></span><button class="small" id="dashboard-prev">Previous</button><button class="small" id="dashboard-next">Next</button></nav>
       </div>
-      <div class="dashboard-resources">
-        <section class="panel" aria-labelledby="dashboard-locks-heading">
-          <div class="panel-head"><h2 id="dashboard-locks-heading">Global locks</h2><span class="count" id="dashboard-lock-count"></span></div>
-          <div class="global-lock-list" id="dashboard-lock-list"><p class="lock-empty">Loading global locks…</p></div>
-          <button type="button" class="small" data-more="installationLocks" hidden>Load more global locks</button>
-        </section>
-      </div>
+      <section class="panel" id="dashboard-global-locks" aria-labelledby="dashboard-locks-heading">
+        <div class="panel-head"><h2 id="dashboard-locks-heading">Global locks</h2><span class="count" id="dashboard-lock-count"></span></div>
+        <div class="global-lock-list" id="dashboard-lock-list"><p class="lock-empty">Loading global locks…</p></div>
+        <button type="button" class="small" data-more="installationLocks" hidden>Load more global locks</button>
+      </section>
     </section>
 
     <section class="page active" id="page-overview" aria-labelledby="overview-title">
@@ -1459,19 +1476,20 @@
           Object.assign(page, next, {items, loaded:items.length, revision, next_after:after, next_before:items.at(-1)?.id, has_more:next.total > items.length});
           state.activity = items; return;
         }
+        const limit = key === 'installationLocks' ? 5 : pageSize;
         for (let attempt = 0; attempt < 3; attempt++) {
           try {
             const direct = more && page.has_more && attempt === 0;
-            let next = await api(query(scope, {limit:pageSize, max_bytes:pageBytes,
+            let next = await api(query(scope, {limit, max_bytes:pageBytes,
               ...(direct ? cursorPage ? {cursor:page.next_cursor,revision:page.revision} : {before:page.next_before, through:page.through, revision:page.revision} : {since:!more ? page.revision : null})}));
             if (!current() || next.unchanged) return;
             let items = direct ? [...page.items, ...next.items] : [...next.items];
-            const target = batch ? Infinity : direct ? items.length : Math.max(page.loaded, more ? page.loaded + pageSize : 0);
+            const target = batch ? Infinity : direct ? items.length : Math.max(page.loaded, more ? page.loaded + limit : 0);
             while (next.has_more && items.length < target) {
               if (batch) setText($('#agent-load-progress'), `Loading ${fmt(items.length)} of ${fmt(next.total)}…`);
               const before = cursorPage ? next.next_cursor : next.next_before;
               if (before == null) throw new Error('Missing collection cursor');
-              next = await api(query(scope, {...(cursorPage ? {cursor:before} : {before,through:next.through}), revision:next.revision, limit:pageSize, max_bytes:pageBytes}));
+              next = await api(query(scope, {...(cursorPage ? {cursor:before} : {before,through:next.through}), revision:next.revision, limit, max_bytes:pageBytes}));
               if (!current()) return;
               if (next.has_more && (cursorPage ? next.next_cursor : next.next_before) === before) throw new Error('Collection cursor did not advance');
               items.push(...next.items);
@@ -2333,7 +2351,8 @@
       const page = state.pages[key];
       const current = page?.scope === collectionPath(key) && page.revision;
       const items = current ? page.items : [];
-      setText($(prefix+'-count'), current ? fmt(page.total) : '');
+      const count = current && installationRoute && page.has_more ? `${fmt(items.length)} of ${fmt(page.total)}` : current ? fmt(page.total) : '';
+      setText($(prefix+'-count'), count);
       const list = $(prefix+'-list');
       if (!items.length) {
         const empty = installationRoute ? 'No global locks.' : 'No global locks available to this project.';
@@ -5113,7 +5132,7 @@
       if ((state.editor?.dirty || serverSettings.dirty) && !confirm('Discard unsaved settings?')) event.preventDefault();
     });
     if (installationRoute) {
-      $('.dashboard-resources').prepend($('#usage').closest('.usage-bar'));
+      $('.dashboard-directory').before($('#usage').closest('.usage-bar'));
       renderUsage();
       $('#page-overview').classList.remove('active');
       $('#page-dashboard').classList.add('active');

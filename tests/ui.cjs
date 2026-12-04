@@ -8316,28 +8316,36 @@ test('startup hold releases only the confirmed scope and keeps manual pause cont
 
 test('installation resources update and page independently of the project directory', async () => fixture(async (page,data) => {
   data.projects=[];
-  data.pageLimit=1;
   data.usage=[{provider:'claude',win:'five_hour',used_pct:37}];
   data['global-locks']=[{id:1,name:'Build device',about:'Shared device',project_count:0,max_ttl:90},
-    {id:2,name:'Test device',about:'Shared device',max_ttl:120,disabled:true}];
+    ...Array.from({length:5},(_,i)=>({id:i+2,name:`Device ${i+2}`,about:'Lab',max_ttl:90})),
+    {id:7,name:'Test device',about:'Shared device',max_ttl:120,disabled:true}];
+  await page.setViewportSize({width:320,height:568});
   await manualPolling(page);
   await page.goto(new URL('/',page.url()).href);
   const usage=page.locator('#page-dashboard [data-usage=claude]').first(), locks=page.locator('#dashboard-lock-list');
   await locks.getByText('Test device',{exact:true}).waitFor();
   assert.match(await locks.innerText(),/Disabled/);
-  assert.equal(await page.locator('#dashboard-lock-count').innerText(),'2');
+  assert.equal(await page.locator('#dashboard-lock-count').innerText(),'5 of 7');
+  assert.equal(await locks.locator('.global-lock-row').count(),5);
+  const directoryTop = () => page.locator('.dashboard-directory').evaluate(node=>node.offsetTop);
+  const top = await directoryTop();
+  assert.ok(top<page.viewportSize().height/2,`project search starts in the upper half of a small phone (y=${top})`);
   await usage.click();
   assert.match(await page.locator('#usage-details').innerText(),/5-hour: 37%/);
   await page.keyboard.press('Escape');
   await page.locator('[data-more=installationLocks]').click();
   await locks.getByText('Build device',{exact:true}).waitFor();
-  assert.equal(await locks.locator('.global-lock-row').count(),2);
+  assert.equal(await locks.locator('.global-lock-row').count(),7);
+  assert.equal(await page.locator('#dashboard-lock-count').innerText(),'7');
+  assert.equal(await page.locator('[data-more=installationLocks]').isHidden(),true);
   assert.match(await locks.innerText(),/0 projects/);
   assert.equal(await locks.locator('button').count(),0);
   const failedUsage = '**/dashboard/usage*';
   await page.route(failedUsage,route=>route.fulfill({status:503,json:{error:'Usage unavailable'}}));
   data.usage[0].used_pct=41;
-  data['global-locks'].pop();
+  data.usage[0].resets_at=Math.floor(Date.now()/1000)+3600;
+  data['global-locks'].splice(1);
   await page.evaluate(()=>refresh());
   assert.match(await usage.innerText(),/37%/);
   assert.match(await page.locator('#connection-banner').innerText(),/account usage/);
@@ -8345,6 +8353,11 @@ test('installation resources update and page independently of the project direct
   await page.unroute(failedUsage);
   await page.evaluate(()=>refresh());
   assert.match(await usage.innerText(),/41%/);
+  assert.match(await usage.innerText(),/resets/);
+  assert.equal(await directoryTop(),top,'usage updates and lock paging preserve the directory position');
+  if (process.env.ACOM_UI_SCREENSHOT_DIR) {
+    await page.screenshot({path:path.join(process.env.ACOM_UI_SCREENSHOT_DIR,'dashboard-reset-320.png'),fullPage:true});
+  }
   assert.equal(await page.locator('#connection-banner').isVisible(),false);
   assert.equal(await page.locator('#dashboard-rows tr').count(),0);
 }));

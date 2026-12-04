@@ -34,7 +34,7 @@ Agents receive their identity, task, limits and the built-in [agent guide](src/g
 
 ## Workspace
 
-**All projects** shows how many projects and agents you have and how many agents are working or paused. These totals cover every project, even while searching. Account usage and global locks are visible here across the installation. Open a project by name, or click a count to see its working, idle, paused or crashed agents or its unread threads.
+**All projects** opens with account usage. The project directory shows installation totals in its column headers, even while searching. Open a project by name, or click a state or unread count to see the matching agents or threads. Global locks appear below the directory.
 
 ![Installation dashboard with project activity, account usage and global locks](docs/images/dashboard.png)
 

@@ -2651,6 +2651,10 @@ async function dashboardLayouts(page, state) {
   for (const [layout, width, height] of [['mobile', 390, 844], ['desktop', 1440, 900]]) {
     await page.setViewportSize({ width, height });
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), layout + ' must fit the viewport');
+    const usage = await page.locator('#page-dashboard .usage-bar').boundingBox();
+    const directory = await page.locator('.dashboard-directory').boundingBox();
+    const locks = await page.locator('#dashboard-global-locks').boundingBox();
+    assert.ok(usage.y + usage.height <= directory.y && directory.y + directory.height <= locks.y, layout + ' orders usage, projects, then locks');
     if (state === 'populated') {
       const row = page.locator('#dashboard-rows tr').first();
       assert.equal(await row.evaluate(node => getComputedStyle(node).display), layout === 'desktop' ? 'table-row' : 'flex');

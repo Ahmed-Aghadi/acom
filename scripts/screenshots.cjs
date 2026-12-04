@@ -179,8 +179,8 @@ async function main() {
     assert.doesNotMatch(await page.locator("body").innerText(), /\/home\/|\/tmp\//);
     await page.locator('#dashboard-lock-list').getByText('Test device',{exact:true}).waitFor();
     await page.waitForFunction(() => document.querySelector('#usage').textContent.includes('37%'));
-    const resources = await page.locator('.dashboard-resources').boundingBox();
-    await page.screenshot({path:path.join(images,'dashboard.png'),animations:'disabled',clip:{x:0,y:0,width:1600,height:Math.ceil(resources.y + resources.height + 32)}});
+    const locks = await page.locator('#dashboard-global-locks').boundingBox();
+    await page.screenshot({path:path.join(images,'dashboard.png'),animations:'disabled',clip:{x:0,y:0,width:1600,height:Math.ceil(locks.y + locks.height + 32)}});
     assert.deepEqual(pageErrors, []);
     const agents = (await api('GET', `/agents?project=${project.id}`)).items;
     assert.deepEqual(agents.map(agent => agent.state).sort(), ['closed', 'idle', 'paused', 'working']);

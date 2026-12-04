@@ -48,7 +48,7 @@ test('dashboard keeps a stable visible page as counts, queries and layouts chang
   });
 
   const rows = page.locator('#dashboard-rows tr');
-  const totals = () => page.locator('#dashboard-summary dd').allTextContents();
+  const totals = () => page.locator('.dashboard-table th [data-total]').allTextContents();
   const search = page.locator('#dashboard-search');
   assert.deepEqual(await totals(), ['30','33','0','0']);
   assert.equal(await rows.count(), 25);
@@ -88,8 +88,17 @@ test('dashboard keeps a stable visible page as counts, queries and layouts chang
   await page.evaluate(() => window.release());
   assert.equal(await rows.first().locator('.dashboard-name').textContent(), 'Project 30');
   assert.deepEqual(await totals(), ['30','33','0','0']);
+  for (const width of [320,390,768,1024,1440]) {
+    await page.setViewportSize({width,height:800});
+    assert.ok(await page.locator('.dashboard-table thead [data-total]').evaluateAll(fields => fields.every(field => {
+      const box=field.getBoundingClientRect(), header=field.closest('th').getBoundingClientRect();
+      return box.width>0 && box.left>=0 && box.right<=innerWidth && box.left>=header.left-1 && box.right<=header.right+1;
+    })), `column totals fit at ${width}px`);
+  }
   await search.fill('no such project');
   await page.getByText('No matching projects.', {exact: true}).waitFor();
+  assert.deepEqual(await totals(), ['30','33','0','0']);
+  assert.equal(await page.locator('th [data-total=total_agents]').isVisible(),true);
   await page.evaluate(() => { window.entries = []; window.rev++; });
   await search.fill('');
   await page.getByText('No projects yet.', {exact: true}).waitFor();
