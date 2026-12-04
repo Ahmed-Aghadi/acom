@@ -2714,6 +2714,99 @@ test('persisted message IDs, copy references and deep links remain distinct from
   assert.match(await page.locator('#messages [data-message="1"] .message-text').textContent(),/Original markdown\nExact trailing spaces\./);
 }));
 
+test('thread directory distinguishes loading and empty projects and restores just the first page while checking for changes',async()=>fixture(async(page,data)=>{
+  data.pageLimit=2;
+  data.threads=Array.from({length:5},(_,i)=>conversation([],{id:i+1,title:`Conversation ${i+1}`}));
+  await manualPolling(page); await reloadPage(page); await page.locator('[data-page=threads]').click();
+  const list=page.locator('#thread-list'), count=page.locator('#thread-count'), more=page.locator('[data-more=threads]');
+  const rows=()=>list.locator('[data-thread]').evaluateAll(nodes=>nodes.map(node=>node.textContent));
+  await list.locator('[data-thread="5"]').waitFor();
+  const first=await rows(); assert.equal(first.length,2);
+  await more.click(); await page.waitForFunction(()=>document.querySelectorAll('#thread-list [data-thread]').length===4);
+  const cold=await holdRequest(page,url=>url.pathname==='/threads'&&url.searchParams.get('project')===projectId(2),'GET');
+  const overview=await holdRequest(page,url=>url.pathname==='/overview'&&url.searchParams.get('project')===projectId(2),'GET');
+  await page.locator('#project-select').selectOption(projectId(2)); await overview.started;
+  assert.match(await page.locator('#locks').textContent(),/Loading project locks/);
+  assert.match(await page.locator('#activity').textContent(),/Loading activity/);
+  assert.equal(await page.locator('#lock-count').textContent(),'');
+  overview.release(); await overview.remove(); await cold.started;
+  assert.equal(await list.innerText(),'Loading threads…'); assert.equal(await count.textContent(),'');
+  assert.equal(await more.isHidden(),true);
+  cold.release(); await cold.remove();
+  await list.getByText(/No threads you’ve joined/).waitFor(); assert.equal(await count.textContent(),'0');
+  data.threads.push(conversation([],{id:6,title:'Added while away'}));
+  const warm=await holdRequest(page,url=>url.pathname==='/threads'&&url.searchParams.get('project')===projectId(1)&&url.searchParams.has('since'),'GET');
+  await page.locator('#project-select').selectOption(projectId(1)); await warm.started;
+  assert.deepEqual(await rows(),first); assert.equal(await list.getAttribute('aria-busy'),'true');
+  assert.match(await page.locator('#thread-sort-status').innerText(),/Checking for updates/);
+  assert.equal(await more.isDisabled(),true);
+  warm.release(); await warm.remove(); await list.getByText('Added while away',{exact:true}).waitFor();
+  assert.equal(await count.textContent(),'6'); assert.equal((await rows()).length,2);
+  await more.click(); await page.waitForFunction(()=>document.querySelectorAll('#thread-list [data-thread]').length===4);
+  assert.deepEqual(await list.locator('[data-thread]').evaluateAll(nodes=>nodes.map(n=>n.dataset.thread)),['6','5','4','3']);
+  await list.locator('[data-thread="6"]').click(); await page.locator('#messages').getByText('No messages yet').waitFor();
+}));
+
+test('thread directory failures distinguish unavailable data from saved rows and recover with an unchanged revision',async()=>fixture(async(page,data)=>{
+  data.threads=[conversation([])];
+  await manualPolling(page); await reloadPage(page); await page.locator('[data-page=threads]').click();
+  const list=page.locator('#thread-list'),status=page.locator('#thread-sort-status');
+  const fail=route=>route.fulfill({status:503,json:{error:'Directory offline'}});
+  const all=url=>url.pathname.endsWith('/threads')&&url.searchParams.get('category')==='all';
+  await page.route(all,fail); await page.locator('[data-thread-filter=all]').click();
+  await list.getByText('Thread list unavailable.').waitFor();
+  assert.match(await status.innerText(),/Directory offline/); assert.equal(await page.locator('#thread-count').innerText(),'');
+  await page.unroute(all,fail); await page.evaluate(()=>refresh()); await list.locator('[data-thread="1"]').waitFor();
+  const mine=url=>url.pathname.endsWith('/threads')&&url.searchParams.get('category')==='mine';
+  await page.route(mine,fail); await page.locator('[data-thread-filter=mine]').click();
+  await status.getByText(/Showing the last available list/).waitFor();
+  assert.equal(await list.locator('[data-thread]').count(),1); assert.equal(await list.getAttribute('aria-busy'),'false');
+  await page.unroute(mine,fail); await page.evaluate(()=>refresh());
+  assert.equal(await status.innerText(),''); assert.equal(await list.getAttribute('aria-busy'),'false');
+  const calls=data.getRequests.filter(url=>url.startsWith('/threads?')).length;
+  await page.evaluate(()=>refresh());
+  assert.equal(data.getRequests.filter(url=>url.startsWith('/threads?')).length,calls);
+  await page.route(all,r=>r.fulfill({status:404,json:{error:'Project no longer available'}}));
+  await page.locator('[data-thread-filter=all]').click(); await list.getByText('Thread list unavailable.').waitFor();
+  assert.equal(await list.locator('[data-thread]').count(),0);
+  const cold=await holdRequest(page,mine,'GET');
+  await page.locator('[data-thread-filter=mine]').click(); await cold.started;
+  assert.equal(await list.innerText(),'Loading threads…','a missing project discards saved rows across its filters');
+  cold.release(); await cold.remove();
+}));
+
+test('thread directory evicts the least recently used filter and never restores a different query',async()=>fixture(async(page,data)=>{
+  data.threads=Array.from({length:9},(_,i)=>conversation([],{id:i+1,title:`Subject ${i+1}`}));
+  await manualPolling(page); await reloadPage(page); await page.locator('[data-page=threads]').click();
+  const search=async text=>page.evaluate(async text=>{
+    document.querySelector('#thread-search').value=text;
+    await applyThreadFilters();
+  },text);
+  for(let id=1;id<=8;id++)await search(`Subject ${id}`);
+  await search('Subject 1'); await search('Subject 9');
+  const requests=[];
+  page.on('request',r=>{const u=new URL(r.url());if(u.pathname.endsWith('/threads'))requests.push(u.searchParams);});
+  await search('Subject 1'); await search('Subject 2'); await search('Missing title');
+  assert.deepEqual(requests.map(q=>q.has('since')),[true,false,false]);
+  assert.equal(await page.locator('#thread-list').innerText(),'No threads match these filters.');
+}));
+
+test('narrow thread rows expose counts and access without clipping and Details opens the full roster',async()=>fixture(async(page,data)=>{
+  data.threads=[conversation(Array.from({length:35},(_,i)=>incoming(i+1)),{private:true,joinable:false,members:Array.from({length:14},(_,i)=>i)})];
+  await manualPolling(page); await page.setViewportSize({width:320,height:740}); await reloadPage(page); await openSidebar(page);
+  await page.locator('[data-page=threads]').click();
+  const row=page.locator('[data-thread="1"]');
+  assert.deepEqual(await row.locator('.thread-fact').allTextContents(),['Thread #1','35 messages','14 members','Private · members only']);
+  assert.equal(await row.evaluate(el=>{
+    const summary=el.querySelector('[data-part=summary]'), bounds=el.getBoundingClientRect();
+    return summary.scrollWidth<=summary.clientWidth && [...summary.children].every(span=>{
+      const r=span.getBoundingClientRect();return r.left>=bounds.left && r.right<=bounds.right && span.scrollWidth<=span.clientWidth;
+    });
+  }),true);
+  await row.click(); await openThreadDetails(page); await page.locator('#thread-metadata [data-id="13"]').waitFor();
+  assert.match(await page.locator('#thread-metadata').innerText(),/35 messages/);
+}));
+
 test('thread title, exact ID and all-or-any member filters apply to the entire collection before paging',async()=>fixture(async(page,data)=>{
   data.pageLimit=2;data.agents=[1,2,3].map(id=>({id,project:projectId(1),name:`Reviewer ${id}`,state:'idle'}));
   data.threads=[conversation([],{id:1,title:'Old needle',members:[0,1,2]}),conversation([],{id:2,title:'Recent 17 title',members:[0,1]}),conversation([],{id:3,title:'Another recent',members:[0,2]}),conversation([],{id:17,title:'Exact thread',members:[0,3]})];
@@ -2873,6 +2966,7 @@ test('unread badges span projects, exclude own and agent-only messages, and pers
   await openSidebar(page);
   await page.locator('[data-page=threads]').click();
   await page.locator('[data-thread-filter=unread]').click();
+  await page.locator('#thread-list[aria-busy="false"] [data-thread="1"]').waitFor();
   assert.equal(await page.locator('.thread-row').count(), 1);
   await page.locator('[data-thread="1"]').click();
   await page.waitForFunction(() => document.querySelector('#unread-total').textContent === '1 unread');
@@ -4873,7 +4967,7 @@ test('oversized thread summaries retain exact participation and unread filters w
     await filterThreads(filter);
     const row=page.locator('[data-thread="1"]');
     assert.equal(await row.count(),1);
-    assert.match(await row.textContent(),/You’re a member.*1 message ·.*Member list exceeds the preview budget/);
+    assert.match(await row.textContent(),/You’re a member.*1 message · See members in Details/s);
     assert.doesNotMatch(await row.textContent(),/Agent-only|no members/);
   }
   await filterThreads('agents'); assert.equal(await page.locator('[data-thread="1"]').count(),0);

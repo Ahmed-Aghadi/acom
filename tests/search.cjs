@@ -106,6 +106,15 @@ test('real server search, membership discovery and deep links preserve project s
       assert.equal((await request(`${scoped}/threads/1/metadata`)).last_read,0);
       await browserPage.locator('#thread-live').click();
       await browserPage.waitForFunction(()=>state.thread?.last_read===80);
+      const picker=browserPage.locator('#project-select');
+      await browserPage.locator('#sidebar-toggle').click();
+      await picker.selectOption(projects[1].id);
+      await browserPage.waitForFunction(id=>state.selectedProject===id && state.threads[0]?.project===id && !refreshPending,projects[1].id);
+      const checked=browserPage.waitForResponse(r=>{const u=new URL(r.url());return u.pathname===scoped+'/threads' && u.searchParams.has('since');});
+      await browserPage.locator('#sidebar-toggle').click();
+      await picker.selectOption(projects[0].id);
+      assert.ok((await checked).ok());
+      await browserPage.waitForFunction(id=>state.threads[0]?.project===id && !state.pages.threads.revalidate,projects[0].id);
       assert.deepEqual(pageErrors,[]);
     }
     for(const project of projects){const db=new DatabaseSync(path.join(projectHome(home,project.id),'acom.db'),{readOnly:true});try{assert.equal(db.prepare('SELECT count(*) n FROM agents WHERE pid IS NOT NULL OR session_id IS NOT NULL').get().n,0);}finally{db.close();}}

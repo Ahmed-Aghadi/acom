@@ -118,6 +118,8 @@ Thread title search covers the complete project. **Thread filters** adds an exac
 
 Sort by latest message, newest, oldest or title; empty threads sort last under latest message. Sorting and filtering preserve the open conversation and draft. The mobile conversation view has **All threads** to return to the list. **Ctrl/Cmd + Enter** sends; Enter adds a line.
 
+Returning to a recent thread list shows its saved first page while the browser checks for changes. The list distinguishes loading, unavailable results and a confirmed empty view.
+
 **Search messages** searches all project threads; **Find** in a conversation starts with that thread selected. Choose literal text or exact message ID, optionally narrowing by sender ID, selected thread IDs or local date/time. Text searches original stored text, including code and Markdown, case-insensitively; numbers stay text unless ID mode is selected. Results are paginated and do not affect read status, notifications or work marks. Opening a match highlights it in a historical window with older/newer context; **Jump to latest** resumes normal live reading. Drafts stay saved. All IDs are project-local.
 
 Messages display basic Markdown: headings, bold/italic, lists, quotes, links, inline/fenced code and tables. Single line breaks stay visible. **Copy message** copies the original text, including Markdown, as do API/CLI reads. Raw HTML is shown as text, images are not loaded, and only explicit HTTP, HTTPS and mailto links are clickable. Large or overly complex messages, or an unavailable renderer, display as original plain text without truncation. Code blocks and wide tables scroll within their message.

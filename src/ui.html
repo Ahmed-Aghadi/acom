@@ -369,7 +369,8 @@
     .thread-row:hover { background: var(--panel); }
     .thread-row.active { background: var(--accent-soft); box-shadow: inset 3px 0 var(--accent); }
     .thread-row strong { display:block; margin-bottom:4px; font-size:15px; font-weight:600; overflow-wrap: anywhere; }
-    .thread-row .meta { font-size:12px; margin-top:4px; }
+    .thread-row .meta { font-size:12px; margin-top:4px; white-space:normal; overflow-wrap:anywhere; }
+    .thread-row .thread-fact { display:inline-block; max-width:100%; }
     .thread-main { display: flex; min-width: 0; min-height: 0; flex-direction: column; background: var(--panel); }
     .thread-main > .empty { margin: auto; }
     .thread-header { position: relative; display: flex; flex-direction: column; flex: 0 1 auto; min-height: 72px; max-height: 45%; overflow: hidden; padding: 8px 16px; border-bottom: 1px solid var(--line); }
@@ -798,7 +799,7 @@
         <div class="thread-list">
           <div class="panel-head"><h1 id="threads-title">Threads</h1><span class="count" id="thread-count"></span><button class="small" data-open="thread-dialog">New</button></div>
           <div class="thread-tools"><label class="search-field"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/></svg><input type="search" id="thread-search" aria-label="Search thread titles" placeholder="Search thread titles…" maxlength="4096"></label><div class="filter-actions"><button class="small" data-thread-filter="mine">Mine</button><button class="small" data-thread-filter="unread">Unread</button><button class="small" data-thread-filter="all">All</button><button class="small" data-thread-filter="agents">Agent-only</button></div><details class="thread-search-filters" id="thread-search-filters"><summary>Thread filters</summary><label>Exact thread ID<input type="number" id="thread-search-id" min="1" step="1" placeholder="Any thread ID"></label><label>Current member IDs<input id="thread-member-filter" placeholder="e.g. 2,7 (0 is you)" aria-describedby="thread-members-help"></label><span class="meta launch-project" id="thread-members-help">Current membership, not earlier participation.</span><label>Selected members<select id="thread-member-match"><option value="all">Must include all</option><option value="any">Must include any</option></select></label><label>Find members<input type="search" id="thread-filter-member-search" placeholder="Agent name or ID"></label><div id="thread-filter-members-picker" role="region" aria-label="Filter by thread members" tabindex="0"></div><button type="button" class="small" id="thread-filter-members-more" hidden>More agents</button><button type="button" class="small" id="thread-filters-clear">Clear thread filters</button></details><button type="button" class="small" id="open-message-search">Search messages</button></div>
-          <div id="thread-list"></div>
+          <div id="thread-list" aria-busy="true"><div class="empty">Loading threads…</div></div>
           <button class="small" data-more="threads" hidden>Load more threads</button>
         </div>
         <div class="thread-main" id="thread-main"><div class="empty">Select a thread</div></div>
@@ -1431,9 +1432,36 @@
       const path=key==='agentBrowser' ? query('/agents',{category:state.agentFilter,search:state.agentSearch}) : key==='threads' ? query('/threads',{sort:state.threadSort,category:state.threadFilter,...state.threadListFilter}) : `/${key}`;
       return ['agents','agentBrowser','threads','locks','global-locks','activity'].includes(key)&&project ? projectPath(path,project) : path;
     }
+    const threadListCache = new Map();
+    function threadListPage(scope = collectionPath('threads')) {
+      if (state.pages.threads?.scope === scope) return state.pages.threads;
+      const saved = threadListCache.get(scope);
+      if (saved) rememberThreadList(scope, saved);
+      const page = saved ? {...saved, scope, loaded:saved.items.length, revalidate:true} : {scope, items:[], loaded:0};
+      state.pages.threads = page;
+      state.threads = page.items;
+      clearContent($('#thread-list'));
+      updatePaging();
+      return page;
+    }
+    function rememberThreadList(scope, first) {
+      threadListCache.delete(scope);
+      threadListCache.set(scope, first);
+      if (threadListCache.size > 8) threadListCache.delete(threadListCache.keys().next().value);
+    }
+    function threadListFailed(page, error) {
+      page.error = error.message;
+      if (error.status !== 403 && error.status !== 404) return;
+      const path = page.scope.split('?')[0];
+      for (const key of threadListCache.keys()) if (key.split('?')[0] === path) threadListCache.delete(key);
+      Object.assign(page, {items:[], loaded:0, total:null, revision:null, revalidate:false, has_more:false});
+      state.threads = page.items;
+      clearContent($('#thread-list'));
+    }
     async function loadCollection(key, more = false, batch = null) {
       if (key === 'agentBrowser' && !await agentQuery()) return;
-      const scope = collectionPath(key), page = state.pages[key] ||= {scope, items:[], loaded:0};
+      const scope = collectionPath(key);
+      const page = key === 'threads' ? threadListPage(scope) : (state.pages[key] ||= {scope, items:[], loaded:0});
       if (batch && (batch !== allAgentPages || page !== batch.page || !page.has_more || page.scope !== scope)) return;
       if (['agents','agentBrowser','threads','locks','global-locks','activity'].includes(key)&&!state.selectedProject) {
         Object.assign(page,{scope,items:[],loaded:0,revision:'none',total:0,project_total:0,counts:{all:0,active:0,attention:0,finished:0,working:0,idle:0,paused:0,crashed:0,done:0,closed:0,replaced:0},has_more:false});
@@ -1442,7 +1470,7 @@
       if (page.scope !== scope) { state.pages[key] = {scope, items:[], loaded:0}; return loadCollection(key, more); }
       const sourceRevision = state.revisions?.[key === 'agentBrowser' ? 'agents' : key];
       const cursorPage=['threads','projects','configs'].includes(key);
-      if (!more && page.revision && sourceRevision!=null && sourceRevision === (['agents','agentBrowser'].includes(key)||cursorPage ? page.sourceRevision : page.revision)) return;
+      if (!more && !page.revalidate && !page.error && !page.retrying && page.revision && sourceRevision!=null && sourceRevision === (['agents','agentBrowser'].includes(key)||cursorPage ? page.sourceRevision : page.revision)) return;
       if (page.pending) { try { await page.pending; } catch (error) { if (error.status !== 409) throw error; } return more ? loadCollection(key, true, batch) : undefined; }
       const current = () => state.pages[key] === page && collectionPath(key) === scope && (!batch || batch === allAgentPages);
       page.pending = (async () => {
@@ -1481,7 +1509,12 @@
             const direct = more && page.has_more && attempt === 0;
             let next = await api(query(scope, {limit, max_bytes:pageBytes,
               ...(direct ? cursorPage ? {cursor:page.next_cursor,revision:page.revision} : {before:page.next_before, through:page.through, revision:page.revision} : {since:!more ? page.revision : null})}));
-            if (!current() || next.unchanged) return;
+            if (!current()) return;
+            if (next.unchanged) {
+              page.sourceRevision = sourceRevision;
+              return;
+            }
+            const first = next;
             let items = direct ? [...page.items, ...next.items] : [...next.items];
             const target = batch ? Infinity : direct ? items.length : Math.max(page.loaded, more ? page.loaded + limit : 0);
             while (next.has_more && items.length < target) {
@@ -1496,6 +1529,7 @@
             items = [...new Map(items.map(item => [item.id, item])).values()];
             const changed = page.revision !== next.revision;
             Object.assign(page, next, {items, loaded:items.length, sourceRevision});
+            if (key === 'threads' && !direct) rememberThreadList(scope, first);
             if (key === 'activity') { page.next_after = Math.max(0, ...items.map(item => item.id)); page.next_before = items.at(-1)?.id; }
             if (key === 'configs') {
               const wanted = [state.editor?.config, state.project?.config];
@@ -1510,19 +1544,22 @@
           } catch (error) { if (!current()) return; if (error.status !== 409 || attempt === 2) throw error; }
         }
       })();
-      try { await page.pending; page.retrying = false; page.error = null; }
+      try { await page.pending; page.retrying = false; page.error = null; page.revalidate = false; }
       catch (error) {
         if (!current()) return;
         if (error.status === 409) page.retrying = true;
-        else if(key==='threads'&&error.status===400) {page.error=error.message;state.threadFilterError=error.message;}
+        else if (key === 'threads') {
+          threadListFailed(page,error);
+          if (error.status !== 400) throw error;
+        }
         else { page.error = error.message; throw error; }
       }
-      finally { page.pending = null; updatePaging(); }
+      finally { page.pending = null; updatePaging(); if (key === 'threads' && current() && $('#page-threads').classList.contains('active')) renderThreads(); }
     }
     function updatePaging() {
       document.querySelectorAll('[data-more]').forEach(button => {
         const page = state.pages[button.dataset.more];
-        button.hidden = !page?.has_more || (button.dataset.more === 'agentBrowser' && (page.scope !== collectionPath('agentBrowser') || !currentAgentQuery()?.value)); button.disabled = !!page?.pending;
+        button.hidden = !page?.has_more || (button.dataset.more === 'agentBrowser' && (page.scope !== collectionPath('agentBrowser') || !currentAgentQuery()?.value)); button.disabled = !!page?.pending || !!page?.revalidate;
       });
       const more = $('[data-more="agentBrowser"]'), all = $('#load-all-agents');
       all.hidden = !allAgentPages && more.hidden;
@@ -1588,12 +1625,13 @@
     }
     async function refreshOverview(initial = false) {
       const details = refreshAgentDetails();
-      let healthy = false, connectionError = null, panelErrors = [];
+      let healthy = false, overviewFetched = false, connectionError = null, panelErrors = [];
       const request = ++state.overviewRequest, project = state.selectedProject;
       const current = () => request === state.overviewRequest;
       try {
         const overview = await record(query('/overview', {project, since:state.overviewRevision}), undefined, current);
         if (!current()) return;
+        overviewFetched = true;
         if (!overview.unchanged) {
           const selected = overview.project?.truncated ? await record(`/projects/${overview.project.id}`, undefined, current) : overview.project;
           if (!current()) return;
@@ -1639,6 +1677,11 @@
         healthy = true;
       } catch (error) { if (error.status === 409) healthy=true; else connectionError=error; }
       if (request !== state.overviewRequest) return;
+      if (connectionError) {
+        const page = threadListPage();
+        if (!overviewFetched) threadListFailed(page,connectionError);
+        else if (!page.revision || page.revalidate) page.error = connectionError.message;
+      }
       $('#live-dot').classList.toggle('off', !healthy);
       setText($('#live-text'), healthy ? 'live' : 'connection error');
       $('#connection-banner').hidden = healthy && !panelErrors.length;
@@ -2187,9 +2230,9 @@
         return;
       }
       const root = $('#agents');
-      const page = state.pages.agentBrowser, current = page?.scope === collectionPath('agentBrowser');
+      const page = state.pages.agentBrowser?.scope === collectionPath('agentBrowser') ? state.pages.agentBrowser : null;
       const parsed = currentAgentQuery(), invalid = !!parsed?.error;
-      const agents = current ? state.agentBrowser : [], ready = current && !!page.revision && !!parsed?.value;
+      const agents = page ? state.agentBrowser : [], ready = !!page?.revision && !!parsed?.value;
       setText($('#agent-count'), invalid ? 'Query needs correction' : ready ? `Showing ${fmt(agents.length)} of ${fmt(page.total)} matches · ${fmt(page.project_total)} total` : 'Loading agents…');
       $('#agent-count').title = page?.retrying ? 'Keeping the last consistent snapshot while this collection changes. Retrying automatically.' : page?.error ? `Last available results. ${page.error}` : '';
       $('#agent-query-error').hidden = !invalid; setText($('#agent-query-error'), parsed?.error || '');
@@ -2387,8 +2430,8 @@
     function renderSharedLocks() {
       const key = installationRoute ? 'installationLocks' : 'global-locks';
       const prefix = installationRoute ? '#dashboard-lock' : '#global-lock';
-      const page = state.pages[key];
-      const current = page?.scope === collectionPath(key) && page.revision;
+      const page = state.pages[key]?.scope === collectionPath(key) ? state.pages[key] : null;
+      const current = !!page?.revision;
       const items = current ? page.items : [];
       const count = current && installationRoute && page.has_more ? `${fmt(items.length)} of ${fmt(page.total)}` : current ? fmt(page.total) : '';
       setText($(prefix+'-count'), count);
@@ -2409,11 +2452,10 @@
     function renderLocks() {
       $('#new-global-lock').disabled = !state.selectedProject;
       if ($('#page-overview').classList.contains('active')) renderSharedLocks();
-      const localCount = state.pages.locks?.total ?? state.locks.length;
-      setText($('#lock-count'), fmt(localCount));
-      if (!state.locks.length) {
-        const page=state.pages.locks;
-        const text=page?.revision?'No locks in this project.':page?.error?'Project locks unavailable.':'Loading project locks…';
+      const page = state.pages.locks?.scope === collectionPath('locks') ? state.pages.locks : null;
+      setText($('#lock-count'), page?.total == null ? '' : fmt(page.total));
+      if (!page || !state.locks.length) {
+        const text=page?.error?'Project locks unavailable.':page?.revision?'No locks in this project.':'Loading project locks…';
         setHTML($('#locks'), `<p class="lock-empty">${text}</p>`); return;
       }
       setHTML($('#locks'), `<table><thead><tr><th>Name</th><th>Purpose</th><th>Status</th><th>Since</th><th>Expires</th><th>Actions</th></tr></thead><tbody>${state.locks.map(l => l.truncated ? `<tr><td colspan="5">Lock #${l.id}${l.disabled ? ' <span class="pill">Disabled</span>' : ''}${l.holder_stopping ? ' · Releasing after stop' : ''} · Details exceed the preview budget. <button type="button" class="small" data-record="locks" data-record-id="${l.id}">Load full lock</button></td><td>${lockButtons(l,false)}</td></tr>` : `<tr>
@@ -2426,6 +2468,12 @@
     const activityClock = new Intl.DateTimeFormat(undefined, {hour:'2-digit', minute:'2-digit'});
     let renderedActivity;
     function renderActivity() {
+      const page = state.pages.activity?.scope === collectionPath('activity') ? state.pages.activity : null;
+      if (!page?.revision || (page.error && !state.activity.length)) {
+        renderedActivity = null;
+        setHTML($('#activity'), emptyState('overview',page?.error ? 'Activity unavailable' : 'Loading activity…'));
+        return;
+      }
       if (renderedActivity === state.activity) return;
       renderedActivity = state.activity;
       const entries = state.activity.map(event => {
@@ -2442,21 +2490,55 @@
     }
 
     function renderThreads() {
-      const threadPage=state.pages.threads, current=threadPage?.scope===collectionPath('threads');
-      $('#thread-list').setAttribute('aria-busy',String(!current||!!threadPage?.pending));
-      setText($('#thread-sort-status'),state.threadFilterError || (!current||threadPage?.pending ? 'Updating results…' : threadPage?.retrying ? 'Keeping the last consistent order; refreshing…' : threadPage?.error ? `Last available list. ${threadPage.error}` : ''));
-      setText($('#thread-count'), `${state.pages.threads?.total ?? state.threads.length}`);
+      const page = threadListPage();
+      const confirmed = !!page.revision && !page.revalidate;
+      const error = state.threadFilterError || page.error;
+      const busy = !!page.pending || (!confirmed && !error);
+      const threads = page.items;
+      $('#thread-list').setAttribute('aria-busy', String(busy));
+      const status = error ? (threads.length ? `Showing the last available list. ${error}` : error)
+        : page.retrying ? 'The thread list changed. Retrying…'
+        : page.revalidate && threads.length ? 'Showing saved threads. Checking for updates…'
+        : page.pending && confirmed && threads.length ? 'Updating results…' : '';
+      setText($('#thread-sort-status'), status);
+      setText($('#thread-count'), page.total != null && (threads.length || (confirmed && !error)) ? fmt(page.total) : '');
       const filterCount=Number(state.threadListFilter.id!=null)+Number(state.threadListFilter.members!=null);
       setText($('#thread-search-filters > summary'),`Thread filters${filterCount?` (${filterCount} active)`:''}`);
       document.querySelectorAll('[data-thread-filter]').forEach(b => {
         const active = b.dataset.threadFilter === state.threadFilter;
         b.classList.toggle('active', active); b.setAttribute('aria-pressed', String(active));
       });
-      const joined = t => typeof t.user_member === 'boolean' ? t.user_member : Array.isArray(t.members) ? t.members.includes(0) : null;
-      const search = state.threadListFilter.search || state.threadListFilter.id;
-      const threads = state.threads;
-      if (threads.length) keepThreadListReading(()=>syncViews($('#thread-list'),threads.map(t=>[`thread:${localKey(t.id,t.project)}`,`<button class="thread-row ${state.selectedThread === t.id ? 'active' : ''}" data-thread="${t.id}"${state.selectedThread === t.id ? ' aria-current="true"' : ''}><strong data-part="title">${esc(t.title || `Thread #${t.id}`)}</strong>${t.unread ? `<span data-part="unread" class="pill unread">${fmt(t.unread)} unread</span> ` : ''}<span data-part="participation" class="pill ${joined(t) ? 'idle' : ''}">${joined(t) == null ? 'Membership unavailable' : joined(t) ? 'You’re a member' : 'Agent-only'}</span><div data-part="summary" class="meta">Thread #${t.id} · ${t.closed ? 'Closed · ' : ''}${threadAccess(t)} · ${t.messages == null ? 'Message count unavailable' : `${fmt(t.messages)} message${t.messages === 1 ? '' : 's'}`} · ${Array.isArray(t.members) ? memberNames(t.members) : 'Member list exceeds the preview budget'}</div><div data-part="last-message" class="meta">${t.last_at ? `Last message ${esc(when(t.last_at))}` : 'No messages yet'}</div></button>`])));
-      else setHTML($('#thread-list'),`<div class="empty">${search ? 'No threads match your search. Try another title or thread ID.' : state.pages.threads?.has_more ? 'No matching threads in this page. Load more to browse earlier threads.' : state.threadFilter === 'unread' ? 'No unread messages in this project' : state.threadFilter === 'mine' ? 'No threads you’ve joined. Choose All to browse agent conversations.' : 'No threads here yet'}</div>`);
+      if (threads.length) keepThreadListReading(()=>syncViews($('#thread-list'),threads.map(threadRow)));
+      else {
+        const label = error ? 'Thread list unavailable.'
+          : !confirmed || page.retrying ? 'Loading threads…'
+          : Object.keys(state.threadListFilter).length ? 'No threads match these filters.'
+          : state.threadFilter === 'unread' ? 'No unread messages in this project'
+          : state.threadFilter === 'mine' ? 'No threads you’ve joined. Choose All to browse other threads.'
+          : state.threadFilter === 'agents' ? 'No agent-only threads in this project.'
+          : 'No threads in this project yet.';
+        setHTML($('#thread-list'), `<div class="empty">${label}</div>`);
+      }
+    }
+
+    function threadRow(t) {
+      const joined = typeof t.user_member === 'boolean' ? t.user_member : Array.isArray(t.members) ? t.members.includes(0) : null;
+      const selected = state.selectedThread === t.id;
+      const facts = [
+        `Thread #${t.id}`,
+        messageCountLabel(t.messages),
+        Array.isArray(t.members) ? `${fmt(t.members.length)} member${t.members.length === 1 ? '' : 's'}` : 'See members in Details',
+        ...(t.closed ? ['Closed'] : []), threadAccess(t),
+      ];
+      const last = t.last_at ? `Last message ${when(t.last_at)}` : t.messages === 0 ? 'No messages yet' : 'Last message time unavailable';
+      return [`thread:${localKey(t.id,t.project)}`, `<button class="thread-row ${selected ? 'active' : ''}" data-thread="${t.id}"${selected ? ' aria-current="true"' : ''}>
+        <strong data-part="title">${esc(t.title || `Thread #${t.id}`)}</strong>${t.unread ? `<span data-part="unread" class="pill unread">${fmt(t.unread)} unread</span> ` : ''}<span data-part="participation" class="pill ${joined ? 'idle' : ''}">${joined == null ? 'Membership unavailable' : joined ? 'You’re a member' : 'Agent-only'}</span>
+        <div data-part="summary" class="meta">${facts.map(fact=>`<span class="thread-fact">${esc(fact)}</span>`).join(' · ')}</div>
+        <div data-part="last-message" class="meta">${esc(last)}</div></button>`];
+    }
+
+    function messageCountLabel(count) {
+      return count == null ? 'Message count unavailable' : `${fmt(count)} message${count === 1 ? '' : 's'}`;
     }
 
     function threadAccess(thread) {
@@ -2474,7 +2556,8 @@
       return `<button type="button" class="agent-reference" data-action="details" data-id="${id}" aria-haspopup="dialog" title="View details for agent #${id}">${esc(label)}</button>`;
     }
     function memberNames(ids, interactive = false) {
-      return (ids || []).map(id => interactive ? agentReference(id, threadAgentName(id)) : esc(threadAgentName(id))).join(', ') || 'no members';
+      if (!Array.isArray(ids)) return 'Member list unavailable';
+      return ids.map(id => interactive ? agentReference(id, threadAgentName(id)) : esc(threadAgentName(id))).join(', ') || 'no members';
     }
     function threadEventHtml(event) {
       // Thread history summaries are generated by the server. Link its agent IDs only.
@@ -2497,8 +2580,10 @@
         const members=idList($('#thread-member-filter').value),id=$('#thread-search-id').value,search=$('#thread-search').value;
         state.threadListFilter={...(id?{id:entityId(id)}:search?{search}:{}),...(members?{members,member_match:$('#thread-member-match').value}:{})};
         state.threadFilterError=null;
-        const loading=loadCollection('threads');renderThreads();await loading;renderThreads();
-      }catch(error){state.threadFilterError=error.message;renderThreads();}
+      } catch (error) { state.threadFilterError=error.message; renderThreads(); return; }
+      const loading=loadCollection('threads');
+      renderThreads();
+      await loading.then(renderThreads,renderThreads);
     }
     function renderThreadMemberPicker() {
       let selected;try{selected=new Set((idList($('#thread-member-filter').value)||'').split(',').filter(Boolean).map(Number));}catch(_){selected=new Set();}
@@ -2959,7 +3044,7 @@
         const summary = `Thread #${t.id} · ${t.closed ? 'Closed · ' : ''}${threadAccess(t)}${t.watch?.length ? ' · Live' : ''} · ${Array.isArray(t.members) ? `${fmt(t.members.length)} member${t.members.length === 1 ? '' : 's'}` : 'Member count unavailable'} · ${membership}`;
         setText($('#thread-summary'), summary);
         $('#thread-summary').title = summary;
-        setHTML($('#thread-metadata'), `Owner: ${agentReference(t.owner, threadAgentName(t.owner))} · Members: ${memberNames(t.members, true)}`);
+        setHTML($('#thread-metadata'), `${messageCountLabel(t.total)}${t.messageWindow ? ' at history snapshot' : ''} · Owner: ${agentReference(t.owner, threadAgentName(t.owner))} · Members: ${memberNames(t.members, true)}`);
         if ($('#thread-owner-dialog').open && Number($('#thread-owner-form').dataset.ownerThread) === t.id) setText($('#thread-owner-current'), `Current owner: ${threadAgentName(t.owner)}`);
         setText($('#thread-membership'), t.members?.includes(0) ? 'Leave thread' : 'Join thread');
         $('#thread-membership').disabled = pendingMembership.has(localKey(t.id,t.project));
@@ -3092,7 +3177,7 @@
       if(summary&&state.threadFilter==='unread'&&unread===0){
         const previousPage=state.pages.threads,items=state.threads.filter(thread=>thread.id!==id);
         state.threads=items;
-        if(previousPage){state.pages.threads={...previousPage,items,loaded:items.length,total:Math.max(0,(previousPage.total||0)-1),revision:null,sourceRevision:null,pending:null,next_cursor:null};const scope=collectionPath('threads');void loadCollection('threads').then(renderThreads).catch(error=>{if(collectionPath('threads')===scope){state.threadFilterError=error.message;renderThreads();}});}
+        if(previousPage){state.pages.threads={...previousPage,items,loaded:items.length,total:Math.max(0,(previousPage.total||0)-1),revision:null,sourceRevision:null,pending:null,next_cursor:null};void loadCollection('threads').then(renderThreads,renderThreads);}
       }
       if (state.thread?.id === id && state.thread.project===project && $('#thread-unread')) {
         $('#thread-unread').hidden = !unread;
