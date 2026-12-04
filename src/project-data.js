@@ -77,8 +77,14 @@
       text(projectLabel,selected?`${context.projectInfo?.name||'Project'} · ${context.project}`:'Select a project to export or clean its captured files. Import can add a project without selecting one.');
       exportBox.disabled=cleanupBox.disabled=busy||!selected;importBox.disabled=busy;
       exportButton.disabled=!selected||busy;
-      text(cleanupPreview,item.preview?`${item.preview.files.toLocaleString()} files · ${bytes(item.preview.bytes)}. ${item.permanent?'Deletion cannot be undone.':'Moving to trash does not reclaim disk space.'}`:'Preview the selected category before removing anything.');
-      text(cleanupButton,item.permanent?'Permanently delete captured files':'Move captured files to trash');cleanupButton.disabled=busy||!selected||!item.preview;
+      if (!item.preview) text(cleanupPreview,'Preview the selected category before removing anything.');
+      else if (!item.preview.files) text(cleanupPreview,'No captured files in this category.');
+      else {
+        const {files,bytes:allocated}=item.preview;
+        const next=item.permanent?'You’ll be asked to confirm permanent deletion. Earlier trash batches are unaffected.':'You’ll be asked to confirm. Files stay on disk. The result shows the trash folder for manual recovery or deletion.';
+        text(cleanupPreview,`${files.toLocaleString()} ${files===1?'file':'files'} · ${bytes(allocated)}. ${next}`);
+      }
+      text(cleanupButton,item.permanent?'Permanently delete captured files':'Move captured files to trash');cleanupButton.disabled=busy||!selected||!item.preview?.files;
       const review=item.review;
       text(inspection,review?`Project ${review.project} · ${review.files.toLocaleString()} archived files · ${review.configuration.kind==='default'?'built-in Default':review.configuration.name||'Custom settings'}${review.already_exists?' · Already exists here; cannot import.':''}${review.default_changed?' · Built-in Default differs.':''}${warnings(review)?' · '+warnings(review):''}`:'No archive inspected for these paths.');
       settingsDetails.hidden=!review;

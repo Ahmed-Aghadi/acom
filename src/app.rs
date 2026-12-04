@@ -38,6 +38,23 @@ pub use owner_watch::OwnerWatch;
 pub use subscriptions::UsageWatch;
 pub use thread_sort::ThreadFilter;
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ExpectedAgentConfig {
+    model: String,
+    effort: String,
+}
+
+#[derive(Deserialize)]
+pub struct AgentConfigEdit {
+    model: Option<String>,
+    effort: Option<String>,
+    continuation: Option<String>,
+    #[serde(default)]
+    ack_crashes: bool,
+    if_config: Option<ExpectedAgentConfig>,
+}
+
 pub const GUIDE: &str = include_str!("guide.md");
 pub const MODELS: &str = include_str!("models.md");
 pub const STATES: [&str; 7] = [
@@ -3857,17 +3874,26 @@ impl App {
     }
 
     /// Change the requested model/effort for the next turn; never interrupt tools.
-    pub fn configure_agent(
-        self: &Arc<Self>,
-        id: i64,
-        by: i64,
-        model: Option<&str>,
-        effort: Option<&str>,
-        continuation: Option<&str>,
-        ack_crashes: bool,
-    ) -> R<()> {
+    pub fn apply_agent_config(self: &Arc<Self>, id: i64, by: i64, edit: AgentConfigEdit) -> R<()> {
+        let model = edit.model.as_deref();
+        let effort = edit.effort.as_deref();
+        let continuation = edit.continuation.as_deref();
+        let ack_crashes = edit.ack_crashes;
         let mut st = self.lock();
         let a = st.agent(id)?;
+        if let Some(expected) = edit.if_config {
+            if [&expected.model, &expected.effort]
+                .iter()
+                .any(|v| v.is_empty() || v.contains(char::is_whitespace))
+            {
+                return Err(bad("if_config requires a model ID and effort level"));
+            }
+            if expected.model != a.model || expected.effort != a.effort {
+                return Err(conflict(
+                    "Agent configuration changed elsewhere. Review the saved model and effort before applying.",
+                ));
+            }
+        }
         if a.state == "replaced" {
             return Err(conflict(
                 "a replaced agent is read-only; use its replacement",
@@ -7798,6 +7824,30 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    impl App {
+        fn configure_agent(
+            self: &Arc<Self>,
+            id: i64,
+            by: i64,
+            model: Option<&str>,
+            effort: Option<&str>,
+            continuation: Option<&str>,
+            ack_crashes: bool,
+        ) -> R<()> {
+            self.apply_agent_config(
+                id,
+                by,
+                AgentConfigEdit {
+                    model: model.map(str::to_owned),
+                    effort: effort.map(str::to_owned),
+                    continuation: continuation.map(str::to_owned),
+                    ack_crashes,
+                    if_config: None,
+                },
+            )
+        }
+    }
 
     #[test]
     fn incompatible_core_format_is_rejected_without_changing_records() {

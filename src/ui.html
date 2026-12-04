@@ -344,7 +344,7 @@
     .thread-sort { display:flex; align-items:center; gap:8px; font-size: 12px; }
     .thread-sort select { width: auto; flex: 1; padding: 4px 8px; font-size: 12px; }
     #thread-sort-status:empty { display:none; }
-    #thread-sort-status { margin:0; font-size: 12px; }
+    #thread-sort-status { white-space:normal; overflow-wrap:anywhere; margin:0; font-size: 12px; }
     .thread-tools .filter-actions { gap: 0; }
     .thread-search-filters { margin:0; font-size: 12px; }
     .thread-search-filters label { margin-top: 12px; }
@@ -628,7 +628,7 @@
     #agent-dialog > form { height:100%; display:flex; flex-direction:column; padding:0; }
     #agent-dialog .dialog-header { position:static; flex:none; margin:0; padding:16px 24px 8px; border:0; }
     #agent-identity { flex:none; margin:0; padding:0 24px 4px; overflow-wrap:anywhere; }
-    #agent-detail-status { flex:none; margin:0; padding:0 24px 8px; font-size:12px; }
+    #agent-detail-status { white-space:normal; overflow-wrap:anywhere; max-height:25dvh; overflow-y:auto; flex:none; margin:0; padding:0 24px 8px; font-size:12px; }
     #agent-tabs { flex:none; padding:8px 16px; }
     .agent-sections { min-height:0; flex:1; padding:24px; overflow:auto; overscroll-behavior:contain; scrollbar-gutter:stable; }
     .agent-sections > section > h3:first-child, .agent-sections #agent-config > h3:first-child { margin-top:0; font-size:16px; }
@@ -674,7 +674,10 @@
       .agent-sections { padding:16px; }
       .agent-sections .details { grid-template-columns:108px minmax(0,1fr); gap:0 12px; font-size:13px; }
       #page-usage .acom-chart-history { padding:12px; }
-      .settings-panel > .panel-head { position:static; }
+      .settings-panel:not(.save-pending) > .panel-head { position:static; }
+      .settings-panel.save-pending > .panel-head { padding:8px 12px; }
+      .settings-panel.save-pending > .panel-head h2 { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
+      .settings-panel.save-pending .settings-save-state { flex:1; margin:0; max-width:none; text-align:left; }
     }
     @media(max-width:480px) {
       .agent-toolbar > .search-field { margin-right:70px; }
@@ -1003,7 +1006,7 @@
       <section id="agent-section-activity" hidden><h3>Recent activity</h3><button type="button" class="small" id="log-older" hidden>Load older activity</button><pre class="agent-log" id="agent-log" role="region" aria-label="Agent output log" tabindex="0"></pre><details id="agent-lifecycle"><summary>Lifecycle changes</summary><div id="agent-lifecycle-items" class="activity"></div><p class="inline-error" id="agent-lifecycle-error" role="status" hidden></p><button type="button" class="small" id="lifecycle-older" hidden>Load older changes</button></details></section>
       <section id="agent-section-usage" hidden><h3>Token usage</h3><dl class="details" data-agent-fields="usage"></dl><div id="agent-history-host"></div></section>
       <section id="agent-section-coordination" hidden><h3>Coordination</h3><dl class="details" data-agent-fields="coordination"></dl><details id="agent-subscriptions"><summary>Subscriptions &amp; deferred waits <span class="meta" id="agent-subscription-count"></span></summary><div id="agent-subscription-items" class="activity"></div><p class="inline-error" id="agent-subscriptions-error" role="status" hidden></p><button type="button" class="small" id="subscriptions-more" hidden>Load more subscriptions</button></details><details id="agent-diagnostics"><summary>Coordination warnings</summary><div id="agent-diagnostics-items" class="activity"></div><p class="inline-error" id="agent-diagnostics-error" role="status" hidden></p><button type="button" class="small" id="diagnostics-older" hidden>Load older warnings</button></details></section>
-      <section id="agent-section-configuration" hidden><div id="agent-config"></div><details id="agent-permissions"><summary>Delegated controls</summary><p class="meta">Choose states for each action. Grants from all scopes apply together when saved. They govern acom controls only. Helpers start without grants. Replacements inherit them.</p><div id="permission-rules"></div><p id="permission-status" class="meta" role="status"></p><div class="filter-actions"><button type="button" id="permission-revoke">Revoke all</button><button type="button" id="permission-reset">Reset draft</button><button type="button" id="permission-save">Save permissions</button></div></details><h3>Session details</h3><dl class="details" data-agent-fields="configuration"></dl></section>
+      <section id="agent-section-configuration" hidden><div id="agent-config"></div><details id="agent-permissions"><summary>Delegated controls</summary><p class="meta">Choose states for each action. Grants from all scopes apply together when saved. They govern acom controls only. Helpers start without grants. Replacements inherit them.</p><div id="permission-rules"></div><p id="permission-status" class="meta" role="status"></p><div class="filter-actions"><button type="button" id="permission-revoke">Clear selection</button><button type="button" id="permission-reset">Discard changes</button><button type="button" id="permission-save">Save permissions</button></div></details><h3>Session details</h3><dl class="details" data-agent-fields="configuration"></dl></section>
     </div>
   </form></dialog>
   <dialog id="record-dialog" aria-labelledby="record-title"><form method="dialog"><h2 id="record-title">Full record</h2><pre class="record-text" id="record-content"></pre><div class="dialog-actions"><button>Close</button></div></form></dialog>
@@ -3295,6 +3298,8 @@
       return flight.done;
     }
     async function readAgentDetails(id, request, project) {
+      // A detail read that overlaps a save may contain the old requested configuration.
+      const configEpoch=$('#agent-config')._configWriteEpoch;
       try {
         const current = () => request === agentRequest && id === selectedAgent && $('#agent-dialog').open;
         const [a, log] = await Promise.all([record(projectPath(`/agents/${id}`,project), undefined, current), !$('#agent-section-activity').hidden ? loadAgentLog(id, request) : null]);
@@ -3357,7 +3362,10 @@
           if ($('[name=agent_continue]', configRoot)) $('[name=agent_continue]', configRoot).disabled = true;
         }
         if (blocked) configRoot.querySelectorAll('input,select,textarea,button').forEach(control => control.disabled = true);
-        if ($('#save-agent-config')) $('#save-agent-config').disabled = blocked || configRoot.dataset.saving === 'true';
+        if ($('#save-agent-config')) {
+          if (configEpoch===configRoot._configWriteEpoch && configRoot.dataset.saving!=='true') receiveAgentConfig(configRoot, a.model, a.effort);
+          updateAgentConfigActions(configRoot);
+        }
         const el = $('#agent-log'), text = formatAgentLog(log?.text || '') || 'No activity yet';
         const selectingLog = hasSelectedText(el);
         if (log && el.textContent !== text && !selectingLog) {
@@ -3523,8 +3531,9 @@
       $('#permission-revoke').disabled=locked||!entry.groups.some(group=>Object.keys(group.actions).length||group.targets);
       $('#permission-save').disabled=locked||!!entry.loading||!dirty||!!invalid||entry.conflict;
       $('#permission-reset').disabled=!!entry.saving||(!dirty&&!entry.conflict&&!entry.error);
+      setText($('#permission-reset'),entry.error && !dirty && !entry.conflict ? 'Retry loading' : 'Discard changes');
       setText($('#permission-save'),entry.saving?'Saving…':'Save permissions');
-      setText($('#permission-status'),entry.readOnly?`Replaced agents cannot receive permissions.${dirty?' Reset draft to view the saved permissions.':''}${entry.error?` ${entry.error}`:''}`:entry.error?entry.error:entry.conflict?'Permissions changed elsewhere. Reset draft to reload before saving.':!entry.loaded?'Loading permissions…':invalid?invalid:dirty?'Unsaved permissions.':entry.baseline.length?`${entry.baseline.length} saved grant${entry.baseline.length===1?'':'s'}.`:'No delegated permissions.');
+      setText($('#permission-status'),entry.readOnly?`Replaced agents cannot receive permissions.${dirty?' Discard changes to view the saved permissions.':''}${entry.error?` ${entry.error}`:''}`:entry.error?entry.error:entry.conflict?'Permissions changed elsewhere. Discard changes to load the saved permissions.':!entry.loaded?'Loading permissions…':invalid?invalid:dirty?'Unsaved permissions.':entry.baseline.length?`${entry.baseline.length} saved grant${entry.baseline.length===1?'':'s'}.`:'No delegated permissions.');
       $('#permission-status').classList.toggle('inline-error',!!entry.error||!!entry.conflict);
     }
     const expandedPermissionGroups=new WeakMap();
@@ -3699,7 +3708,7 @@
         try {
           const result=await api(path,{method:'PUT',body:JSON.stringify({version,grants})});
           savedPermissions(entry,result.grants||grants);entry.version=result.version??version;entry.error=null;entry.conflict=false;entry.generation++;
-        } catch(error) {entry.error=error.status===409?'Permissions changed or this agent is no longer eligible. Reset draft to reload before saving.':error.message;if(error.status===409)entry.conflict=true;}
+        } catch(error) {entry.error=error.status===409?'Permissions changed or this agent is no longer eligible. Discard changes to load the saved permissions.':error.message;if(error.status===409)entry.conflict=true;}
         finally {entry.saving=false;if(entry.project===state.selectedProject&&entry.id===selectedAgent&&$('#agent-dialog').open)renderPermissionEditor();}
         return;
       } else return;
@@ -4005,14 +4014,62 @@
       root._configurationSession = (root._configurationSession || 0) + 1;
       root._replacementDisabled = null; root.dataset.configurationBlocked = 'false'; root.dataset.saving = 'false';
       root.dataset.harness = a.harness;
+      root._savedConfig = {model:a.model,effort:a.effort};
+      root._configConflict = false;
       root.innerHTML = `<h3 id="agent-config-title">Next-turn configuration</h3><p class="meta launch-project" id="agent-config-explainer"></p><div class="form-grid">
         <label>Model <select name="agent_model">${modelOptions(a.harness, providerModels(a.harness, a.model), a.model)}</select></label>
         <label data-agent-custom-model hidden>Custom model ID <input name="agent_custom_model"></label>
-        <label>Effort <select name="agent_effort">${options(providerEfforts(a.harness, a.model), a.effort || 'medium')}</select></label>
+        <label>Effort <select name="agent_effort">${options(agentEfforts(root,a.model), a.effort || 'medium')}</select></label>
       </div><label id="agent-continuation-toggle" class="inline-check" style="margin-top:12px"><input type="checkbox" name="agent_continue"> Continue once after this turn succeeds</label>
       <label data-agent-continuation hidden>Continuation instruction <textarea name="agent_continuation" rows="3" disabled></textarea></label>
       <p id="agent-continuation-copy" class="meta launch-project">An explicit continuation is available only while working and not finishing with done. It replaces any earlier pending instruction, uses another model turn and waits for allowed-model, effort and usage checks. Manual pause, done, close, crash or interruption of this turn cancels it; a between-turn usage pause keeps it queued. Choose model and effort for the task; cheaper or lower effort does not guarantee less total usage.</p>
-      <button type="button" id="save-agent-config">Apply to next turn</button>`;
+      <p class="meta launch-project" id="agent-config-status" role="status"></p>
+      <div class="actions"><button type="button" id="save-agent-config" disabled>Apply to next turn</button><button type="button" id="discard-agent-config" hidden>Discard changes</button></div>`;
+    }
+    function agentConfigDraft(root) {
+      const model=$('[name=agent_model]',root).value;
+      return {model:model==='__custom__'? $('[name=agent_custom_model]',root).value.trim():model, effort:$('[name=agent_effort]',root).value};
+    }
+    function agentEfforts(root, model) {
+      const choices=providerEfforts(root.dataset.harness,model), saved=root._savedConfig;
+      return model===saved.model && saved.effort && !choices.includes(saved.effort) ? [...choices,saved.effort] : choices;
+    }
+    function setAgentConfigFields(root, model, effort) {
+      const select=$('[name=agent_model]',root);
+      if (agentConfigDraft(root).model!==model || select.value==='__custom__' && model===root._savedConfig.model) {
+        if (![...select.options].some(option=>option.value===model)) select.innerHTML=modelOptions(root.dataset.harness,providerModels(root.dataset.harness,model),model);
+        select.value=model;
+        showCustom(select,$('[data-agent-custom-model]',root));
+      }
+      const efforts=$('[name=agent_effort]',root);
+      setHTML(efforts,options(agentEfforts(root,model),effort));
+      efforts.value=effort;
+    }
+    function receiveAgentConfig(root, model, effort) {
+      const old=root._savedConfig;
+      if (old.model===model && old.effort===effort) return;
+      const draft=agentConfigDraft(root);
+      root._savedConfig={model,effort};
+      const modelEdited=draft.model!==old.model, effortEdited=draft.effort!==old.effort;
+      const nextModel=modelEdited?draft.model:model, nextEffort=effortEdited?draft.effort:effort;
+      if (modelEdited && old.model!==model && draft.model!==model ||
+          effortEdited && old.effort!==effort && draft.effort!==effort ||
+          !agentEfforts(root,nextModel).includes(nextEffort)) root._configConflict=true;
+      if (!root._configConflict) setAgentConfigFields(root,nextModel,nextEffort);
+    }
+    function updateAgentConfigActions(root) {
+      const apply=$('#save-agent-config',root);
+      if (!apply) return;
+      const draft=agentConfigDraft(root), saved=root._savedConfig;
+      const changed=draft.model!==saved.model || draft.effort!==saved.effort;
+      const continuing=$('[name=agent_continue]',root).checked;
+      const unavailable=root.dataset.configurationBlocked==='true'||root.dataset.saving==='true';
+      const invalid=continuing && (root.dataset.continuationAllowed!=='true' ? 'Continuation requires an unfinished working turn.' : !$('[name=agent_continuation]',root).value.trim() ? 'Enter a continuation instruction.' : '');
+      apply.disabled=unavailable || root._configConflict || !!invalid || (!changed && !continuing);
+      const discard=$('#discard-agent-config',root);
+      discard.hidden=!changed && !continuing && !root._configConflict;
+      discard.disabled=unavailable;
+      setText($('#agent-config-status',root),root._configConflict ? `Configuration changed elsewhere. Saved: ${saved.model}, ${saved.effort}. Discard changes to use the saved values.` : invalid || (changed || continuing ? 'Unapplied changes.' : ''));
     }
     function syncAgentContinuation() {
       const root = $('#agent-config'), checkbox = $('[name=agent_continue]', root);
@@ -4501,16 +4558,26 @@
       if (event.target.closest('[data-remove-retry]')) {
         event.target.closest('[data-retry-rule]').remove(); updateSettingsDirty(); return;
       }
+      if (event.target.closest('#discard-agent-config')) {
+        const root=$('#agent-config'), saved=root._savedConfig;
+        setAgentConfigFields(root,saved.model,saved.effort);
+        root._configConflict=false;
+        $('[name=agent_continue]',root).checked=false; $('[name=agent_continuation]',root).value='';
+        syncAgentContinuation();updateAgentConfigActions(root);return;
+      }
       const saveAgentConfig = event.target.closest('#save-agent-config');
       if (saveAgentConfig) {
         const root = $('#agent-config'), model = $('[name=agent_model]', root);
         const session = root._configurationSession,project=state.selectedProject,agent=selectedAgent,agentRevision=agentRequest;
         if (![...root.querySelectorAll('input,select,textarea')].every(control=>control.reportValidity())) return;
-        if (root.dataset.configurationBlocked === 'true') return;
-        root.dataset.saving = 'true'; saveAgentConfig.disabled = true;
+        if (saveAgentConfig.disabled) return;
+        const current=()=>project===state.selectedProject && agent===selectedAgent && agentRevision===agentRequest && session===root._configurationSession && root.contains(saveAgentConfig);
+        root._configWriteEpoch=(root._configWriteEpoch||0)+1;
+        root.dataset.saving='true';updateAgentConfigActions(root);
+        let reload=false;
         try {
           const checkbox = $('[name=agent_continue]', root), text = $('[name=agent_continuation]', root), draft = text.value;
-          const request = {id:selectedAgent, model:model.value === '__custom__' ? customModel($('[name=agent_custom_model]',root).value) : model.value, effort:$('[name=agent_effort]',root).value};
+          const request = {id:selectedAgent, if_config:{...root._savedConfig}, model:model.value === '__custom__' ? customModel($('[name=agent_custom_model]',root).value) : model.value, effort:$('[name=agent_effort]',root).value};
           if (checkbox.checked) {
             if (root.dataset.continuationAllowed !== 'true') throw new Error('Continuation requires a working agent that is not finishing with done.');
             if (!draft.trim()) throw new Error('Enter a continuation instruction.');
@@ -4520,13 +4587,21 @@
           const save = body => api(path, {method:'POST',body:JSON.stringify(body)});
           try { await save(request); }
           catch (error) {
-            if (project!==state.selectedProject||agent!==selectedAgent||agentRevision!==agentRequest||session!==root._configurationSession||error.status !== 409 || !error.message.startsWith('Previous crashes for ') || !confirm(`${error.message}\n\nHave you reviewed these failures and want to acknowledge them?`)) throw error;
+            if (!current() || error.status !== 409 || !error.message.startsWith('Previous crashes for ') || !confirm(`${error.message}\n\nHave you reviewed these failures and want to acknowledge them?`)) throw error;
             await save({...request, ack_crashes:true});
           }
+          if (!current()) return;
+          root._savedConfig={model:request.model,effort:request.effort};
           if (request.continuation && text.value === draft) { checkbox.checked = false; text.value = ''; syncAgentContinuation(); }
-          toast(request.continuation ? 'Configuration saved; one continuation queued' : 'Model and effort saved'); await refresh();
-        } catch (error) { toast(error.message, true); }
-        finally { if (root._configurationSession === session) root.dataset.saving = 'false'; saveAgentConfig.disabled = root.dataset.configurationBlocked === 'true'; }
+          toast(request.continuation ? 'Configuration saved; one continuation queued' : 'Model and effort saved'); reload=true;
+        } catch (error) {
+          if (!current()) return;
+          if (error.status===409 && error.message.startsWith('Agent configuration changed elsewhere')) {root._configConflict=true;reload=true;}
+          toast(error.message,true);
+        } finally {
+          if (current()) {root.dataset.saving='false'; root._configWriteEpoch++; updateAgentConfigActions(root);}
+        }
+        if (reload) await refresh();
         return;
       }
       const open = event.target.closest('[data-open]');
@@ -4866,12 +4941,17 @@
       if (retry && ['retry_custom_source', 'retry_custom_model'].includes(event.target.name)) syncRetryChoices(retry);
       if (event.target.id !== 'config-select') updateSettingsDirty();
     });
-    $('#agent-config').addEventListener('change', event => {
-      if (event.target.name === 'agent_continue') { syncAgentContinuation(); return; }
-      const root = $('#agent-config'), model = $('[name=agent_model]', root);
-      showCustom(model, $('[data-agent-custom-model]', root));
-      const effort = $('[name=agent_effort]', root), values = providerEfforts(root.dataset.harness, model.value);
-      effort.innerHTML = options(values, values.includes(effort.value) ? effort.value : 'medium');
+    $('#agent-config').addEventListener('input',event=>updateAgentConfigActions(event.currentTarget));
+    $('#agent-config').addEventListener('change',event=>{
+      const root=event.currentTarget;
+      if (event.target.name==='agent_continue') syncAgentContinuation();
+      if (event.target.name==='agent_model' || event.target.name==='agent_custom_model') {
+        const model=$('[name=agent_model]',root);
+        showCustom(model,$('[data-agent-custom-model]',root));
+        const effort=$('[name=agent_effort]',root), values=agentEfforts(root,agentConfigDraft(root).model);
+        setHTML(effort,options(values,values.includes(effort.value)?effort.value:'medium'));
+      }
+      updateAgentConfigActions(root);
     });
     function discardSettings() { return !state.editor?.dirty || confirm('Discard unsaved settings?'); }
     function setLaunchChoices() {
@@ -5332,6 +5412,7 @@
     }
     function setSettingsControls() {
       const busy = state.saving, loading = !!state.configLoading, readOnly = state.editor?.config === 'default';
+      $('.settings-panel').classList.toggle('save-pending',!!(busy || state.editor?.dirty || state.editor?.pending));
       setText($('#settings-save-state'), busy ? 'Saving…' : loading ? 'Loading configuration…' : state.editor?.dirty ? 'Unsaved changes' : state.editor?.pending ? 'Selection not applied' : readOnly ? 'Default · read-only' : 'All changes saved');
       $('#settings-form').setAttribute('aria-busy', String(busy || loading));
       $('#settings-form').querySelectorAll('input, select, textarea, button').forEach(el => el.disabled = el.getAttribute('role')==='tab' ? false : busy || (loading && el.id !== 'config-select' && el.dataset.more !== 'configs') || (readOnly && !el.dataset.more && !['config-select','save-config-as'].includes(el.id)));
@@ -5393,9 +5474,12 @@
       if (!serverSettings.value||serverSettings.saving||serverSettings.loading||!serverSettings.dirty||serverSettings.conflict||!event.currentTarget.reportValidity()) return;
       const next=serverSettingsDraft();serverSettings.saving=true;serverSettings.error=null;renderServerSettings();
       try {
-        const value=await api('/global-settings',{method:'PUT',body:JSON.stringify({settings:next})});
+        const value=await api('/global-settings',{method:'PUT',body:JSON.stringify({settings:next,if_settings:serverSettings.value})});
         Object.assign(serverSettings,{value,dirty:false,conflict:false,revision:null});
-      } catch (error) {serverSettings.error=error.message;}
+      } catch (error) {
+        if (error.status===409) serverSettings.conflict=true;
+        else serverSettings.error=error.message;
+      }
       finally {serverSettings.saving=false;renderServerSettings();}
     });
     $('#settings-form').addEventListener('submit', async event => {

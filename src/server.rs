@@ -555,7 +555,7 @@ fn validate_request(method: &str, p: &[&str], q: &Query, b: &Value) -> R<()> {
             ("", "project", RECORD)
         }
         ("GET", ["global-settings"]) => ("", "", RECORD),
-        ("PUT", ["global-settings"]) => ("settings via", "", ""),
+        ("PUT", ["global-settings"]) => ("settings if_settings via", "", ""),
         ("GET", ["storage"]) => ("", "project", ""),
         ("GET", ["projects"]) if q.get("path").is_some() => ("", "path", RECORD),
         ("GET", ["projects"] | ["configs"] | ["notices", _]) => ("", "", PAGE),
@@ -616,7 +616,11 @@ fn validate_request(method: &str, p: &[&str], q: &Query, b: &Value) -> R<()> {
             "project viewer agents states lifecycle status_text messages thread after limit max_bytes lock global",
             "",
         ),
-        ("POST", ["agent-config"]) => ("id agent model effort continuation ack_crashes", "", ""),
+        ("POST", ["agent-config"]) => (
+            "id agent model effort continuation ack_crashes if_config",
+            "",
+            "",
+        ),
         ("POST", ["projects"]) => ("path via", "", ""),
         (
             "POST",
@@ -793,7 +797,7 @@ fn validate_body_value(method: &str, p: &[&str], key: &str, value: &Value) -> R<
                 })
         }
         "agents" | "states" | "usage" => return Ok(()), // Parsed by wait_options before application calls.
-        "settings" | "custom" => value.is_object(),
+        "settings" | "custom" | "if_settings" | "if_config" => value.is_object(),
         _ => value.as_str().is_some_and(|text| {
             !(matches!(key, "harness" | "model" | "effort" | "continuation")
                 || (key == "name" && method == "PUT" && matches!(p, ["configs", _])))
@@ -949,22 +953,9 @@ fn route(app: &Arc<App>, method: &str, p: &[&str], q: &Query, b: &Value) -> R<Re
         ("GET", ["assets", "markdown-NOTICES.txt"]) => Reply::Text(MARKDOWN_NOTICES),
         ("GET", ["models"]) => Reply::Text(crate::app::MODELS),
         ("POST", ["agent-config"]) => {
-            app.configure_agent(
-                int(b, "id")?,
-                opt_int(b, "agent").unwrap_or(0),
-                opt_text(b, "model").as_deref(),
-                opt_text(b, "effort").as_deref(),
-                if b["continuation"].is_null() {
-                    None
-                } else {
-                    Some(
-                        b["continuation"]
-                            .as_str()
-                            .ok_or_else(|| bad("continuation must be text"))?,
-                    )
-                },
-                b["ack_crashes"].as_bool().unwrap_or(false),
-            )?;
+            let edit = serde_json::from_value(b.clone())
+                .map_err(|e| bad(format!("invalid agent configuration: {e}")))?;
+            app.apply_agent_config(int(b, "id")?, opt_int(b, "agent").unwrap_or(0), edit)?;
             J(json!({}))
         }
         ("GET", ["overview"]) => J(record(
@@ -977,7 +968,16 @@ fn route(app: &Arc<App>, method: &str, p: &[&str], q: &Query, b: &Value) -> R<Re
         ("PUT", ["global-settings"]) => {
             let settings = serde_json::from_value::<GlobalSettings>(b["settings"].clone())
                 .map_err(|e| bad(format!("invalid global settings: {e}")))?;
-            J(json!(app.put_global_settings(settings, &user(b))?))
+            let expected = b
+                .get("if_settings")
+                .map(|v| serde_json::from_value(v.clone()))
+                .transpose()
+                .map_err(|e| bad(format!("invalid expected global settings: {e}")))?;
+            J(json!(app.put_global_settings(
+                settings,
+                expected,
+                &user(b)
+            )?))
         }
         ("GET", ["catalog"]) => {
             J(json!({ "claude": catalog("claude"), "codex": catalog("codex") }))

@@ -196,6 +196,7 @@ test('generic import and cleanup warnings remain visible once',async()=>fixture(
   await page.evaluate(()=>{response=(endpoint,body)=>endpoint.endsWith('/import')?{imported:true,workers_started:0,warning:'Server is closing; refresh later.'}:body.confirm?{removed:true,warning:'Cleanup warning.'}:{preview:true,project:'00000000-0000-4000-8000-000000000001',category:body.category,files:1,bytes:512};});
   await page.getByRole('button',{name:'Import inspected archive',exact:true}).click();await settled(page,'Server is closing; refresh later.');
   await page.getByRole('button',{name:'Preview cleanup',exact:true}).click();await settled(page,'Cleanup preview ready');
+  assert.match(await page.locator('fieldset').filter({hasText:'Clean captured files'}).innerText(),/asked to confirm.*manual recovery or deletion/s);
   await page.getByRole('button',{name:'Move captured files to trash',exact:true}).click();await settled(page,'Cleanup warning.');
   const text=await page.locator('#host > section > [role=status]').textContent();assert.equal(text.split('Cleanup warning.').length-1,1);
 }));
@@ -214,6 +215,10 @@ test('stale inspection results never attach to another project and drafts surviv
 test('cleanup previews are nonmutating and confirmation applies only to their captured project and category',async()=>fixture(async page=>{
   await open(page);await page.getByRole('button',{name:'Preview cleanup',exact:true}).click();await settled(page,'Cleanup preview ready');
   assert.deepEqual(await page.evaluate(()=>calls[0]),{endpoint:`/projects/${A}/cleanup`,body:{category:'logs',permanent:false,confirm:false},global:true});
+  await page.evaluate(()=>confirmResult=false);
+  await page.getByRole('button',{name:'Move captured files to trash',exact:true}).click();await settled(page,'Cleanup canceled');
+  assert.equal(await page.evaluate(()=>calls.length),1,'cancel leaves the preview as the only request');
+  await page.evaluate(()=>confirmResult=true);
   await page.getByRole('button',{name:'Move captured files to trash',exact:true}).click();await settled(page,'Captured files moved');
   assert.deepEqual(await page.evaluate(()=>calls[1]),{endpoint:`/projects/${A}/cleanup`,body:{category:'logs',permanent:false,confirm:true},global:true});
   assert.equal(await page.evaluate(()=>changed),1);assert.equal(await page.getByRole('button',{name:'Move captured files to trash',exact:true}).isDisabled(),true);
@@ -228,6 +233,17 @@ test('changing cleanup category or permanence requires a new preview',async()=>f
   await page.getByLabel('Captured files',{exact:true}).selectOption('native');
   assert.equal(await page.getByRole('button',{name:'Permanently delete captured files',exact:true}).isDisabled(),true);
   assert.equal(await page.evaluate(()=>calls.every(call=>call.body.confirm===false)),true);
+}));
+
+test('an empty cleanup preview leaves only preview available for the selected category',async()=>fixture(async page=>{
+  await open(page);
+  await page.evaluate(project=>{response=(_,body)=>({preview:true,project,category:body.category,files:0,bytes:0});},A);
+  for (const permanent of [false,true]) {
+    await page.getByLabel('Delete permanently instead of moving to trash',{exact:true}).setChecked(permanent);
+    await page.getByRole('button',{name:'Preview cleanup',exact:true}).click();await settled(page,'Cleanup preview ready');
+    assert.equal(await page.getByText('No captured files in this category.',{exact:true}).isVisible(),true);
+    assert.equal(await page.getByRole('button',{name:permanent?'Permanently delete captured files':'Move captured files to trash',exact:true}).isDisabled(),true);
+  }
 }));
 
 test('an uncertain import is not automatically retried and requires a fresh inspection',async()=>fixture(async page=>{

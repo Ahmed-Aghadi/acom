@@ -329,7 +329,10 @@ async function fixture(run) {
     if(req.method==='GET' && pathname==='/catalog') return send(bounded(catalog,params));
     if(pathname==='/global-settings') {
       if(data.globalSettingsError)return send({status:503,error:data.globalSettingsError});
-      if(req.method==='PUT')data.globalSettings=body.settings;
+      if(req.method==='PUT'){
+        if(body.if_settings&&Object.keys(data.globalSettings).some(key=>data.globalSettings[key]!==body.if_settings[key]))return send({status:409,error:'Server settings changed elsewhere.'});
+        data.globalSettings=body.settings;
+      }
       return send(data.globalSettings);
     }
     if(req.method==='GET' && pathname==='/storage') {
@@ -452,6 +455,7 @@ async function fixture(run) {
       }
       if (data.agentConfigDelay) await new Promise(resolve => setTimeout(resolve, data.agentConfigDelay));
       const agent = agentFor(body.id);
+      if (body.if_config && (agent.model!==body.if_config.model || agent.effort!==body.if_config.effort)) return send({status:409,error:'Agent configuration changed elsewhere. Review the saved model and effort before applying.'});
       if (body.model != null) agent.model = body.model;
       if (body.effort != null) agent.effort = body.effort;
       if (typeof body.continuation === 'string') agent.continuation = {text:body.continuation,blocked:null};
@@ -715,7 +719,7 @@ test('global server settings are independent of Default, project selection and p
   assert.equal(await sampling.inputValue(),'3');
   await save.click();await page.waitForFunction(()=>!serverSettings.saving&&!serverSettings.dirty);
   assert.deepEqual(data.globalSettings,{usage_poll_secs:45,metrics_sample_secs:3});
-  assert.deepEqual(data.requests,[{url:'/global-settings',method:'PUT',body:{settings:{usage_poll_secs:45,metrics_sample_secs:3}}}]);
+  assert.deepEqual(data.requests,[{url:'/global-settings',method:'PUT',body:{if_settings:{usage_poll_secs:120,metrics_sample_secs:5},settings:{usage_poll_secs:45,metrics_sample_secs:3}}}]);
   assert.equal(Object.hasOwn(data.settings,'usage_poll_secs'),false);
   assert.equal(await save.isDisabled(),true);
   await usage.fill('60');await usage.fill('45');assert.equal(await save.isDisabled(),true,'reverting a draft disables Save');
@@ -780,6 +784,24 @@ test('restoring browser defaults applies immediately and preserves other browser
   assert.equal(await usage.inputValue(),'45');assert.equal(data.requests.length,0);
   assert.equal(await page.evaluate(()=>localStorage.getItem('acom:thread-sort')),'title');
   await reloadPage(page);assert.equal(await restore.isDisabled(),true);
+}));
+
+test('server settings refuse another tab’s stale draft between polls',async()=>fixture(async(page,data)=>{
+  const other=await page.context().newPage();
+  try {
+    await manualPolling(page);await reloadPage(page);await manualPolling(other);await other.goto(page.url());
+    for(const tab of [page,other]) {
+      await tab.locator('[data-page=application]').click();await tab.waitForFunction(()=>serverSettings.value&&!serverSettings.loading);
+    }
+    await page.locator('[name=usage_poll_secs]').fill('45');await other.locator('[name=metrics_sample_secs]').fill('15');
+    await page.locator('[form=server-settings-form]').click();await page.waitForFunction(()=>!serverSettings.saving);
+    await other.locator('[form=server-settings-form]').click();await other.waitForFunction(()=>serverSettings.conflict);
+    assert.deepEqual(data.globalSettings,{usage_poll_secs:45,metrics_sample_secs:5});
+    assert.equal(await other.locator('[name=metrics_sample_secs]').inputValue(),'15');
+    assert.equal(await other.locator('[form=server-settings-form]').isDisabled(),true);
+    await other.getByRole('button',{name:'Discard changes'}).click();await other.waitForFunction(()=>!serverSettings.loading);
+    assert.equal(await other.locator('[name=usage_poll_secs]').inputValue(),'45');
+  } finally {await other.close();}
 }));
 
 test('global settings detect external edits without replacing a draft or accepting a stale overwrite',async()=>fixture(async(page,data)=>{
@@ -2821,6 +2843,7 @@ test('thread directory failures distinguish unavailable data from saved rows and
   const mine=url=>url.pathname.endsWith('/threads')&&url.searchParams.get('category')==='mine';
   await page.route(mine,fail); await page.locator('[data-thread-filter=mine]').click();
   await status.getByText(/Showing the last available list/).waitFor();
+  assert.equal(await status.evaluate(el=>el.scrollWidth<=el.clientWidth),true,'the complete retry explanation fits the directory column');
   assert.equal(await list.locator('[data-thread]').count(),1); assert.equal(await list.getAttribute('aria-busy'),'false');
   await page.unroute(mine,fail); await page.evaluate(()=>refresh());
   assert.equal(await status.innerText(),''); assert.equal(await list.getAttribute('aria-busy'),'false');
@@ -3451,6 +3474,9 @@ test('open details update status and logs, preserve history scroll and recover f
   data.delays = {};
   data.detailFailure = true;
   await page.waitForFunction(() => document.querySelector('#agent-detail-status').textContent.includes('Updates unavailable'));
+  const viewport=page.viewportSize();await page.setViewportSize({width:320,height:800});
+  assert.equal(await page.locator('#agent-detail-status').evaluate(el=>el.scrollWidth<=el.clientWidth),true,'the failure and retry message wrap on a phone');
+  await page.setViewportSize(viewport);
   assert.match(await page.locator('#agent-log').textContent(), /<img/);
   data.detailFailure = false; data.agentLogs[1].push('Recovered');
   await page.waitForFunction(() => document.querySelector('#agent-log').textContent.endsWith('Recovered'));
@@ -3709,7 +3735,7 @@ test('agent details preserve model drafts while polling and save provider-fixed 
   assert.equal(await config.locator('[name=agent_model]').inputValue(), 'gpt-6-luna');
   await (await visibleControl(page,config.locator('#save-agent-config'))).click();
   await page.waitForFunction(() => document.querySelector('#toast').textContent === 'Model and effort saved');
-  assert.deepEqual(data.requests.at(-1), {url:'/agent-config',method:'POST',body:{id:1,model:'gpt-6-luna',effort:'max'}});
+  assert.deepEqual(data.requests.at(-1), {url:'/agent-config',method:'POST',body:{id:1,if_config:{model:'gpt-6.1-sol',effort:'ultra'},model:'gpt-6-luna',effort:'max'}});
   assert.equal(data.agents[0].state, 'working');
   assert.equal(data.agents[0].harness, 'codex');
   assert.equal(await config.locator('select option[value="claude-sonnet-5-5"]').count(), 0);
@@ -3718,6 +3744,38 @@ test('agent details preserve model drafts while polling and save provider-fixed 
   await page.locator('#agent-dialog [data-close=agent-dialog]').click();
   assert.equal(await page.locator('#agent-dialog').isVisible(), false);
   assert.equal(data.requests.length, writes, 'close ignores an empty custom-model draft');
+}));
+
+test('next-turn config follows untouched fields, preserves drafts and rejects stale saves',async()=>fixture(async(page,data)=>{
+  const agent={id:1,project:projectId(1),name:'Worker',state:'working',harness:'codex',model:'gpt-6.1-sol',effort:'medium'};
+  data.agents=[agent];await manualPolling(page);await reloadPage(page);await page.locator('[data-action=details]').click();
+  const save=await visibleControl(page,'#save-agent-config'), effort=page.locator('[name=agent_effort]'), model=page.locator('[name=agent_model]');
+  assert.equal(await save.isDisabled(),true);
+  agent.effort='high';await page.evaluate(()=>refreshAgentDetails());
+  assert.equal(await effort.inputValue(),'high');assert.equal(await save.isDisabled(),true);
+  await effort.selectOption('low');agent.model='gpt-6-luna';await page.evaluate(()=>refreshAgentDetails());
+  assert.equal(await model.inputValue(),'gpt-6-luna');assert.equal(await effort.inputValue(),'low');
+  agent.effort='medium';await save.click();
+  await page.waitForFunction(()=>document.querySelector('#agent-config-status').textContent.includes('changed elsewhere'));
+  assert.equal(await save.isDisabled(),true);assert.equal(agent.effort,'medium');assert.equal(await effort.inputValue(),'low');
+  await page.waitForFunction(()=>document.querySelector('#agent-config-status').textContent.includes('gpt-6-luna, medium'));
+  await page.locator('#discard-agent-config').click();assert.equal(await effort.inputValue(),'medium');assert.equal(await save.isDisabled(),true);
+  await effort.selectOption('max');agent.effort='high';await page.evaluate(()=>refreshAgentDetails());
+  assert.equal(await save.isDisabled(),true);assert.equal(await effort.inputValue(),'max');
+  await page.locator('#discard-agent-config').click();assert.equal(await effort.inputValue(),'high');
+  assert.equal(data.requests.length,1,'only the guarded, rejected save was attempted');
+}));
+
+test('mobile project settings keep the save action on screen while changes are pending',async()=>fixture(async(page,data)=>{
+  data.projects[0].config=data.configs[1].id;
+  await manualPolling(page);await page.setViewportSize({width:375,height:800});await reloadPage(page);
+  const effort=await visibleControl(page,'#settings-form [data-harness=codex] [name=effort]');
+  const original=await effort.inputValue(), choice=await effort.evaluate(el=>[...el.options].find(o=>!o.disabled&&o.value!==el.value).value);
+  await effort.selectOption(choice);await effort.evaluate(el=>el.scrollIntoView({block:'center'}));
+  const save=page.locator('[form=settings-form]');
+  assert.equal(await save.isEnabled(),true);
+  assert.equal(await save.evaluate(el=>{const b=el.getBoundingClientRect();return b.top>=0&&b.bottom<=innerHeight&&el.contains(document.elementFromPoint(b.left+b.width/2,b.top+b.height/2));}),true);
+  await effort.selectOption(original);assert.equal(await save.isDisabled(),true);
 }));
 
 test('details distinguish the actual running configuration from next-turn choices without clearing selections', async () => fixture(async (page, data) => {
@@ -3760,8 +3818,8 @@ test('continuation is an explicit working-agent opt-in and its pending instructi
   assert.match(await config.textContent(), /alone does not start a turn/);
   await (await visibleControl(page,config.locator('[name=agent_continue]'))).check();
   await (await visibleControl(page,config.locator('[name=agent_continuation]'))).fill('   ');
-  await (await visibleControl(page,config.locator('#save-agent-config'))).click();
-  await page.waitForFunction(() => document.querySelector('#toast').textContent === 'Enter a continuation instruction.');
+  assert.equal(await config.locator('#save-agent-config').isDisabled(),true);
+  assert.match(await config.locator('#agent-config-status').textContent(),/Enter a continuation instruction/);
   assert.equal(data.requests.length, 0);
   await (await visibleControl(page,config.locator('[name=agent_continuation]'))).fill(' Continue <review> & finish ');
   await page.evaluate(() => refresh());
@@ -3769,7 +3827,7 @@ test('continuation is an explicit working-agent opt-in and its pending instructi
   assert.equal(await config.locator('[name=agent_continuation]').inputValue(), ' Continue <review> & finish ');
   await (await visibleControl(page,config.locator('#save-agent-config'))).click();
   await (await visibleControl(page,'dt[data-key=continuation]')).waitFor();
-  assert.deepEqual(data.requests.at(-1).body, {id:1,model:'gpt-6.1-sol',effort:'medium',continuation:'Continue <review> & finish'});
+  assert.deepEqual(data.requests.at(-1).body, {id:1,if_config:{model:'gpt-6.1-sol',effort:'medium'},model:'gpt-6.1-sol',effort:'medium',continuation:'Continue <review> & finish'});
   assert.equal(await config.locator('[name=agent_continue]').isChecked(), false);
   const pending = page.locator('dt[data-key=continuation] + dd');
   assert.match(await pending.textContent(), /Continue <review> & finish.*One turn after/);
@@ -3810,8 +3868,8 @@ test('a delayed configuration save keeps newer continuation drafts and rejects c
   data.agents[0].state = 'idle';
   await page.evaluate(() => refresh());
   const writes = data.requests.length;
-  await (await visibleControl(page,config.locator('#save-agent-config'))).click();
-  await page.waitForFunction(() => document.querySelector('#toast').textContent.includes('Continuation requires a working agent'));
+  assert.equal(await config.locator('#save-agent-config').isDisabled(),true);
+  assert.match(await config.locator('#agent-config-status').textContent(),/Continuation requires an unfinished working turn/);
   assert.equal(data.requests.length, writes);
   assert.equal(await config.locator('[name=agent_continuation]').inputValue(), 'Newer instruction draft');
   await (await visibleControl(page,config.locator('[name=agent_continue]'))).uncheck();
@@ -3851,6 +3909,7 @@ test('configure errors outside the specific HTTP409 prior-crash warning never pr
   await reloadPage(page); await page.locator('[data-action=details]').click();
   const config = page.locator('#agent-config');
   await (await visibleControl(page,config.locator('#save-agent-config'))).waitFor();
+  await config.locator('[name=agent_effort]').selectOption('high');
   let confirmations = 0;
   page.on('dialog', dialog => { confirmations++; dialog.dismiss(); });
   for (const error of [{status:409,message:'Usage limit: confirm after reset'}, {status:500,message:'Previous crashes for gpt-6-luna: unavailable history'}]) {

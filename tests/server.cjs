@@ -232,6 +232,37 @@ test('CLI paths and agent details use caller context; negative API actors cannot
     assert.equal((await api('GET','/agents')).length,2);
     assert.equal((await api('GET','/threads')).length,1);
     assert.equal((await api('GET','/agents/1')).effort,'medium');
+    await t.test('preview leaves output logs in place and confirmed cleanup reports the recoverable batch',async()=>{
+      const logs=path.join(projectHome(home,a.id),'logs'),log=path.join(logs,'3.txt');
+      fs.mkdirSync(logs,{recursive:true});fs.writeFileSync(log,'fixture log',{flag:'wx'});
+      const cleanup=(confirm,permanent=false)=>api('POST',`/projects/${a.id}/cleanup`,{category:'logs',confirm,permanent});
+      assert.ok((await cleanup(false)).files>=1);assert.equal(fs.readFileSync(log,'utf8'),'fixture log');
+      const moved=await cleanup(true);const batch=moved.recoverable_at;
+      assert.equal(path.dirname(batch),path.join(home,'trash'));
+      assert.equal(fs.existsSync(log),false);
+      const retained=path.join(batch,'3.txt');assert.equal(fs.readFileSync(retained,'utf8'),'fixture log');
+      fs.copyFileSync(retained,log,fs.constants.COPYFILE_EXCL);
+      assert.equal((await cleanup(true,true)).deleted,true);
+      assert.equal(fs.existsSync(log),false);
+      assert.equal(fs.readFileSync(retained,'utf8'),'fixture log','a new permanent cleanup preserves earlier trash batches');
+    });
+    await t.test('conditional settings writes reject stale or malformed snapshots before making changes',async()=>{
+      const intervals=await api('GET','/global-settings'), next={...intervals,usage_poll_secs:45};
+      await api('PUT','/global-settings',{settings:next,if_settings:intervals});
+      await api('PUT','/global-settings',{settings:{...intervals,metrics_sample_secs:15},if_settings:intervals},409);
+      for(const invalid of [null,{}, {...next,unknown:1}, {...next,usage_poll_secs:0}])
+        await api('PUT','/global-settings',{settings:intervals,if_settings:invalid},400);
+      assert.deepEqual(await api('GET','/global-settings'),next);
+      await api('PUT','/global-settings',{settings:intervals,if_settings:next});
+
+      const saved={model:'gpt-6-sol',effort:'medium'}, newer={...saved,effort:'high'};
+      await api('POST','/agent-config',{id:1,...newer,if_config:saved});
+      await api('POST','/agent-config',{id:1,...saved,if_config:saved},409);
+      for(const invalid of [null, {model:saved.model}, {...newer,unknown:true}, {...newer,effort:' '}])
+        await api('POST','/agent-config',{id:1,...saved,if_config:invalid},400);
+      assert.equal((await api('GET','/agents/1')).effort,'high');
+      await api('POST','/agent-config',{id:1,...saved,if_config:newer});
+    });
     await t.test('server validates request boundaries before business-state changes',async()=>{
       await api('POST',`/threads/${thread.id}/members`,{members:['1']});
       assert.ok((await api('POST',`/threads/${thread.id}/members`,{members:[3]})).members.includes(3),'numeric member IDs remain valid selectors');

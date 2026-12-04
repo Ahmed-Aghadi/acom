@@ -59,11 +59,22 @@ impl App {
         self.lock().global_settings()
     }
 
-    pub fn put_global_settings(&self, settings: GlobalSettings, by: &str) -> R<GlobalSettings> {
+    pub fn put_global_settings(
+        &self,
+        settings: GlobalSettings,
+        expected: Option<GlobalSettings>,
+        by: &str,
+    ) -> R<GlobalSettings> {
         settings.check()?;
+        if let Some(expected) = &expected {
+            expected.check()?;
+        }
         let mut st = self.lock();
         st.atomic(|st| {
             let previous = st.global_settings()?;
+            if expected.as_ref().is_some_and(|value| value != &previous) {
+                return Err(conflict("Server settings changed elsewhere. Discard your changes to load the saved values."));
+            }
             if previous == settings {
                 return Ok(());
             }
@@ -177,7 +188,7 @@ mod tests {
         let app = home.open();
         assert_eq!(app.global_settings().unwrap(), GlobalSettings::default());
         let initial_changes = app.lock().db.total_changes();
-        app.put_global_settings(GlobalSettings::default(), "user")
+        app.put_global_settings(GlobalSettings::default(), None, "user")
             .unwrap();
         assert_eq!(app.lock().db.total_changes(), initial_changes);
         let saved = GlobalSettings {
@@ -185,11 +196,13 @@ mod tests {
             metrics_sample_secs: 2,
         };
         assert_eq!(
-            app.put_global_settings(saved.clone(), "user").unwrap(),
+            app.put_global_settings(saved.clone(), None, "user")
+                .unwrap(),
             saved
         );
         let changed = app.lock().db.total_changes();
-        app.put_global_settings(saved.clone(), "user").unwrap();
+        app.put_global_settings(saved.clone(), None, "user")
+            .unwrap();
         assert_eq!(app.lock().db.total_changes(), changed);
         assert_eq!(
             app.lock()
@@ -240,7 +253,12 @@ mod tests {
                 metrics_sample_secs: 3601,
             },
         ] {
-            assert_eq!(app.put_global_settings(invalid, "user").unwrap_err().0, 400);
+            assert_eq!(
+                app.put_global_settings(invalid, None, "user")
+                    .unwrap_err()
+                    .0,
+                400
+            );
             assert_eq!(app.global_settings().unwrap(), GlobalSettings::default());
             assert_eq!(checks(&app), before);
             assert_eq!(app.lock().db.total_changes(), changes);
@@ -265,6 +283,7 @@ mod tests {
                 usage_poll_secs: 3600,
                 metrics_sample_secs: 5,
             },
+            None,
             "user",
         )
         .unwrap();
@@ -292,6 +311,7 @@ mod tests {
                     usage_poll_secs: 300,
                     metrics_sample_secs: 2,
                 },
+                None,
                 "user",
             )
             .unwrap_err();
@@ -328,6 +348,7 @@ mod tests {
                         usage_poll_secs: interval,
                         metrics_sample_secs: 5,
                     },
+                    None,
                     "user",
                 )
                 .unwrap();
@@ -386,6 +407,7 @@ mod tests {
                     usage_poll_secs: 3600,
                     metrics_sample_secs: 5,
                 },
+                None,
                 "user",
             )
             .unwrap();
