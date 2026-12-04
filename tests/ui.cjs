@@ -1476,7 +1476,7 @@ test('thread creation resets the form and opens a working composer', async () =>
   await page.locator('#message-form').waitFor();
   assert.equal(await page.locator('#thread-form [name=title]').inputValue(), '');
   assert.deepEqual(data.threads[0].members, [0, '1', 'group:review']);
-  await page.locator('#message-form textarea').fill('Check the fix');
+  await page.keyboard.type('Check the fix');
   await page.locator('#message-form button').click();
   await page.locator('[data-message] .message-text').waitFor();
   assert.equal(await page.locator('.message-text').textContent(), 'Check the fix');
@@ -2644,6 +2644,10 @@ test('an exact message ID absent from the current thread offers an explicit proj
   assert.equal(await page.locator('#message-form textarea').inputValue(),'Keep this draft');assert.equal(data.requests.length,0);
   await page.locator('[data-message-result="83"]').click();await page.locator('#messages [data-message="83"].message-target').waitFor();
   assert.equal(await page.evaluate(()=>state.selectedThread),2);assert.equal(data.reads[2],undefined,'opening historical context still does not acknowledge messages');
+  const input=page.locator('#message-form textarea');
+  assert.equal(await input.evaluate(el=>el===document.activeElement),false,'a search result opens for reading');
+  await page.locator('[data-thread="2"]').click();
+  assert.equal(await input.evaluate(el=>el===document.activeElement),true,'selecting the thread explicitly allows typing');
 }));
 
 test('reopening message search with a different scope clears results and cursors rather than relabeling old matches',async()=>fixture(async(page,data)=>{
@@ -2777,7 +2781,8 @@ test('an oversized exact search target hydrates losslessly before copying withou
 test('persisted message IDs, copy references and deep links remain distinct from raw message copying and local send IDs',async()=>fixture(async(page,data)=>{
   const source='**Original markdown**\nExact trailing spaces.  ';
   data.threads=[conversation([incoming(1,source)])];data.reads[1]=1;
-  await manualPolling(page);await reloadPage(page);await page.context().grantPermissions(['clipboard-read','clipboard-write']);
+  await manualPolling(page);await reloadPage(page);
+  await page.context().grantPermissions(browserName==='webkit'?['clipboard-read']:['clipboard-read','clipboard-write']);
   await page.locator('[data-page=threads]').click();await page.locator('[data-thread="1"]').click();
   assert.match(await page.locator('[data-message="1"] [data-message-id]').textContent(),/#1/);
   await page.locator('[data-copy-message="1"]').click();
@@ -2792,7 +2797,9 @@ test('persisted message IDs, copy references and deep links remain distinct from
   const pending=page.locator('[data-pending-message]');await pending.waitFor();
   assert.equal(await pending.locator('[data-message-id],[data-copy-message-reference],[data-copy-message-link],[data-message-details]').count(),0,'local attempt IDs are never exposed as persisted references');
   held.release();await held.remove();await page.locator('[data-message="2"] [data-message-id]').waitFor();
+  await page.waitForFunction(()=>!refreshPending && !threadLoading);
   await page.goto(link);await page.waitForFunction(()=>state.selectedThread===1&&document.querySelector('#messages [data-message="1"].message-target'));
+  assert.equal(await page.locator('#message-form textarea').evaluate(el=>el===document.activeElement),false,'a link to a specific message opens for reading');
   assert.equal(await page.locator('#page-threads').evaluate(node=>node.classList.contains('active')),true);
   assert.match(await page.locator('#messages [data-message="1"] .message-text').textContent(),/Original markdown\nExact trailing spaces\./);
 }));
@@ -6435,6 +6442,7 @@ test('workspace mobile Back preserves the selected conversation and draft withou
     return button && button.getBoundingClientRect().top>=0 && button.getBoundingClientRect().bottom<=innerHeight;
   });
   assert.ok(await page.locator('#messages').evaluate(el=>el.clientHeight>=100),'the mobile conversation leaves useful reading space above the composer');
+  assert.equal(await page.locator('#message-form textarea').evaluate(el=>el===document.activeElement),true);
   await page.waitForFunction(()=>document.querySelector('#thread-unread').hidden);
   assert.equal(data.reads[1],30);
   await page.locator('#message-form textarea').fill('Keep this mobile draft');
@@ -6486,7 +6494,9 @@ test('workspace composer keeps Enter as a newline and submits validated messages
   await manualPolling(page); await reloadPage(page); await page.locator('[data-page=threads]').click();
   await page.locator('[data-thread="1"]').click();
   const composer=page.locator('#message-form textarea');
-  await composer.fill('First line');
+  await composer.waitFor();
+  await page.keyboard.type('First line');
+  assert.equal(await composer.inputValue(),'First line');
   await composer.press('End'); await composer.press('Enter'); await composer.press('A');
   assert.equal(await composer.inputValue(),'First line\nA');
   assert.equal(data.requests.length,0);
@@ -8509,7 +8519,7 @@ test('historical message receipts update without jumping to latest or revealing 
   const first={...incoming(1),receipts:{total:2,notified:1,fetched:0,both:0}};
   data.threads=[conversation([first,incoming(2)],{receipts_revision:'1'})];data.reads[1]=2;
   data.recipientRows={1:[{id:2,name:'First recipient',mark:'new'}],2:[]};
-  await manualPolling(page);await reloadPage(page);await page.evaluate(()=>openThreadReference(1,1));
+  await manualPolling(page);await reloadPage(page);await page.evaluate(()=>openThreadReference(1,{message:1}));
   const original=page.locator('[data-message-receipts="1"]');
   await original.waitFor();
   const held=await holdRequest(page,url=>url.pathname==='/messages/1/receipts','GET');
@@ -8869,7 +8879,25 @@ test('Escape dismisses the visible conversation after nested dialogs and restore
   assert.equal(await row.evaluate(node=>node===document.activeElement),true);
   await row.click();
   assert.equal(await composer.inputValue(),'Return to this draft');
+  await page.keyboard.type(' again');
+  assert.equal(await composer.inputValue(),'Return to this draft again');
   assert.equal(data.requests.filter(request=>request.url==='/messages').length,0);
+}));
+
+test('a slow thread open respects a later focus choice, and read-only threads focus their messages',async()=>fixture(async(page,data)=>{
+  data.threads=[conversation([]),conversation([],{id:2,title:'Archived',closed:true})];
+  await manualPolling(page);await reloadPage(page);await page.locator('[data-page=threads]').click();
+  const slow=await holdRequest(page,/\/threads\/1\/messages(?:\?|$)/,'GET');
+  await page.locator('[data-thread="1"]').click();await slow.started;
+  const search=page.locator('#thread-search');
+  await search.focus();slow.release();await slow.remove();
+  await page.locator('#message-form textarea').waitFor();
+  assert.equal(await search.evaluate(el=>document.activeElement===el),true);
+  await page.locator('[data-thread="2"]').focus();await page.keyboard.press('Enter');
+  await page.locator('#thread-readonly').waitFor();
+  assert.equal(await page.locator('#messages').evaluate(el=>document.activeElement===el),true);
+  await page.locator('#thread-message-search').focus();await page.evaluate(()=>refresh());
+  assert.equal(await page.locator('#thread-message-search').evaluate(el=>document.activeElement===el),true);
 }));
 
 test('Overview loads all matching agents in bounded pages and collapses independently of both lock panels',async()=>fixture(async(page,data)=>{

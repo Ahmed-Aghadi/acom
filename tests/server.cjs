@@ -239,6 +239,7 @@ test('CLI paths and agent details use caller context; negative API actors cannot
       assert.ok((await cleanup(false)).files>=1);assert.equal(fs.readFileSync(log,'utf8'),'fixture log');
       const moved=await cleanup(true);const batch=moved.recoverable_at;
       assert.equal(path.dirname(batch),path.join(home,'trash'));
+      assert.ok(path.basename(batch).startsWith(`${a.id}-logs-`),'the batch identifies the owning project and captured category');
       assert.equal(fs.existsSync(log),false);
       const retained=path.join(batch,'3.txt');assert.equal(fs.readFileSync(retained,'utf8'),'fixture log');
       fs.copyFileSync(retained,log,fs.constants.COPYFILE_EXCL);
