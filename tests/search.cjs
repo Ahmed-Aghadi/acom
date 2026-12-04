@@ -96,6 +96,16 @@ test('real server search, membership discovery and deep links preserve project s
       const loaded=await messages.locator('[data-message]').evaluateAll(rows=>rows.map(row=>Number(row.dataset.message)));
       assert.deepEqual(loaded,Array.from({length:loaded.at(-1)},(_,i)=>i+1));
       assert.equal((await request(`${scoped}/threads/1/metadata`)).last_read,0);
+      await browserPage.locator('#close-thread').click();
+      const historyRequests=[];
+      browserPage.on('request',req=>{const path=new URL(req.url()).pathname;if(path.startsWith(scoped+'/threads/1/messages'))historyRequests.push(path);});
+      await browserPage.locator('[data-thread="1"]').click();
+      await messages.locator('[data-message="55"].message-target').waitFor({state:'attached'});
+      assert.deepEqual(await messages.locator('[data-message]').evaluateAll(rows=>rows.map(row=>Number(row.dataset.message))),loaded);
+      assert.deepEqual(historyRequests,[]);
+      assert.equal((await request(`${scoped}/threads/1/metadata`)).last_read,0);
+      await browserPage.locator('#thread-live').click();
+      await browserPage.waitForFunction(()=>state.thread?.last_read===80);
       assert.deepEqual(pageErrors,[]);
     }
     for(const project of projects){const db=new DatabaseSync(path.join(projectHome(home,project.id),'acom.db'),{readOnly:true});try{assert.equal(db.prepare('SELECT count(*) n FROM agents WHERE pid IS NOT NULL OR session_id IS NOT NULL').get().n,0);}finally{db.close();}}

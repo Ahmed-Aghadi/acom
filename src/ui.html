@@ -392,7 +392,7 @@
     #thread-events .event { grid-template-columns: 140px minmax(0,1fr); padding: 12px 0; font-size: 12px; }
     .thread-main > .actions { padding: 8px 16px; align-items: center; }
     .thread-main > .actions:not(:has(> button:not([hidden]))):has(> span:empty) { display: none; }
-    #thread-older { inline-size: 12em; max-inline-size: 100%; }
+    #thread-older:not([hidden]) { display: block; inline-size: 12em; max-inline-size: 100%; margin: 0 auto 16px; }
     #thread-unread { margin-left: auto; }
     .messages { --messages-padding: 24px; flex: 1; min-height: 160px; padding: var(--messages-padding); overflow: auto; overscroll-behavior: contain; background: var(--bg); }
     .message { --message-bg: var(--panel); display: grid; grid-template-columns: minmax(0,760px) 130px; align-items: center; column-gap: 16px; max-width: min(100%,1000px); width: fit-content; margin-bottom: 24px; font-size: 14px; }
@@ -1866,7 +1866,38 @@
       for (const p of state.projects) { if (names.has(p.name)) duplicates.add(p.name); else names.add(p.name); }
       return state.projects.map(p => `<option value="${esc(p.id)}" title="${esc(p.path)}" ${p.id === selected ? 'selected' : ''}>${esc(p.name || `Project #${p.id}`)}${duplicates.has(p.name) ? ` · #${esc(p.id)}` : ''}${p.unread ? ` · ${fmt(p.unread)} unread` : ''}</option>`).join('');
     }
+    const threadWindows = new Map();
+    const maxCachedMessages = 500;
+    function rememberThreadWindow() {
+      const t = state.thread, box = $('#messages');
+      if (!t || !box) return;
+      const key = localKey(t.id, t.project);
+      threadWindows.delete(key);
+      if (t.resume || !t.messages.length) return;
+      rememberThreadScroll();
+      const scroll = !box._followLatest && box._hiddenScroll;
+      const index = scroll ? t.messages.findIndex(m => String(m.id) === scroll.id) : -1;
+      let start = index >= 0 ? index : t.messages.length - 1, end = start, remaining = 512 * 1024;
+      const reserve = message => {
+        const size = message.text?.length || 0;
+        if (end - start >= maxCachedMessages || size > remaining) return false;
+        remaining -= size;
+        return true;
+      };
+      while (end < t.messages.length && reserve(t.messages[end])) end++;
+      if (start === end) return;
+      while (start > 0 && reserve(t.messages[start - 1])) start--;
+      const later = end < t.messages.length;
+      threadWindows.set(key, {
+        messages:t.messages.slice(start,end), total:t.total, created_at:t.created_at,
+        oldestReached:start === 0 && t.oldestReached, messageWindow:t.messageWindow || later,
+        windowThrough:t.messageWindow ? t.windowThrough : t.messages.at(-1).id, windowNewer:t.windowNewer || later,
+        targetMessage:t.targetMessage, scroll:index >= 0 ? scroll : null,
+      });
+      if (threadWindows.size > 8) threadWindows.delete(threadWindows.keys().next().value);
+    }
     function resetThread() {
+      rememberThreadWindow();
       saveVisibleDraft();
       closeThreadDialogs();
       messageSizes.disconnect();
@@ -1901,7 +1932,15 @@
         if (dialog.open) dialog.close('cancel');
       }
     }
-    function firstVisibleMessage(messages, top) {
+    function readingAnchor(messages, top) {
+      const selection = getSelection();
+      if (selection && !selection.isCollapsed) {
+        const selected = selection.anchorNode?.parentElement?.closest('[data-message],[data-pending-message]');
+        if (selected?.parentElement === messages) {
+          const bounds = selected.getBoundingClientRect();
+          if (bounds.bottom > top && bounds.top < top + messages.clientHeight) return selected;
+        }
+      }
       const rows = messages.children;
       let low = 0, high = rows.length;
       while (low < high) {
@@ -1909,14 +1948,14 @@
         if (rows[mid].getBoundingClientRect().bottom <= top) low = mid + 1;
         else high = mid;
       }
-      const row = rows[low];
-      return row?.matches('[data-message],[data-pending-message]') ? row : row?.nextElementSibling;
+      while (low < rows.length && !rows[low].matches('[data-message],[data-pending-message]')) low++;
+      return rows[low];
     }
     function rememberThreadScroll() {
       const messages = $('#messages');
       if (!messages?.getClientRects().length) return;
       const bounds = messages.getBoundingClientRect();
-      const anchor = firstVisibleMessage(messages,bounds.top);
+      const anchor = readingAnchor(messages,bounds.top);
       messages._followLatest = messages.scrollHeight - messages.scrollTop - messages.clientHeight < 36;
       messages._hiddenScroll = {top:messages.scrollTop, id:anchor?.dataset.message, offset:anchor ? anchor.getBoundingClientRect().top - bounds.top : 0};
     }
@@ -2546,7 +2585,9 @@
       try{thread=entityId(thread);if(message!=null)message=entityId(message);}catch(error){toast(error.message,true);return;}
       const project=state.selectedProject;
       if(!project)return;
-      saveVisibleDraft();resetThread();state.selectedThread=thread;
+      resetThread();state.selectedThread=thread;
+      const key = localKey(thread,project);
+      if (message == null && threadWindows.get(key)?.messageWindow) threadWindows.delete(key);
       messageTarget=message==null?null:{thread,message,project};
       $('#thread-main').innerHTML='<div class="thread-header"><button type="button" id="close-thread" aria-label="Dismiss conversation pane" aria-keyshortcuts="Escape" title="Dismiss conversation pane (Esc)">×</button></div><div class="empty" role="status">Loading conversation…</div>';
       $('[data-page=threads]').click();await refreshThread();
@@ -2732,8 +2773,9 @@
       }
       const visible = !!messages.getClientRects().length;
       const atBottom = visible ? messages.scrollHeight - messages.scrollTop - messages.clientHeight < 36 : messages._followLatest;
-      const anchor = visible && !atBottom ? firstVisibleMessage(messages,messages.getBoundingClientRect().top) : null;
+      const anchor = visible && !atBottom ? readingAnchor(messages,messages.getBoundingClientRect().top) : null;
       const top = anchor?.getBoundingClientRect().top;
+      $('#thread-older').hidden = thread.oldestReached || thread.total <= thread.messages.length;
       const items = [...byId.values()].sort((a,b) => a.id - b.id);
       const nodes = new Map([...messages.children].filter(node => node.dataset.message || node.dataset.pendingMessage).map(node => [node.dataset.message || node.dataset.pendingMessage, node]));
       const inFlight = outgoing.filter(message => message.delivery === 'sending');
@@ -2799,26 +2841,43 @@
       flight.promise = (async () => {
       try {
         if (state.thread?.id === selected) state.thread.loadingNew = true;
-        const existing = state.thread?.id === selected ? state.thread : null;
+        const open = state.thread?.id === selected ? state.thread : null;
         const metadataRevision = state.revisions?.threads;
-        let metadata = existing;
+        let metadata = open;
         if (!metadata || metadata.metadataRevision !== metadataRevision || metadata.resume) {
           metadata = await record(projectPath(`/threads/${selected}/metadata`,project), undefined, current);
           if (!current()) return;
         }
         const target=messageTarget?.project===project&&messageTarget.thread===selected?messageTarget:null;
+        const key = localKey(selected, project);
+        let cached = !open && !target ? threadWindows.get(key) : null;
+        if (cached && (cached.created_at !== metadata.created_at || cached.messages.at(-1).id > metadata.latest_message)) {
+          threadWindows.delete(key);
+          cached = null;
+        }
+        const existing = open || cached;
         const missingUnread = existing && !existing.messageWindow && metadata.first_unread != null && metadata.first_unread <= (existing.messages.at(-1)?.id || 0) && !existing.messages.some(m => m.id === metadata.first_unread);
-        let cursor = missingUnread ? {after:metadata.first_unread-1, through:metadata.latest_message} : existing ? existing.resume || {after:existing.messages.at(-1)?.id || 0} : metadata.first_unread != null ? {after:metadata.first_unread-1, through:metadata.latest_message} : {through:metadata.latest_message};
+        const openingCursor = metadata.first_unread == null ? {through:metadata.latest_message} : {after:metadata.first_unread-1, through:metadata.latest_message};
+        let cursor = existing && !missingUnread ? existing.resume || {after:existing.messages.at(-1)?.id || 0} : openingCursor;
         while (current()) {
         let page;
         if (target) {
           page = await api(query(`/threads/${selected}/messages/context`, {message:target.message, agent:0, limit:pageSize, max_bytes:pageBytes}), {project});
-        } else if (existing?.messageWindow) {
-          page = {items:[], total:metadata === existing ? existing.total : metadata.messages, has_more:false};
+        } else if (existing?.messageWindow || (cached && !missingUnread && cached.messages.at(-1).id === metadata.latest_message)) {
+          page = {items:[], total:existing.total, has_more:false};
         } else {
           page = await api(query(`/threads/${selected}/messages`, {...cursor, limit:pageSize, max_bytes:pageBytes}), {project});
         }
         if (!current()) return;
+        if (cached && !state.thread && !missingUnread && page.has_more && page.total - cached.total > maxCachedMessages) {
+          if (cached.scroll) {
+            cached = {...cached, messageWindow:true, windowThrough:page.through, windowNewer:true};
+          } else if (openingCursor.after == null || openingCursor.after > cursor.after) {
+            cached = null;
+            cursor = openingCursor;
+            continue;
+          }
+        }
         const t = {...metadata, metadataRevision};
         const incoming = [];
         for (const message of page.items) {
@@ -2828,20 +2887,21 @@
         }
         incoming.sort((a,b) => a.id - b.id);
         const previous = state.thread?.id === t.id ? state.thread : null;
+        const loaded = previous || cached;
         t.unreadBoundary = previous?.unreadBoundary;
         const sameThread = previous && $('#messages');
-        const messagesById = new Map((previous?.messages || []).map(m => [m.id, m]));
+        const messagesById = new Map((loaded?.messages || []).map(m => [m.id, m]));
         incoming.forEach(m => messagesById.set(m.id, m));
         t.messages = [...messagesById.values()].sort((a,b) => a.id - b.id);
         const forward = cursor.after != null;
-        t.messageWindow=!!target||!!previous?.messageWindow;
-        t.windowNewer=target?page.has_newer:previous?.windowNewer;
-        t.windowThrough=target?page.through:previous?.windowThrough;
-        t.targetMessage=target?.message||previous?.targetMessage;
+        t.messageWindow=!!target||!!loaded?.messageWindow;
+        t.windowNewer=target?page.has_newer:loaded?.windowNewer;
+        t.windowThrough=target?page.through:loaded?.windowThrough;
+        t.targetMessage=target?.message||loaded?.targetMessage;
         t.resume = !t.messageWindow && forward && page.has_more ? {after:page.next_after, through:page.through} : null;
         if (t.resume && !(t.resume.after > (cursor.after || 0))) throw new Error('Message cursor did not advance');
         t.loadingNew = true;
-        t.oldestReached = target?!page.has_older:previous?.oldestReached || (!forward && !page.has_more);
+        t.oldestReached = target?!page.has_older:loaded?.oldestReached || (!forward && !page.has_more);
         t.total = page.total;
         t.unread = (metadata.unread || 0) + t.messages.filter(m => m.id > metadata.latest_message && m.sender !== 0 && !m.outside_membership && t.members?.includes(0)).length;
         if (previous && (t.last_read || 0) < (previous.last_read || 0)) {
@@ -2852,8 +2912,8 @@
           saveVisibleDraft();
           messageSizes.disconnect();
           $('#thread-main').innerHTML = `<div class="thread-header"><div class="thread-title-row"><button type="button" id="back-to-threads" aria-label="All threads" title="All threads">←</button><h2>${esc(t.title)}</h2></div><p class="meta" id="thread-summary"></p><details id="thread-details"><summary aria-label="Thread details">Details</summary><div class="thread-details-content"><div class="meta" id="thread-metadata"></div><p class="meta launch-project" id="thread-watch" hidden></p><div class="actions"><button type="button" id="copy-thread">Copy reference</button><button type="button" id="thread-membership"></button><button type="button" id="add-thread-members">Add members</button><button type="button" id="remove-thread-members">Remove members</button><button type="button" id="change-thread-owner">Change owner</button><button type="button" id="change-thread-access">Change access</button><button type="button" id="toggle-thread-closed"></button></div><details id="thread-history" hidden><summary>Thread history</summary><div id="thread-events" role="region" aria-label="Thread history" tabindex="0"></div></details></div></details><button type="button" id="close-thread" aria-label="Dismiss conversation pane" aria-keyshortcuts="Escape" title="Dismiss conversation pane (Esc)">×</button><p class="inline-error" id="thread-read-error" role="status" hidden></p></div>
-            <div class="actions"><button type="button" class="small" id="thread-older">Load older messages</button><button type="button" class="small" id="thread-newer" hidden>Load newer messages</button><span class="meta launch-project" id="thread-catchup" role="status"></span><button type="button" class="small" id="thread-live" hidden>Jump to latest</button><button type="button" class="small" id="thread-unread" hidden></button></div>
-            <div class="messages" id="messages" role="region" aria-label="Conversation messages" tabindex="0"><div class="empty">No messages yet</div></div>
+            <div class="actions"><button type="button" class="small" id="thread-newer" hidden>Load newer messages</button><span class="meta launch-project" id="thread-catchup" role="status"></span><button type="button" class="small" id="thread-live" hidden>Jump to latest</button><button type="button" class="small" id="thread-unread" hidden></button></div>
+            <div class="messages" id="messages" role="region" aria-label="Conversation messages" tabindex="0"><button type="button" class="small" id="thread-older" hidden>Load older messages</button><div class="empty">No messages yet</div></div>
             <p id="thread-readonly" class="meta" hidden>This thread is closed to new messages.<button type="button" id="copy-closed-draft" class="small" hidden>Copy saved draft</button></p><form class="composer" id="message-form" data-draft-project="${t.project}" data-draft-thread="${t.id}"><textarea name="text" aria-label="Message" placeholder="Message this thread" required></textarea><button class="primary"${pendingSends.has(draftKey(t.project, t.id)) ? ' disabled' : ''}>Send</button><span class="composer-hint">Enter for a new line · Ctrl / ⌘ + Enter to send</span></form>`;
           $('.thread-layout').classList.add('conversation-open');
           $('#message-form textarea').value = threadDraft(t.project, t.id);
@@ -2920,13 +2980,24 @@
         state.thread = t;
         syncMessageBubbles(t);
         updateUnread(t.id, t.project, t.unread, previous?.unread);
-        $('#thread-older').hidden = t.oldestReached || t.total <= t.messages.length;
         $('#thread-newer').hidden=!t.messageWindow||!t.windowNewer;
         $('#thread-live').hidden=!t.messageWindow;
         setText($('#thread-catchup'),t.messageWindow?'History view · Read status unchanged.':t.resume ? 'Loading new messages…' : '');
+        if (cached?.messageWindow && !sameThread && cached.targetMessage) $(`[data-message="${cached.targetMessage}"]`, $('#messages'))?.classList.add('message-target');
         if(target){
           const node=$(`[data-message="${target.message}"]`,$('#messages'));
           if(node){node.classList.add('message-target');const box=$('#messages');box.scrollTop+=node.getBoundingClientRect().top-box.getBoundingClientRect().top-(box.clientHeight-node.clientHeight)/2;box._followLatest=false;messageTarget=null;}
+        }
+        if (!sameThread) {
+          threadWindows.delete(key);
+          const box = $('#messages');
+          if (cached?.scroll) {
+            box._followLatest = false;
+            box._hiddenScroll = cached.scroll;
+            restoreThreadScroll();
+          } else if (!target) {
+            box.scrollTop = box.scrollHeight;
+          }
         }
         if (!sameThread || target) $('#messages')._lastScrollTop = $('#messages').scrollTop;
         if (!t.resume) break;
@@ -2970,9 +3041,9 @@
         }
         const known = new Set(state.thread.messages.map(m => m.id));
         const added = [...incoming.values()].filter(m => !known.has(m.id)).sort((a,b) => a.id - b.id);
-        const anchor = firstVisibleMessage(messages, messages.getBoundingClientRect().top);
+        const anchor = readingAnchor(messages, messages.getBoundingClientRect().top);
         const anchorTop = anchor?.getBoundingClientRect().top;
-        messages.insertAdjacentHTML('afterbegin', added.map(message => messageHtml(message)).join(''));
+        button.insertAdjacentHTML('afterend', added.map(message => messageHtml(message)).join(''));
         for (const message of added) {
           const node = $(`[data-message="${message.id}"]`, messages);
           receiptVisibility.observe(node);
@@ -4320,6 +4391,7 @@
         $('#all-projects-link').removeAttribute('aria-current');
         if (page.dataset.page !== 'overview' && allAgentPages) stopLoadingAgents();
         const previous=$('.page.active');
+        if (previous?.id === 'page-threads' && page.dataset.page !== 'threads') rememberThreadScroll();
         if(previous)previous._scrollTop=window.scrollY;
         document.querySelectorAll('[data-page]').forEach(x => {
           x.classList.toggle('active', x === page);
@@ -4707,7 +4779,7 @@
         if (!submission.current() || project !== state.selectedProject) return;
         $('#thread-dialog').close(); form.reset(); syncThreadAccess();
         if(!data.has('include_user')) {state.threadFilter='all';storeValue('thread-filter','all');renderThreads();}
-        state.selectedThread = Number(result.id ?? result.thread_id); await refreshThread();
+        await openThreadReference(result.id ?? result.thread_id);
       } catch (error) { toast(error.message, true); }
       finally { if (button && submission.latest()) button.disabled = false; }
     });

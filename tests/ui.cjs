@@ -2371,7 +2371,7 @@ test('live threads expose escaped membership history and mark outside-membership
   await openThreadDetails(page); await page.locator('#thread-history').waitFor();
   assert.equal(await page.locator('#add-thread-members').isHidden(), true);
   assert.equal(await page.locator('#thread-membership').textContent(), 'Leave thread');
-  await page.locator('#thread-older').click();
+  await loadEarlierPage(page);
   assert.equal(await page.locator('[data-message="1"] .pill').textContent(), 'Outside your membership');
   assert.equal(await page.locator('[data-message="2"] .pill').count(), 0);
   assert.match(await page.locator('#unread-total').textContent(), /1 unread/);
@@ -2663,7 +2663,7 @@ test('opening a search result loads exact surrounding history without gaps, dupl
   assert.deepEqual(await ids(),[11,12,13,14,15]);assert.equal(data.reads[1],undefined);
   await page.evaluate(()=>refreshThread());
   assert.equal(await page.evaluate(()=>state.thread.total),25,'refreshing a historical window preserves its message count');
-  await page.locator('#thread-older').click();await page.locator('#messages [data-message="6"]').waitFor();
+  await loadEarlierPage(page);await page.locator('#messages [data-message="6"]').waitFor();
   assert.deepEqual(await ids(),Array.from({length:10},(_,index)=>index+6));
   await page.locator('#thread-newer').click();await page.locator('#messages [data-message="20"]').waitFor();
   assert.deepEqual(await ids(),Array.from({length:15},(_,index)=>index+6));
@@ -4418,6 +4418,19 @@ test('initial unread paging drains a fixed high-water before acknowledging, and 
   assert.equal(data.reads[1],10);
 }));
 
+async function loadEarlierPage(page) {
+  const older = page.locator('#thread-older');
+  const first = await page.locator('#messages [data-message]').first().getAttribute('data-message');
+  const atTop = await page.locator('#messages').evaluate(box => {
+    const atTop = box.scrollTop <= 0;
+    box.scrollTop = 0;
+    return atTop;
+  });
+  if (atTop) await older.click();
+  await page.waitForFunction(id => document.querySelector('#thread-older').hidden ||
+    document.querySelector('#messages [data-message]').dataset.message !== id, first);
+}
+
 test('incremental paging deduplicates overlapping boundaries and resumes after a failed middle page', async () => fixture(async (page,data) => {
   data.pageLimit=2; data.threads=[conversation([])];
   await manualPolling(page); await reloadPage(page); await page.locator('[data-page=threads]').click(); await page.locator('[data-thread="1"]').click();
@@ -4454,9 +4467,10 @@ test('scrolling near older messages shares one request with the button and prese
   page.on('request',r=>{if(r.url().includes('/threads/1/messages?before='))requests.push(r.url());});
   const older=page.locator('#thread-older'), messages=page.locator('#messages');
   const buttonBox=await older.boundingBox();
+  assert.ok(buttonBox.y+buttonBox.height<=(await messages.boundingBox()).y,'the paging control is above the viewport when opening at the latest message');
   await messages.evaluate(el=>{el.scrollTop=80;});
   await page.getByRole('button',{name:'Loading history…'}).waitFor();
-  assert.deepEqual(await older.boundingBox(),buttonBox,'the loading label keeps the toolbar stable');
+  assert.equal((await older.boundingBox()).width,buttonBox.width);
   await older.click();
   await messages.evaluate(el=>{el.scrollTop=25;});
   const selected=await selectText(page,'[data-message="5"] .message-text');
@@ -4471,12 +4485,100 @@ test('scrolling near older messages shares one request with the button and prese
   assert.equal(requests.length,1);
   assert.equal(await page.locator('#message-form textarea').inputValue(),'Keep this draft');
   await page.evaluate(()=>getSelection().removeAllRanges());
-  await older.focus(); await older.press('Enter');
+  const lastPage=await holdRequest(page,/\/threads\/1\/messages\?before=3(?:&|$)/,'GET');
+  await older.focus(); await older.press('Enter'); await lastPage.started;
+  const finalAnchor=page.locator('[data-message="3"]');
+  const finalTop=await finalAnchor.evaluate(el=>el.getBoundingClientRect().top);
+  lastPage.release(); await lastPage.remove();
   await older.waitFor({state:'hidden'});
   assert.deepEqual(await messageIds(page),[1,2,3,4,5,6]);
-  assert.ok(Math.abs(await anchorTop()-top)<2,'reaching the beginning keeps the same text on screen');
+  assert.ok(Math.abs(await finalAnchor.evaluate(el=>el.getBoundingClientRect().top)-finalTop)<2,'reaching the beginning keeps the same text on screen');
   assert.equal(await messages.evaluate(el=>el===document.activeElement),true);
   assert.equal(requests.length,2);
+}));
+
+test('cached thread restores loaded pages and reading position, checks access, and fetches only new messages', async () => fixture(async (page,data) => {
+  data.pageLimit=2; data.reads[1]=6;
+  data.threads=[conversation(Array.from({length:6},(_,i)=>incoming(i+1,`Message ${i+1}\n${'History line\n'.repeat(30)}`)))];
+  await manualPolling(page); await reloadPage(page); await page.locator('[data-page=threads]').click();
+  const thread=page.locator('[data-thread="1"]'), box=page.locator('#messages');
+  await thread.click(); await loadEarlierPage(page);
+  assert.deepEqual(await messageIds(page),[3,4,5,6]);
+  const anchor=box.locator('[data-message="4"]');
+  const offset=()=>anchor.evaluate(el=>el.getBoundingClientRect().top-el.parentElement.getBoundingClientRect().top);
+  await anchor.evaluate(el=>{const box=el.parentElement;box.scrollTop+=el.getBoundingClientRect().top-box.getBoundingClientRect().top+20;});
+  const top=await offset();
+  await page.keyboard.press('Escape'); await box.waitFor({state:'detached'});
+  const requests=[];
+  page.on('request',req=>{const url=new URL(req.url());if(url.pathname.endsWith('/threads/1/messages'))requests.push(url.searchParams);});
+  const verify=await holdRequest(page,/\/threads\/1\/metadata(?:\?|$)/,'GET');
+  await thread.click(); await verify.started;
+  assert.equal(await page.locator('[data-message]').count(),0);
+  verify.release(); await verify.remove();
+  await anchor.waitFor({state:'attached'});
+  assert.deepEqual(await messageIds(page),[3,4,5,6]);
+  assert.ok(Math.abs(await offset()-top)<2);
+  assert.equal(requests.length,0);
+  await page.locator('#close-thread').click();
+  data.threads[0].messages.push(incoming(7));
+  await thread.click(); await box.locator('[data-message="7"]').waitFor({state:'attached'});
+  assert.deepEqual(await messageIds(page),[3,4,5,6,7]);
+  assert.deepEqual(requests.map(q=>q.get('after')),['6']);
+  assert.ok(Math.abs(await offset()-top)<2);
+  assert.equal(data.reads[1],6,'restoring an earlier reading position leaves the new message unread');
+  await page.locator('#close-thread').click();
+  data.threads[0].messages.push(...Array.from({length:501},(_,i)=>incoming(8+i)));
+  requests.length=0;
+  await thread.click(); await page.locator('#thread-live').waitFor();
+  assert.ok(Math.abs(await offset()-top)<2);
+  assert.equal(requests.length,1,'a reader in history does not download hundreds of new messages on reopen');
+  assert.equal(data.reads[1],6);
+}));
+
+test('a large cached thread keeps the reading position within its budget and can return to live messages', async () => fixture(async (page,data) => {
+  data.threads=[conversation(Array.from({length:510},(_,i)=>incoming(i+1)))];
+  await manualPolling(page); await reloadPage(page); await page.locator('[data-page=threads]').click();
+  const thread=page.locator('[data-thread="1"]');
+  await thread.click(); await page.waitForFunction(()=>state.thread?.last_read===510);
+  const anchor=page.locator('[data-message="3"]');
+  const offset=()=>anchor.evaluate(el=>el.getBoundingClientRect().top-el.parentElement.getBoundingClientRect().top);
+  await anchor.evaluate(el=>{const box=el.parentElement;box.scrollTop+=el.getBoundingClientRect().top-box.getBoundingClientRect().top+5;});
+  const top=await offset();
+  await page.locator('#close-thread').click(); await thread.click();
+  await page.locator('#thread-live').waitFor();
+  assert.equal((await messageIds(page)).length,500);
+  assert.ok(Math.abs(await offset()-top)<2);
+  await page.locator('#thread-newer').click(); await page.locator('[data-message="510"]').waitFor({state:'attached'});
+  assert.equal(new Set(await messageIds(page)).size,(await messageIds(page)).length);
+  await page.locator('#thread-live').click(); await page.waitForFunction(()=>state.thread && !state.thread.messageWindow);
+  assert.equal((await messageIds(page)).at(-1),510);
+  await page.locator('#close-thread').click();
+  data.threads[0].messages.push(...Array.from({length:501},(_,i)=>incoming(511+i)));
+  data.projectReads[`${projectId(1)}:1`]=1011;
+  const requests=[];
+  page.on('request',req=>{if(new URL(req.url()).pathname.endsWith('/threads/1/messages'))requests.push(req.url());});
+  await thread.click(); await page.locator('[data-message="1011"]').waitFor({state:'attached'});
+  assert.equal(requests.length,2,'a reader at latest skips a large backlog already read elsewhere');
+  assert.ok((await messageIds(page)).length<=50);
+}));
+
+test('thread cache evicts the least recently visited conversation and keeps project-local IDs separate', async () => fixture(async (page,data) => {
+  data.threads=Array.from({length:9},(_,i)=>conversation([incoming(i+1)],{id:i+1,title:`Thread ${i+1}`}));
+  data.threads.push(conversation([incoming(1,'Second project text')],{project:projectId(2)}));
+  await manualPolling(page); await reloadPage(page); await page.locator('[data-page=threads]').click();
+  const open=async id=>{
+    await page.locator(`[data-thread="${id}"]`).click();
+    await page.waitForFunction(id=>state.thread?.id===id && !state.thread.loadingNew,id);
+  };
+  for(let id=1;id<=8;id++)await open(id);
+  await open(1); await open(9); await page.locator('#close-thread').click();
+  const requests=[];
+  page.on('request',req=>{const path=new URL(req.url()).pathname;if(path.endsWith('/messages'))requests.push(path);});
+  await open(1); await open(2);
+  assert.deepEqual(requests,[`/p/${projectId(1)}/threads/2/messages`]);
+  await page.locator('#project-select').selectOption(projectId(2));
+  await page.locator('[data-thread="1"]').waitFor(); await open(1);
+  assert.equal(await page.locator('[data-message="1"] .message-text').textContent(),'Second project text');
 }));
 
 test('a failed older message request leaves a manual retry and a late result cannot change a reopened thread', async () => fixture(async (page,data) => {
@@ -7509,14 +7611,15 @@ test('chat Markdown renders the first older-page message and retains its exact c
   await manualPolling(page); await reloadPage(page); await page.locator('[data-page=threads]').click(); await page.locator('[data-thread="1"]').click();
   await page.locator('[data-message="4"]').waitFor();
   assert.deepEqual(await messageIds(page),[3,4]);
-  await page.locator('#thread-older').click(); await page.locator('[data-message="1"]').waitFor();
+  await loadEarlierPage(page); await page.locator('[data-message="1"]').waitFor();
   assert.deepEqual(await messageIds(page),[1,2,3,4]);
   assert.equal(await page.locator('[data-message="1"] .message-text strong').count(),1,'the first prepended message keeps its rendered body');
   assert.equal(await page.locator('[data-message="1"] .message-text strong').textContent(),'Earlier review');
   assert.equal(await page.locator('[data-message="1"] .message-text code').textContent(),'original code');
-  await page.context().grantPermissions(['clipboard-read','clipboard-write']); await page.locator('[data-copy-message="1"]').click();
+  await page.evaluate(()=>{navigator.clipboard.writeText=async text=>{window.copiedText=text;};});
+  await page.locator('[data-copy-message="1"]').click();
   await page.waitForFunction(()=>document.querySelector('#toast').textContent==='Message copied');
-  assert.equal(await page.evaluate(()=>navigator.clipboard.readText()),source);
+  assert.equal(await page.evaluate(()=>window.copiedText),source);
   await page.evaluate(()=>refreshThread()); assert.deepEqual(await messageIds(page),[1,2,3,4]);
 }));
 
@@ -7801,7 +7904,7 @@ test('new-message divider survives read acknowledgements, earlier paging and pol
   await page.waitForFunction(()=>state.thread.unread===0); assert.equal(data.reads[1],7);
   await page.evaluate(()=>refresh()); assert.equal(await boundary.count(),1,'automatic read ACK does not immediately erase the reading boundary');
   while(await page.locator('#thread-older').isVisible()) {
-    await page.locator('#thread-older').click();
+    await loadEarlierPage(page);
     await page.waitForFunction(()=>{const button=document.querySelector('#thread-older');return button.hidden||!button.hasAttribute('aria-busy');});
   }
   assert.deepEqual(await page.locator('#messages [data-message]').evaluateAll(nodes=>nodes.map(node=>Number(node.dataset.message))),[1,2,3,4,5,6,7]);

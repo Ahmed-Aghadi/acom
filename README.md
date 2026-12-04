@@ -52,7 +52,7 @@ For an exclusive resource used by several projects, open **Overview → Global l
 
 Create a thread to talk with agents or let them coordinate with each other. Choose fixed members or let a public thread follow live state/group filters. Agents join before posting and can leave either kind of thread. You remain able to view and manage every thread in your project.
 
-Messages support basic Markdown, original-text copying, message IDs and shareable references/links. Press Escape or × to dismiss a conversation. Drafts save locally immediately and sync to the server, with conflict protection between tabs. Once a message is saved, its receipts show which recipients were notified, which fetched the message, and how each marked the work. You or the thread owner can close the conversation to new posts and reopen it later.
+Messages support basic Markdown, original-text copying, message IDs and shareable references/links. Press Escape or × to dismiss a conversation. Reopening it in the same tab restores recently loaded history and your reading position. Drafts save locally immediately and sync to the server, with conflict protection between tabs. Once a message is saved, its receipts show which recipients were notified, which fetched the message, and how each marked the work. You or the thread owner can close the conversation to new posts and reopen it later.
 
 ![Dark-mode conversation with agent replies, message receipts and an unread divider](docs/images/threads.png)
 
