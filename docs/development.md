@@ -65,17 +65,19 @@ Browser tests for the UI (optional; no model turns or provider login):
 ```sh
 npm install --no-save --package-lock=false playwright
 npx playwright install chromium
-node --test tests/ui.cjs
+node --test tests/ui.cjs tests/dashboard.cjs
 node --test tests/charts.cjs tests/project-data.cjs
 ACOM_BROWSER_TEST=1 node --test tests/server.cjs
 ACOM_BROWSER_TEST=1 node --test tests/search.cjs
 ```
 
-For just the real-server browser setup/settings/filter flow:
+For the real-server browser dashboard, project setup, settings and filter flows:
 
 ```sh
 ACOM_BROWSER_TEST=1 ACOM_BROWSER_TEST_ONLY=1 node --test --test-name-pattern='single server' tests/server.cjs
 ```
+
+Set `ACOM_SCREENSHOT_DIR` on that command to capture empty and populated dashboard views at desktop and phone widths.
 
 Use the shared tab component in `src/ui-navigation.js` for section navigation; preserve panel DOM and drafts, reveal invalid hidden fields and scope asynchronous reads to the visible subject. Keep UI surfaces, text and controls on the shared theme tokens in `src/ui.html`, including the chart and archive modules. Check both themes, empty/populated views and narrow layouts; metadata must stay readable and live updates must preserve selection and reading position. Design review follows [Unslop](https://github.com/heydamir/unslop/blob/main/skills/unslop/SKILL.md) by Damir Sokolovsky, licensed under CC BY 4.0; no external UI code, fonts or assets are bundled from it.
 

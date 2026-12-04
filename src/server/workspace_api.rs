@@ -377,6 +377,7 @@ fn route_inner(ws: &Arc<Workspace>, method: &str, p: &[&str], q: &Query, b: &Val
             || matches!(
                 local,
                 ["configs", ..]
+                    | ["dashboard"]
                     | ["global-settings"]
                     | ["projects", ..]
                     | ["pause-all"]
@@ -548,6 +549,16 @@ fn route_inner(ws: &Arc<Workspace>, method: &str, p: &[&str], q: &Query, b: &Val
             let value = serde_json::from_str(&saved.ok_or_else(|| not_found("no global receipt"))?)
                 .map_err(|e| Fail(500, e.to_string()))?;
             Ok(J(record(&ws.global, value, q)?))
+        }
+        ("GET", ["dashboard"]) => {
+            allowed_query(q, "search cursor since limit max_bytes")?;
+            Ok(J(ws.dashboard(
+                &q.get("search").unwrap_or_default(),
+                q.get("cursor").as_deref(),
+                q.get("since").as_deref(),
+                q.int("limit")?.unwrap_or(50),
+                q.int("max_bytes")?.unwrap_or(16000),
+            )?))
         }
         ("GET", ["overview"]) => Ok(J(overview(ws, q)?)),
         ("GET", ["projects"]) if q.get("path").is_some() => {
@@ -750,6 +761,147 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.root);
         }
+    }
+
+    #[test]
+    fn dashboard_pages_aggregate_all_engines_and_poll_current_counts() {
+        let f = Fixture::new();
+        let get = |query: &str| f.request("GET", "/dashboard", query, json!({})).unwrap();
+        let poll = |query: &str, page: &Value| {
+            get(&format!(
+                "{query}&since={}",
+                page["revision"].as_str().unwrap()
+            ))
+        };
+        let first = get("limit=1");
+        assert_eq!(first["total_projects"], 2);
+        assert_eq!(first["total_agents"], 2);
+        assert_eq!(first["items"][0]["id"], f.ids[0]);
+        assert_eq!(first["items"][0]["unread"], 1);
+        assert_eq!(first["items"][0]["starts_held"], false);
+        assert_eq!(poll("limit=1", &first)["unchanged"], true);
+        let next_query = format!("limit=1&cursor={}", first["next_cursor"].as_str().unwrap());
+        let second = get(&next_query);
+        assert_eq!(second["items"][0]["id"], f.ids[1]);
+        assert_eq!(second["has_more"], false);
+        assert_eq!(poll(&next_query, &second)["unchanged"], true);
+
+        let one = f.ws.lookup(&f.ids[0]).unwrap();
+        one.lock()
+            .db
+            .execute_batch(
+                "UPDATE agents SET state='idle';
+            INSERT INTO user_reads(thread_id,message_id) VALUES(1,1);",
+            )
+            .unwrap();
+        let updated = poll("limit=1", &first);
+        assert_eq!(updated["pause_eligible"], 1);
+        assert_eq!(updated["items"][0]["idle"], 1);
+        assert_eq!(updated["items"][0]["unread"], 0);
+        one.lock()
+            .db
+            .execute("UPDATE agents SET state='working'", [])
+            .unwrap();
+        let working = poll("limit=1", &updated);
+        assert_eq!(working["items"][0]["working"], 1);
+        assert_eq!(working["items"][0]["idle"], 0);
+
+        let two = f.ws.lookup(&f.ids[1]).unwrap();
+        two.lock()
+            .db
+            .execute(
+                "UPDATE agents SET state='paused',pause_reason='restart'",
+                [],
+            )
+            .unwrap();
+        let next = poll(&next_query, &second);
+        assert_eq!(next["items"][0]["paused"], 1);
+        assert_eq!(next["resume_eligible"], 1);
+        assert_eq!(next["restart_paused"], 1);
+
+        f.ws.global
+            .lock()
+            .db
+            .execute("INSERT INTO workspace_start_hold VALUES(1)", [])
+            .unwrap();
+        for (_, engine) in f.ws.engines() {
+            engine.lock().starts_held = true;
+        }
+        let held = poll(&next_query, &next);
+        assert_eq!(
+            held["startup_hold"],
+            json!({"active":true,"project_held":false})
+        );
+        assert_eq!(held["items"][0]["starts_held"], true);
+        assert_eq!(held["resume_eligible"], 0);
+        assert_eq!(held["restart_paused"], 0);
+        f.ws.release_hold(Some(&f.ids[1]), "user").unwrap();
+        let released = poll(&next_query, &held);
+        assert_eq!(released["items"][0]["starts_held"], false);
+        assert_eq!(released["resume_eligible"], 1);
+
+        let filtered = get("search=TWO");
+        assert_eq!(filtered["total"], 1);
+        assert_eq!(filtered["total_agents"], 2);
+        assert_eq!(filtered["items"][0]["id"], f.ids[1]);
+        assert_eq!(get("search=%25")["total"], 0);
+        assert_eq!(get("search=workspace-api-test")["total"], 2);
+        let path = f.root.join("ANew");
+        std::fs::create_dir(&path).unwrap();
+        let added = f.ws.add(path.to_str().unwrap(), "user").unwrap();
+        assert_eq!(get("limit=1")["items"][0]["id"], added["id"]);
+        assert_eq!(
+            f.request("GET", "/dashboard", &next_query, json!({}))
+                .unwrap_err()
+                .0,
+            409
+        );
+    }
+
+    #[test]
+    fn dashboard_validates_cursors_filters_and_byte_budget() {
+        let f = Fixture::new();
+        let get = |query: &str| f.request("GET", "/dashboard", query, json!({}));
+        for query in [
+            "project=any",
+            "limit=0",
+            "max_bytes=511",
+            "search=%ZZ",
+            "search=a&search=b",
+            "since=bad",
+            "cursor=bad",
+        ] {
+            assert_eq!(get(query).unwrap_err().0, 400, "{query}");
+        }
+        assert!(get(&format!("search={}", "x".repeat(4097))).is_err());
+        let old = get("limit=1").unwrap();
+        let cursor = old["next_cursor"].as_str().unwrap();
+        assert_eq!(
+            get(&format!("cursor={cursor}&search=one")).unwrap_err().0,
+            409
+        );
+
+        f.ws.global
+            .lock()
+            .db
+            .execute(
+                "UPDATE workspace_projects SET path=?1 WHERE id=?2",
+                params!["long-path/".repeat(600), f.ids[0]],
+            )
+            .unwrap();
+        let first = get("max_bytes=512").unwrap();
+        assert!(first.to_string().len() <= 512);
+        assert_eq!(first["items"][0]["id"], f.ids[0]);
+        assert_eq!(first["items"][0]["truncated"], true);
+        assert_eq!(first["items"][0]["agents"], 1);
+        let second = get(&format!(
+            "max_bytes=512&cursor={}",
+            first["next_cursor"].as_str().unwrap()
+        ))
+        .unwrap();
+        assert!(second.to_string().len() <= 512);
+        assert_eq!(second["items"][0]["id"], f.ids[1]);
+        assert_eq!(second["has_more"], false);
     }
 
     #[test]

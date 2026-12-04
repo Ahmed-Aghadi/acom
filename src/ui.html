@@ -6,6 +6,7 @@
   <title>acom</title>
   <script>
     (() => {
+      document.documentElement.classList.toggle('installation-route', !new URLSearchParams(location.search).get('project'));
       let theme;
       try { theme = localStorage.getItem('acom:theme'); } catch (_) {}
       document.documentElement.dataset.theme = ['light','dark'].includes(theme) ? theme : matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
@@ -67,6 +68,9 @@
     .sidebar button:hover { background: var(--surface); border-color: var(--muted); color: var(--ink); }
     .project-actions button { flex: 1; min-height: 32px; padding: 4px 8px; font-size: 12px; }
     .navigation { display: grid; gap: 4px; margin-bottom: 24px; }
+    .installation-route :is(.project-banner, nav[aria-label="Project views"], .system-controls > .sidebar-label, [aria-label="Current project actions"], .top [data-open="launch-dialog"]) { display:none; }
+    .home-link { display:flex; align-items:center; gap:12px; padding:8px 12px; border-radius:6px; font-weight:500; color:var(--secondary); text-decoration:none; }
+    .home-link:hover, .home-link[aria-current="page"] { background:var(--panel); color:var(--ink); }
     .navigation button { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 36px; padding: 8px 12px; border: 1px solid transparent; text-align: left; font-weight: 500; color: var(--secondary); }
     .navigation button.active { border-color: var(--line); background: var(--panel); color: var(--ink); }
     .navigation button.active > .icon { color: var(--accent); }
@@ -217,6 +221,39 @@
     th, td { padding: 12px 16px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
     th { background: var(--surface); color: var(--muted); font-size: 12px; font-weight: 500; }
     tr:last-child td { border-bottom: 0; }
+    #page-dashboard { container-type: inline-size; }
+    #dashboard-summary { font-variant-numeric: tabular-nums; }
+    .dashboard-search { display: block; width: min(100%, 360px); margin-bottom: 16px; }
+    .dashboard-table { overflow: hidden; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
+    .dashboard-table table { table-layout: fixed; }
+    .dashboard-table th, .dashboard-table td { padding: 12px; text-align: right; vertical-align: middle; }
+    .dashboard-table th:first-child, .dashboard-table td:first-child { text-align: left; }
+    .dashboard-table th:first-child { width: 40%; }
+    .dashboard-table td:first-child { overflow-wrap: anywhere; }
+    .dashboard-table a { color: var(--ink); text-underline-offset: 3px; text-decoration: none; }
+    .dashboard-table .dashboard-name { color: var(--accent); }
+    .dashboard-metric a[href] > :first-child { text-decoration: underline; text-decoration-color: var(--muted); }
+    .dashboard-table a[href]:hover, .dashboard-table a[href]:focus-visible { color: var(--accent); text-decoration: underline; }
+    .dashboard-name { font-size: 15px; font-weight: 600; }
+    .dashboard-path { display: block; margin-top: 3px; color: var(--muted); line-height: 1.4; }
+    .dashboard-hold { margin-left: 8px; color: var(--warn); font-size: 12px; white-space: nowrap; }
+    .dashboard-metric { font-variant-numeric: tabular-nums; }
+    .dashboard-metric.is-zero a { color: var(--muted); }
+    .dashboard-metric a { display: inline-flex; gap: 4px; align-items: center; justify-content: end; min-width: 28px; min-height: 28px; }
+    .dashboard-metric-label { display: none; }
+    .dashboard-pager { display: flex; justify-content: end; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+    #dashboard-range { margin-right: auto; color: var(--muted); }
+    #dashboard-empty { color: var(--secondary); }
+    @container (max-width: 740px) {
+      .dashboard-table { border: 0; background: none; overflow: visible; }
+      .dashboard-table thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+      .dashboard-table table, .dashboard-table tbody { display: block; }
+      .dashboard-table tbody tr { display: flex; flex-wrap: wrap; column-gap: 14px; margin-bottom: 8px; padding: 12px 16px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
+      .dashboard-table td { display: block; padding: 0; border: 0; }
+      .dashboard-table td:first-child { flex-basis: 100%; margin-bottom: 4px; }
+      .dashboard-metric.is-zero:not([data-metric="agents"]) { display: none; }
+      .dashboard-metric-label { display: inline; color: var(--secondary); }
+    }
     #global-lock-panel { border-top: 1px solid var(--line); padding: 12px 16px; }
     #global-lock-panel summary { width: fit-content; cursor: pointer; }
     .global-lock-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 0; }
@@ -591,6 +628,7 @@
     <aside class="sidebar" id="workspace-sidebar" aria-label="Workspace navigation">
       <div class="brand-row"><div class="brand"><span class="brand-mark" aria-hidden="true">a.</span>acom</div><button class="sidebar-close" data-sidebar-toggle aria-controls="workspace-sidebar" aria-label="Hide sidebar" title="Hide sidebar">×</button></div>
       <p class="brand-subtitle">Agent workspace</p>
+      <a href="/" class="home-link" id="all-projects-link"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h7l2 2h9v12H3zM5 3h6l2 2h6"/></svg>All projects</a>
       <div class="project-banner">
         <label>Project <select id="project-select" aria-label="Project"></select></label>
         <button class="small" data-more="projects" hidden>More projects</button>
@@ -614,7 +652,7 @@
           <button id="resume-project" disabled>Resume project <span id="resume-project-count">(checking)</span></button>
           <button id="resume-project-restart" disabled>Resume restart-paused <span id="restart-project-count">(checking)</span></button>
         </div>
-        <details class="system-menu" id="system-menu"><summary>All projects <span aria-hidden="true">⌄</span></summary>
+        <details class="system-menu" id="system-menu"><summary>All-project actions <span aria-hidden="true">⌄</span></summary>
         <div class="actions">
           <button id="pause-all" title="All projects; stop processes, then release every held lock" disabled>Pause all <span id="pause-all-count">(checking · all projects)</span></button>
           <button id="resume-all" title="All projects" disabled>Resume all <span id="resume-all-count">(checking · all projects)</span></button>
@@ -638,6 +676,20 @@
       <main id="main-content" tabindex="-1">
         <div class="connection-banner" id="connection-banner" role="status" hidden><span id="connection-message">Connection interrupted. Your last view is still available. Retrying automatically.</span><button class="small" id="retry-connection">Retry now</button></div>
     <p class="launch-project" id="result-notice" role="status" hidden></p>
+
+    <section class="page" id="page-dashboard" aria-labelledby="dashboard-title">
+      <div class="page-heading"><div><h1 id="dashboard-title">All projects</h1><p class="page-description" id="dashboard-summary"></p></div><button data-open="project-dialog">Add project</button></div>
+      <input id="dashboard-search" class="dashboard-search" type="search" aria-label="Search projects by name or path" placeholder="Search projects by name or path">
+      <p id="dashboard-error" role="alert" hidden></p>
+      <p id="dashboard-empty" role="status">Loading projects…</p>
+      <div class="dashboard-table" hidden>
+        <table role="table" aria-label="Project activity">
+          <thead role="rowgroup"><tr role="row"><th scope="col">Project</th><th scope="col">Agents</th><th scope="col">Working</th><th scope="col">Idle</th><th scope="col">Paused</th><th scope="col">Crashed</th><th scope="col">Unread</th></tr></thead>
+          <tbody id="dashboard-rows" role="rowgroup"></tbody>
+        </table>
+      </div>
+      <nav class="dashboard-pager" aria-label="Project pages" hidden><span id="dashboard-range"></span><button class="small" id="dashboard-prev">Previous</button><button class="small" id="dashboard-next">Next</button></nav>
+    </section>
 
     <section class="page active" id="page-overview" aria-labelledby="overview-title">
       <div class="page-heading"><div><h1 id="overview-title">Workspace overview</h1><p class="page-description">Agents and shared work in this project</p></div><span class="scope-note"><span id="overview-scope">Current project</span></span></div>
@@ -851,6 +903,7 @@
   <dialog id="message-search-dialog" aria-labelledby="message-search-title"><form id="message-search-form"><h2 id="message-search-title">Search messages</h2><div class="form-grid"><label>Find<select name="mode"><option value="text">Text</option><option value="id">Exact message ID</option></select></label><label>Scope<select name="scope"><option value="all">All threads in this project</option><option value="thread">Current thread</option></select></label><label class="wide">Search<input type="search" name="query" required maxlength="4096" placeholder="Literal text, including code"></label></div><details><summary>More search filters</summary><div class="form-grid"><label>Sender ID<input type="number" name="sender" min="0" step="1" placeholder="Any sender (0 is you)"></label><label>Thread IDs<input name="threads" placeholder="All threads, or IDs like 2,7"></label><label>From (local time)<input type="datetime-local" name="from" step="1"></label><label>To (local time)<input type="datetime-local" name="to" step="1"></label></div></details><div class="actions" style="margin-top:12px"><button type="submit" class="primary">Search</button><button type="button" data-close-search>Close</button></div><p class="meta launch-project" id="message-search-status" role="status">Search complete stored history. Previews do not mark messages read.</p></form><div id="message-search-results" role="region" aria-label="Message search results" tabindex="0"></div><div class="actions"><button type="button" id="message-search-previous" hidden>Newer results</button><button type="button" id="message-search-more" hidden>Older results</button></div></dialog>
   <script src="/assets/markdown-it-15.0.3.min.js" integrity="sha384-ARStLecQmtLYjBgfD3+w+irhiSoLTnFk/ne6c0gRWQKQtC9791ZLMQ9D3OaBISt3"></script>
   <script src="/assets/ui-navigation.js"></script>
+  <script src="/assets/dashboard.js"></script>
   <script src="/assets/charts.js"></script>
   <script src="/assets/project-data.js"></script>
   <script>
@@ -997,7 +1050,16 @@
       catch (_) { if(reference)window.prompt(`Clipboard unavailable. Copy this ${label.toLowerCase()}:`,text);else toast(`Couldn't copy ${label.toLowerCase()}. Select the text and copy it manually.`, true); }
     }
     const emptyState = (icon, title, description = '') => `<div class="empty"><div class="empty-symbol">${svgIcon(icon)}</div><strong>${esc(title)}</strong>${description ? `<p>${esc(description)}</p>` : ''}</div>`;
-    state.agentFilter = 'all'; state.agentSearch = ''; state.agentQuery = null; state.agentFilterDraft = null; state.agentBrowser = [];
+    const installationRoute = !state.selectedProject;
+    const entryHash = location.hash;
+    const entryCategory = /^#agents-(all|working|idle|paused|crashed)$/.exec(entryHash)?.[1];
+    if (!installationRoute && entryHash === '#threads-unread') state.threadFilter = 'unread';
+    function clearEntryHash() {
+      if (entryHash && location.hash === entryHash && (entryCategory || entryHash === '#threads-unread')) {
+        history.replaceState(null, '', location.pathname + location.search);
+      }
+    }
+    state.agentFilter = entryCategory || 'all'; state.agentSearch = ''; state.agentQuery = null; state.agentFilterDraft = null; state.agentBrowser = [];
     state.threadListFilter = {}; state.threadFilterError = null;
     const messageSearch = {sequence:0, page:null, history:[], pending:false};
     let threadSearchTimer = null, memberSearchTimer = null, threadMemberPage = null, agentThreads = null, messageTarget = null;
@@ -1384,10 +1446,32 @@
       toast.timer = setTimeout(() => el.className = 'toast', error ? 10000 : 5000);
     }
 
+    const dashboard = installationRoute ? window.createProjectDashboard({api, onStatus(hold, page) {
+      state.startupHold = hold;
+      state.pauseEligible = page.pause_eligible;
+      state.resumeEligible = page.resume_eligible;
+      state.restartPaused = page.restart_paused;
+      renderRestartResume();
+    }}) : null;
+    async function refreshInstallation() {
+      try {
+        await dashboard.refresh();
+        $('#live-dot').classList.remove('off');
+        setText($('#live-text'), 'live');
+        $('#connection-banner').hidden = true;
+      } catch (error) {
+        $('#live-dot').classList.add('off');
+        setText($('#live-text'), 'connection error');
+        setText($('#connection-message'), `Could not refresh projects. Retrying automatically. ${error.message}`);
+        $('#connection-banner').hidden = false;
+      }
+      if ($('#page-application').classList.contains('active')) await loadServerSettings(true);
+      if ($('#page-storage').classList.contains('active')) { renderStorage(); syncProjectDataPanel(); }
+    }
     let refreshPending = 0;
     async function refresh(initial = false) {
       refreshPending++;
-      try { await refreshOverview(initial); }
+      try { if (installationRoute) await refreshInstallation(); else await refreshOverview(initial); }
       finally { refreshPending--; }
     }
     async function refreshOverview(initial = false) {
@@ -3488,7 +3572,7 @@
         (selected || $('#thread-search')).focus({preventScroll:true}); return;
       }
       const agentFilter = event.target.closest('[data-agent-filter]');
-      if (agentFilter) { clearTimeout(agentSearchTimer); agentSearchTimer = null; state.agentFilter = agentFilter.dataset.agentFilter; await refreshAgentBrowser(); return; }
+      if (agentFilter) { clearEntryHash(); clearTimeout(agentSearchTimer); agentSearchTimer = null; state.agentFilter = agentFilter.dataset.agentFilter; await refreshAgentBrowser(); return; }
       const exactAgent = event.target.closest('[data-exact-agent-id]');
       if (exactAgent) {
         if (Number(exactAgent.dataset.agentQuery) !== currentAgentQuery()?.id) return;
@@ -3512,7 +3596,7 @@
         const key = clearAgentFilter.dataset.clearAgentFilter;
         const index = clearAgentFilter.dataset.removeAgentClause;
         if ((index != null || key === 'query') && Number(clearAgentFilter.closest('[data-agent-query]').dataset.agentQuery) !== currentAgentQuery()?.id) return;
-        if (index == null && (!key || key === 'category')) state.agentFilter = 'all';
+        if (index == null && (!key || key === 'category')) { clearEntryHash(); state.agentFilter = 'all'; }
         const text = index != null ? currentAgentQuery().value.clauses.filter((_,i) => i !== Number(index)).map(clause => clause.text).join(' ') : key === 'category' ? state.agentSearch : '';
         const project = state.selectedProject, loading = setAgentSearch(text);
         if (hadFocus && document.activeElement === document.body && project === state.selectedProject && $('#page-overview').classList.contains('active')) {
@@ -3673,7 +3757,7 @@
         finally { pendingUsage.delete(provider); renderUsage(); } return;
       }
       const threadFilter = event.target.closest('[data-thread-filter]');
-      if(threadFilter) { state.threadFilter=threadFilter.dataset.threadFilter; storeValue('thread-filter',state.threadFilter); await applyThreadFilters(); return; }
+      if(threadFilter) { clearEntryHash(); state.threadFilter=threadFilter.dataset.threadFilter; storeValue('thread-filter',state.threadFilter); await applyThreadFilters(); return; }
       if (event.target.closest('#close-thread')) {
         resetThread(); renderThreads(); return;
       }
@@ -3828,6 +3912,8 @@
       }
       const page = event.target.closest('[data-page]');
       if (page) {
+        if (event.isTrusted) clearEntryHash();
+        $('#all-projects-link').removeAttribute('aria-current');
         const previous=$('.page.active');
         if(previous)previous._scrollTop=window.scrollY;
         document.querySelectorAll('[data-page]').forEach(x => {
@@ -3840,7 +3926,9 @@
         if (compactNavigation.matches) { applySidebar(true); $('#main-content').focus({preventScroll:true}); }
         if (page.dataset.page === 'threads' && state.selectedThread) { restoreThreadScroll(); await refreshThread(false); }
         if (page.dataset.page === 'application') await loadServerSettings();
-        syncHistoryPanels(); syncProjectDataPanel();
+        if (!installationRoute) syncHistoryPanels();
+        if (page.dataset.page === 'storage') renderStorage();
+        syncProjectDataPanel();
         return;
       }
       const thread = event.target.closest('[data-thread]');
@@ -4075,7 +4163,7 @@
     }
     $('#project-select').addEventListener('change', async event => {
       if (!discardSettings()) { event.target.value = state.selectedProject ?? ''; return; }
-      state.editor = null;
+      clearEntryHash(); state.editor = null;
       filterContextRevision++; setSelectedProject(event.target.value);
       messageSearch.sequence++;messageSearch.page=null;messageSearch.history=[];messageSearch.pending=false;
       if($('#message-search-dialog').open)$('#message-search-dialog').close();
@@ -4099,7 +4187,7 @@
       try {
         await api(`/projects/${p.id}/remove`, { method: 'POST', body: '{}' });
         if (state.selectedProject === p.id) {
-          filterContextRevision++; setSelectedProject(null); state.overviewRevision = null; state.editor = null; resetThread();
+          location.replace('/'); return;
         }
         await refresh();
       } catch (error) { toast(error.message, true); }
@@ -4323,6 +4411,7 @@
         if (!discardSettings()) return;
         const result = await api('/projects', { method: 'POST', body: JSON.stringify({ path: new FormData(form).get('path') }) });
         if (submission.current() && project === state.selectedProject) {
+          if (installationRoute) { location.assign('/?project=' + encodeURIComponent(result.id)); return; }
           filterContextRevision++; setSelectedProject(result.id); state.overviewRevision = null; state.editor = null; resetThread();
         }
         await refresh();
@@ -4584,7 +4673,7 @@
     function setSettingsBusy(busy) {
       state.saving = busy;
       $('#project-select').disabled = busy || !state.projects.length;
-      $('[data-open="project-dialog"]').disabled = busy;
+      document.querySelectorAll('[data-open="project-dialog"]').forEach(button => { button.disabled = busy; });
       $('#remove-project').disabled = busy || !state.project || state.project.truncated || pendingProjectRemovals.has(state.project.id) || (state.project.agents ?? state.pages.agents?.total ?? state.agents.length) > 0;
       $('#project-form button.primary').disabled = busy;
       setSettingsControls();
@@ -4655,10 +4744,25 @@
       if(panel)agentTabs.select(panel.id.replace('agent-section-',''));
     });
 
-    resetThread();
+    $('#all-projects-link').addEventListener('click', event => {
+      if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+      if ((state.editor?.dirty || serverSettings.dirty) && !confirm('Discard unsaved settings?')) event.preventDefault();
+    });
+    if (installationRoute) {
+      $('#page-overview').classList.remove('active');
+      $('#page-dashboard').classList.add('active');
+      $('[data-page="overview"]').classList.remove('active');
+      $('[data-page="overview"]').removeAttribute('aria-current');
+      $('#all-projects-link').setAttribute('aria-current','page');
+      setText($('#current-view'), 'All projects');
+      document.title = 'All projects · acom';
+    } else {
+      resetThread();
+      if (entryHash === '#threads-unread' && !initialThreadReference.thread && !initialThreadReference.message) $('[data-page="threads"]').click();
+    }
     refresh(true).then(async()=>{
       const reference=initialThreadReference;initialThreadReference=null;
-      if(reference?.project!==state.selectedProject)return;
+      if(installationRoute || reference?.project!==state.selectedProject)return;
       try{
         if(reference.message&&!reference.thread){const message=await record(query('/messages/'+entityId(reference.message),{agent:0}));if(reference.project!==state.selectedProject)return;reference.thread=message.thread;}
         if(reference.thread)await openThreadReference(reference.thread,reference.message);

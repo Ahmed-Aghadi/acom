@@ -650,7 +650,14 @@ pub struct St {
     pub reaped: HashSet<i64>,
 }
 
+#[derive(Default)]
+struct DashboardCache {
+    agents: Option<(i64, Value)>,
+    unread: Option<(i64, i64)>,
+}
+
 pub struct App {
+    dashboard_cache: Mutex<DashboardCache>,
     pub(crate) project_names: Arc<std::sync::RwLock<ProjectNames>>,
     pub st: Mutex<St>,
     pub cv: Condvar,
@@ -2207,6 +2214,7 @@ impl App {
             home.join("metrics.db"),
         ));
         let app = Arc::new(App {
+            dashboard_cache: Mutex::default(),
             project_names,
             st: Mutex::new(st),
             cv: Condvar::new(),
@@ -6388,6 +6396,46 @@ impl App {
            AND EXISTS(SELECT 1 FROM member_intervals i WHERE i.thread_id=m.thread_id AND i.agent_id=0 AND m.id>i.start_after
              AND (i.end_after IS NULL OR m.id<=i.end_after))) unread
          FROM projects p LEFT JOIN global.configs c ON c.id=p.config"
+    }
+
+    /// Each workspace engine contains one project. Polls read revision counters;
+    /// a message never forces a rescan of agents, or vice versa.
+    pub(crate) fn dashboard_counts(&self, visible: bool) -> R<(Value, Option<i64>, bool)> {
+        let st = self.lock();
+        let (agents_version, unread_version): (i64, i64) = st.db.query_row(
+            "SELECT (SELECT value FROM view_revisions WHERE name='agents'), sum(value)
+             FROM view_revisions WHERE name IN ('threads','messages','members','member_intervals','user_reads')",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let mut cache = self
+            .dashboard_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if cache.agents.as_ref().map(|(version, _)| *version) != Some(agents_version) {
+            let counts = rows(&st.db, &format!(
+                "SELECT count(*) agents, count(*) FILTER (WHERE state='working') working,
+                 count(*) FILTER (WHERE state='idle') idle, count(*) FILTER (WHERE state='paused') paused,
+                 count(*) FILTER (WHERE state='crashed') crashed,
+                 count(*) FILTER (WHERE {PAUSE_ELIGIBLE}) pause_eligible,
+                 count(*) FILTER (WHERE {RESUME_ELIGIBLE}) resume_eligible,
+                 count(*) FILTER (WHERE {RESTART_PAUSED}) restart_paused FROM agents"
+            ), [])?.pop().unwrap();
+            cache.agents = Some((agents_version, counts));
+        }
+        if visible && cache.unread.map(|(version, _)| version) != Some(unread_version) {
+            let unread = st.db.query_row(
+                &format!("SELECT unread FROM ({}) WHERE id=1", Self::project_sql()),
+                [],
+                |r| r.get(0),
+            )?;
+            cache.unread = Some((unread_version, unread));
+        }
+        Ok((
+            cache.agents.as_ref().unwrap().1.clone(),
+            cache.unread.map(|(_, n)| n),
+            st.starts_held,
+        ))
     }
 
     pub fn project_view(&self, id: i64) -> R<Value> {

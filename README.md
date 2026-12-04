@@ -25,7 +25,7 @@ acom serve
 
 Open <http://127.0.0.1:7400/>. Use `acom serve --port 7401` for another port.
 
-1. **Add a project.** Choose the folder where agents should work.
+1. **Add a project.** The home page lists all projects. Choose **Add project** and select the folder where agents should work.
 2. **Review Settings.** New projects use read-only **Default**. Choose **Custom** or **Save as new config** to edit settings. **Apply configuration** applies a selection. Saving an edited shared configuration affects every project using it.
 3. **Launch an agent.** Choose an installed provider, a model your account can use, an effort level and a task. Catalog entries are not account-access checks.
 4. **Follow the work.** Overview groups agents and shows their state, status and usage. **Details** separates their overview, activity, usage, coordination and configuration.
@@ -33,6 +33,8 @@ Open <http://127.0.0.1:7400/>. Use `acom serve --port 7401` for another port.
 Agents receive their identity, task, limits and the built-in [agent guide](src/guide.md). One server manages all your projects, each with its own agents, threads, locks and settings.
 
 ## Workspace
+
+**All projects** shows every project and the total number of agents across them, including finished agents. Open a project by name, or click a count to see its working, idle, paused or crashed agents or its unread threads.
 
 **Settings** edits the selected project's configuration, with sections for models, limits, locks and behavior, recovery, and prompt guidance. **Application settings** holds installation-wide check intervals and browser preferences. **Storage & archives** handles disk usage and project snapshots separately.
 
@@ -96,7 +98,7 @@ Initial grants are optional and saved before the agent starts. `watch` observes 
 - Start with `acom serve --hold` to inspect projects before agents can run. Leave the server running and release the hold from the **Startup hold** banner or a second terminal. Run `acom release-hold --current-project` from one project's folder, or `acom release-hold` for all projects. Manual pauses stay in effect.
 - Choose **Keep paused** on a limit-paused agent to hold it through usage recovery and resume it when ready. Manual pause badges show who paused the agent when known.
 - Configure same-model crash retries and replacement models, including cross-provider recovery. Recognized provider quota interruptions use usage recovery rather than crash replacement.
-- **Pause project** and **Resume project** affect the current project. Global controls are under **All projects**. Agent-list filters never narrow those actions.
+- **Pause project** and **Resume project** affect the current project. Global controls are under **All-project actions**. Agent-list filters never narrow those actions.
 - Grant agents selected pause, resume, close or reopen controls over helpers, chosen agents or a project. No delegated controls are granted by default.
 
 Reported tokens and context appear alongside activity. Historical charts support inspection, zoom and optional live following. Missing or incomplete accounting stays distinct from measured zero. See [limits, recovery and metrics](docs/usage.md) for their exact behavior.

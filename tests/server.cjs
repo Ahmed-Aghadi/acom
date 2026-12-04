@@ -721,7 +721,7 @@ process.stdin.on('end', async () => {
     assert.match(reference.headers.get('content-type'),/text\/plain/);
     assert.match(await reference.text(),/Unresolved cross-generation/);
     if (process.env.ACOM_BROWSER_TEST) {
-      await browserChecks(url, api, first, second, defaults, mine.id);
+      await browserChecks(url, api, first, second, defaults, mine.id, home);
       if (process.env.ACOM_BROWSER_TEST_ONLY) return;
     }
     const a = await api('POST', '/projects', { path: first });
@@ -2631,7 +2631,7 @@ async function browserProjectDataChecks(page,project,folder) {
   await panel.getByLabel('Archive source',{exact:true}).fill(destination);
   const inspected=page.waitForResponse(response=>new URL(response.url()).pathname==='/projects/inspect-archive');
   await panel.getByRole('button',{name:'Inspect archive',exact:true}).click();
-  const review=await(await inspected).json();assert.equal(review.project,project);assert.equal(typeof review.version,'string');assert.equal(review.already_exists,true);
+  const review=await(await inspected).json();assert.equal(review.project,project,review.error);assert.equal(typeof review.version,'string');assert.equal(review.already_exists,true);
   assert.equal(typeof review.configuration.settings,'object');
   await page.waitForFunction(()=>document.querySelector('#project-data-host > section > [role=status]').textContent.includes('already exists'));
   await panel.getByLabel('Imported project folder',{exact:true}).fill(folder);
@@ -2647,7 +2647,87 @@ async function browserProjectDataChecks(page,project,folder) {
   await panel.getByText('Project archives and captured files',{exact:true}).click();
 }
 
-async function browserChecks(url, api, first, second, defaults, mineId) {
+async function dashboardLayouts(page, state) {
+  for (const [layout, width, height] of [['mobile', 390, 844], ['desktop', 1440, 900]]) {
+    await page.setViewportSize({ width, height });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), layout + ' must fit the viewport');
+    if (state === 'populated') {
+      const row = page.locator('#dashboard-rows tr').first();
+      assert.equal(await row.evaluate(node => getComputedStyle(node).display), layout === 'desktop' ? 'table-row' : 'flex');
+      assert.equal(await row.locator('a[href$="#agents-crashed"]').isVisible(), true);
+    }
+    if (process.env.ACOM_SCREENSHOT_DIR) {
+      fs.mkdirSync(process.env.ACOM_SCREENSHOT_DIR, { recursive: true });
+      const prefix = path.join(process.env.ACOM_SCREENSHOT_DIR, `dashboard-${state}-${layout}`);
+      for (const colorScheme of ['dark', 'light']) {
+        await page.emulateMedia({colorScheme});
+        await page.waitForFunction(theme => document.documentElement.dataset.theme === theme, colorScheme);
+        await page.screenshot({ path: prefix + '-' + colorScheme + '.png', animations: 'disabled' });
+      }
+    }
+  }
+}
+
+async function browserDashboardChecks(browser, url, home, first, second) {
+  const page = await browser.newPage();
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  const db = new DatabaseSync(path.join(projectHome(home, first), 'acom.db'));
+  const other = new DatabaseSync(path.join(projectHome(home, second), 'acom.db'));
+  try {
+    const insertAgent = "INSERT INTO agents(id,project,name,task,harness,model,effort,state,launched_by,launched_at) VALUES(?,1,?,'Sample task','codex','test','medium',?,0,0)";
+    const agent = db.prepare(insertAgent);
+    other.prepare(insertAgent).run(1, 'Editor', 'closed');
+    for (const [id, name, state] of [[1,'Review','crashed'],[2,'Documentation','closed'],[3,'Coordinator','idle']]) agent.run(id,name,state);
+    db.exec("INSERT INTO threads(id,project,title,created_by,created_at) VALUES(1,1,'Progress',1,1); INSERT INTO members(thread_id,agent_id) VALUES(1,0); INSERT INTO messages(id,thread_id,sender,text,at) VALUES(1,1,1,'Update',1)");
+    const projectRequests = [];
+    const track = req => { const path = new URL(req.url()).pathname; if (path === '/overview' || path.startsWith('/p/')) projectRequests.push(path); };
+    page.on('request', track);
+    await page.goto(url);
+    await page.waitForFunction(() => /4 agents/i.test(document.querySelector('#dashboard-summary').textContent));
+    const rows = page.locator('#dashboard-rows tr');
+    assert.equal(await rows.count(), 2);
+    await dashboardLayouts(page, 'populated');
+    const search = page.locator('#dashboard-search');
+    await search.fill('second');
+    await page.waitForFunction(() => document.querySelectorAll('#dashboard-rows tr').length === 1);
+    assert.match(await rows.first().innerText(), /second/);
+    assert.match(await page.locator('#dashboard-summary').innerText(), /4 agents/i);
+    assert.deepEqual(projectRequests, [], 'the home page must not fetch a project workspace');
+    page.off('request', track);
+    await search.fill('');
+    const projectRow = rows.filter({has:page.locator('a[href$="#agents-crashed"]')});
+    await projectRow.locator('a[href$="#agents-crashed"]').click();
+    await page.locator('[data-agent-filter="crashed"][aria-pressed="true"]').waitFor();
+    await page.locator('#agents [data-agent="1"]').waitFor();
+    assert.equal(new URL(page.url()).searchParams.get('project'), first);
+    assert.equal(await page.locator('#agents [data-agent]').count(), 1);
+    await page.goBack();
+    await projectRow.locator('a[href$="#threads-unread"]').click();
+    await page.locator('#thread-list [data-thread="1"]').waitFor();
+    assert.equal(await page.locator('[data-thread-filter="unread"]').getAttribute('aria-pressed'), 'true');
+    await page.goBack();
+    await rows.locator('a[href$="' + second + '"]').click();
+    await page.locator('#page-overview').waitFor();
+    assert.equal(new URL(page.url()).searchParams.get('project'), second);
+  } finally {
+    await page.close();
+    other.exec('BEGIN; DELETE FROM agents WHERE id=1; DELETE FROM events WHERE agent=1; COMMIT');
+    other.close();
+    db.exec(`BEGIN;
+      DELETE FROM messages WHERE id=1;
+      DELETE FROM members WHERE thread_id=1;
+      DELETE FROM member_intervals WHERE thread_id=1;
+      DELETE FROM threads WHERE id=1;
+      DELETE FROM agents WHERE id BETWEEN 1 AND 3;
+      DELETE FROM events WHERE thread=1 OR agent BETWEEN 1 AND 3;
+      COMMIT`);
+    db.close();
+  }
+  assert.deepEqual(errors, []);
+}
+
+async function browserChecks(url, api, first, second, defaults, mineId, home) {
   const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
   const browser = await chromium.launch({ headless: true, ...(process.env.PLAYWRIGHT_CHROMIUM ? { executablePath: process.env.PLAYWRIGHT_CHROMIUM } : {}) });
   const page = await browser.newPage();
@@ -2656,7 +2736,7 @@ async function browserChecks(url, api, first, second, defaults, mineId) {
     if (new URL(request.url()).pathname === '/storage') storageRequests.push(request.url());
   });
   const add = async folder => {
-    await page.locator('[data-open="project-dialog"]').click();
+    await page.getByRole('button', {name:'Add project', exact:true}).click();
     await page.locator('#project-form [name=path]').fill(folder);
     await page.locator('#project-form button.primary').click();
     await page.waitForFunction(() => !document.querySelector('#project-dialog').open);
@@ -2664,16 +2744,16 @@ async function browserChecks(url, api, first, second, defaults, mineId) {
   try {
     await page.goto(url);
     await page.waitForFunction(() => document.querySelector('#live-text').textContent === 'live');
-    await page.locator('[data-open="launch-dialog"]').click();
-    assert.equal(await page.locator('#project-dialog').isVisible(), true);
-    await page.locator('[data-close="project-dialog"]:not(.dialog-close)').click();
-    await page.locator('[data-open="project-dialog"]').click();
+    await page.locator('#dashboard-title').waitFor();
+    await page.waitForFunction(() => /0 projects/i.test(document.querySelector('#dashboard-summary').textContent));
+    await dashboardLayouts(page, 'empty');
+    await page.getByRole('button', {name:'Add project', exact:true}).click();
     await page.locator('#project-form [name=path]').fill(first + '/missing');
     await page.locator('#project-form button.primary').click();
     await page.waitForFunction(() => document.querySelector('#toast').classList.contains('error'));
     assert.match(await page.locator('#toast').textContent(), /missing/);
     await page.locator('[data-close="project-dialog"]:not(.dialog-close)').click();
-    await page.locator('[data-open="project-dialog"]').click();
+    await page.getByRole('button', {name:'Add project', exact:true}).click();
     await page.locator('#project-form [name=path]').fill('');
     await page.locator('#browse-project').click();
     await page.waitForFunction(p=>document.querySelector('#folder-path').textContent===p,fs.realpathSync(os.homedir()));
@@ -2695,6 +2775,7 @@ async function browserChecks(url, api, first, second, defaults, mineId) {
     const projects = await api('GET', '/projects');
     const firstId = projects.find(p => p.path === first).id;
     const secondId = projects.find(p => p.path === second).id;
+    await browserDashboardChecks(browser, url, home, firstId, secondId);
     api=api.forProject(secondId);
     assert.equal(await page.locator('#project-path').textContent(), second);
     await page.locator('[data-page=settings]').click();
@@ -2856,13 +2937,13 @@ async function browserChecks(url, api, first, second, defaults, mineId) {
     await page.waitForFunction(() => document.querySelector('#config-select')?.value === 'custom');
     assert.equal(await active.locator('[name=hard]').inputValue(), '1');
     for (const id of [firstId, secondId]) {
-      page.once('dialog', d => d.accept());
-      await page.locator('#project-select').selectOption(String(id));
-      await page.waitForFunction(() => !!document.querySelector('#config-select'));
-      page.removeAllListeners('dialog');
+      await page.goto(url + '/?project=' + id);
+      await page.waitForFunction(id => document.querySelector('#project-select').value === id, id);
       page.once('dialog', d => d.accept());
       await page.locator('#remove-project').click();
-      await page.waitForFunction(id => !Array.from(document.querySelector('#project-select').options).some(o => o.value === String(id)), id);
+      await page.waitForURL(url + '/');
+      await page.locator('#dashboard-title').waitFor();
+      assert.ok(!(await api('GET', '/projects')).some(project => project.id === id));
     }
     assert.equal(fs.existsSync(first), true); assert.equal(fs.existsSync(second), true);
     assert.deepEqual(errors, []);

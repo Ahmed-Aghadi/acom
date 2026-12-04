@@ -1042,6 +1042,7 @@ mod cli_tests {
             "/global-settings",
             "/catalog",
             "/overview",
+            "/dashboard?limit=25",
             "/usage/check",
             "/pause-all",
             "/resume-all",
@@ -2050,6 +2051,7 @@ fn global_route(path: &str) -> bool {
             | "models"
             | "folders"
             | "overview"
+            | "dashboard"
             | "usage"
             | "pause-all"
             | "resume-all"

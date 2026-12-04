@@ -283,7 +283,7 @@ async function fixture(run) {
       res.setHeader('X-Content-Type-Options', 'nosniff');
       return res.end(fs.readFileSync(asset));
     }
-    if(req.method==='GET'&&['/assets/charts.js','/assets/project-data.js','/assets/ui-navigation.js'].includes(pathname)) {
+    if(req.method==='GET'&&['/assets/charts.js','/assets/project-data.js','/assets/ui-navigation.js','/assets/dashboard.js'].includes(pathname)) {
       res.setHeader('Content-Type','text/javascript; charset=utf-8');res.setHeader('X-Content-Type-Options','nosniff');
       return res.end(fs.readFileSync(path.join(__dirname,'../src',path.basename(pathname))));
     }
@@ -293,6 +293,11 @@ async function fixture(run) {
       if(!scopeProject&&pathname==='/metrics'&&entity.startsWith('agent:'))return send({status:400,error:'Agent metrics require a project context'});
       const point={observed_at:at,value_observed_at:at,value:{kind:counter?'counter':'gauge',value:counter?'9007199254740993':42},quality:'final'};
       return send({items:[{...(project?{project}:{}),id:1,series:{entity,metric,kind:counter?'counter':'gauge'},origin:{id:'30000000-0000-4000-8000-000000000001',source_instance:'40000000-0000-4000-8000-000000000001',imported_at:null},envelope:{first:point,last:point,minimum:point,maximum:point,observations:1,qualities:['final'],has_gap:false,has_correction:false,checkpoint:false,resolution_secs:60,sampled_at:at},crosses_range:false}],summaries:[],next:null,status:{available:true},range:{from:Number(params.get('from')),to:Number(params.get('to'))}});
+    }
+    if (pathname === '/dashboard') {
+      const rows=projectRows().map(p=>({...p, ...Object.fromEntries(['working','idle','paused','crashed'].map(state=>[state,data.agents.filter(a=>a.project===p.id&&a.state===state).length])),starts_held:!!data.holdExceptions&&!data.holdExceptions.includes(p.id)}));
+      return send({items:rows,total:rows.length,total_projects:rows.length,total_agents:data.agents.length,revision:hash([rows,data.holdExceptions]),has_more:false,next_cursor:null,
+        ...globalEligible(),restart_paused:data.agents.filter(a=>a.state==='paused'&&a.pause_reason==='restart').length,startup_hold:{active:!!data.holdExceptions,project_held:false}});
     }
     if (req.url.startsWith('/overview')) {
       const id = params.get('project');
@@ -645,7 +650,7 @@ async function fixture(run) {
     page.on('dialog', dialog => { if (page.listenerCount('dialog') === 1) dialog.accept(); });
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
-    await page.goto(`http://127.0.0.1:${server.address().port}`);
+    await page.goto(`http://127.0.0.1:${server.address().port}/?project=${projectId(1)}`);
     await page.waitForFunction(() => document.querySelector('#live-text').textContent === 'live');
     await run(page, data);
     assert.deepEqual(errors, [], 'no uncaught page errors');
@@ -1128,7 +1133,7 @@ test('disk usage invalidates asynchronous project selection before its first ren
   const scan=await holdRequest(page,'**/storage*','GET'),overview=await holdRequest(page,new RegExp(`/overview\\?project=${projectId(3)}(?:&|$)`),'GET');
   try {
     await (await visibleControl(page,'#storage-calculate')).click();await scan.started;
-    await page.locator('[data-open=project-dialog]').click();
+    await page.locator('[data-open=project-dialog]:visible').click();
     await (await visibleControl(page,'#project-form [name=path]')).fill('/projects/third');
     await page.locator('#project-form button.primary').click();await overview.started;
     assert.equal(await page.evaluate(()=>state.selectedProject),projectId(3),'selection changes before the new overview renders');
@@ -1430,23 +1435,19 @@ test('project switching isolates threads; launch can target a different project'
   assert.equal(await page.locator('#project-path').textContent(), '/projects/other');
 }));
 
-test('empty project list prompts for a folder; add and remove never delete files', async () => fixture(async (page, data) => {
+test('add the first project from the dashboard and return there after removal', async () => fixture(async (page, data) => {
   data.projects = [];
-  await reloadPage(page);
-  await page.waitForFunction(() => document.querySelector('#project-select').disabled);
-  await openLaunch(page);
-  assert.equal(await page.locator('#project-dialog').isVisible(), true);
-  await page.locator('[data-close="project-dialog"]:not(.dialog-close)').click();
-  assert.equal(data.requests.length, 0);
-  await page.locator('[data-open="project-dialog"]').click();
+  await page.goto(new URL('/',page.url()).href);
+  await page.getByText('No projects yet.', {exact:true}).waitFor();
+  await page.getByRole('button',{name:'Add project',exact:true}).click();
   await (await visibleControl(page,'#project-form [name=path]')).fill('/projects/new');
   await page.locator('#project-form button.primary').click();
-  await page.waitForFunction(() => !document.querySelector('#project-dialog').open);
-  assert.equal(await page.locator('#project-path').textContent(), '/projects/new');
-  assert.equal(await page.locator('#project-form [name=path]').inputValue(), '');
+  await page.waitForURL(url=>url.searchParams.get('project')===projectId(3));
+  await page.getByText('/projects/new',{exact:true}).first().waitFor();
   page.once('dialog', dialog => dialog.accept());
   await page.locator('#remove-project').click();
-  await page.waitForFunction(() => document.querySelector('#project-select').disabled);
+  await page.waitForURL(url=>!url.searchParams.has('project'));
+  await page.getByText('No projects yet.', {exact:true}).waitFor();
   assert.equal(data.requests.at(-1).url, `/projects/${projectId(3)}/remove`);
 }));
 
@@ -2000,7 +2001,7 @@ test('polling cannot unlock project controls during a settings save', async () =
   await page.locator('[form=settings-form]').click();
   await page.waitForFunction(() => document.querySelector('#toast').textContent === 'Saving settings…');
   await page.waitForTimeout(2100);
-  for (const selector of ['#project-select', '#remove-project', '[data-open=project-dialog]', '[form=settings-form]']) {
+  for (const selector of ['#project-select', '#remove-project', '[data-open=project-dialog]:visible', '[form=settings-form]']) {
     assert.equal(await page.locator(selector).isDisabled(), true, selector);
   }
   await page.waitForFunction(() => document.querySelector('#toast').textContent === 'Settings saved');
@@ -2010,7 +2011,7 @@ test('polling cannot unlock project controls during a settings save', async () =
 }));
 
 test('folder browsing starts at home, navigates, creates and chooses a new folder', async () => fixture(async (page,data)=> {
-  await page.locator('[data-open=project-dialog]').click();
+  await page.locator('[data-open=project-dialog]:visible').click();
   await page.locator('#browse-project').click();
   await page.waitForFunction(()=>document.querySelector('#folder-path').textContent==='/home/example');
   assert.match(await page.locator('#folder-list').textContent(),/note.txt.*File/);
@@ -4150,11 +4151,11 @@ test('a stale launch failure cannot prompt or force a request from a reopened di
 
 test('late project creation preserves reopened paths and the current project', async () => fixture(async (page, data) => {
   const pending = await holdRequest(page, '**/projects');
-  await page.locator('[data-open=project-dialog]').click();
+  await page.locator('[data-open=project-dialog]:visible').click();
   await (await visibleControl(page,'#project-form [name=path]')).fill('/projects/created');
   await page.locator('#project-form button.primary').click(); await pending.started;
   await page.locator('[data-close=project-dialog]:not(.dialog-close)').click();
-  await page.locator('[data-open=project-dialog]').click();
+  await page.locator('[data-open=project-dialog]:visible').click();
   await (await visibleControl(page,'#project-form [name=path]')).fill('/projects/newer-draft');
   pending.release(); await pending.remove();
   await page.waitForFunction(() => !document.querySelector('#project-form button.primary').disabled);
@@ -4165,7 +4166,7 @@ test('late project creation preserves reopened paths and the current project', a
 }));
 
 test('late folder creation does not clear new names or navigate away from a newer location', async () => fixture(async (page, data) => {
-  await page.locator('[data-open=project-dialog]').click(); await page.locator('#browse-project').click();
+  await page.locator('[data-open=project-dialog]:visible').click(); await page.locator('#browse-project').click();
   await page.waitForFunction(() => document.querySelector('#folder-path').textContent === '/home/example');
   const pending = await holdRequest(page, '**/folders');
   await (await visibleControl(page,'#folder-form [name=name]')).fill('Created');
@@ -4531,7 +4532,7 @@ test('changed record versions restart chunk hydration instead of stitching old a
 
 test('folder paging reaches every entry and restarts when the listing changes during continuation', async () => fixture(async (page,data) => {
   data.pageLimit=2; data.folders['/home/example'].entries=Array.from({length:6},(_,i)=>({name:`folder${i+1}`,path:`/home/example/folder${i+1}`,directory:true}));
-  await manualPolling(page); await reloadPage(page); await page.locator('[data-open=project-dialog]').click(); await page.locator('#browse-project').click();
+  await manualPolling(page); await reloadPage(page); await page.locator('[data-open=project-dialog]:visible').click(); await page.locator('#browse-project').click();
   await page.locator('#folder-list [data-folder]').first().waitFor();
   assert.equal(await page.locator('#folder-list [data-folder]').count(),2);
   const pending=await holdRequest(page,url=>url.pathname==='/folders'&&url.searchParams.has('after'),'GET');
@@ -7599,7 +7600,7 @@ test('modal backdrop dismissal ignores inside interactions and drags that began 
 
 test('closing a nested modal restores its parent without unlocking or dismissing it', async () => fixture(async (page,data) => {
   await manualPolling(page); await reloadPage(page);
-  await page.locator('[data-open=project-dialog]').click();
+  await page.locator('[data-open=project-dialog]:visible').click();
   await (await visibleControl(page,'#project-form [name=path]')).fill('/projects/unsubmitted');
   await page.locator('#browse-project').click(); await page.locator('#folder-dialog').waitFor();
   await page.locator('#folder-dialog .dialog-close').click();
@@ -8231,8 +8232,26 @@ test('startup hold releases only the confirmed scope and keeps manual pause cont
   assert.deepEqual(data.requests.map(r=>[r.url,r.body]),[['/release-hold',{project:projectId(1)}],['/release-hold',{}],['/release-hold',{}]]);
 }));
 
+test('installation settings and storage work from the dashboard without selecting a project', async () => fixture(async (page,data) => {
+  await page.goto(new URL('/',page.url()).href);
+  await page.getByRole('heading',{name:'All projects'}).waitFor();
+  await page.locator('[data-page=application]').click();
+  const interval=page.locator('[name=usage_poll_secs]');
+  await page.waitForFunction(()=>document.querySelector('[name=usage_poll_secs]').value==='120');
+  await interval.fill('90');
+  data.globalSettings.usage_poll_secs=240;
+  await page.evaluate(()=>refresh());
+  assert.equal(await interval.inputValue(),'90');
+  assert.match(await page.locator('#server-settings-status').textContent(),/changed elsewhere/);
+  await page.locator('[data-page=storage]').click();
+  assert.match(await page.locator('#storage-scope').textContent(),/no project selected/);
+  await page.locator('#all-projects-link').click();
+  await page.getByRole('heading',{name:'All projects'}).waitFor();
+  assert.equal(new URL(page.url()).search,'');
+}));
+
 test('startup hold can be released before any project has been added', async () => fixture(async (page,data) => {
-  await manualPolling(page); data.holdExceptions=[]; data.projects=[]; await page.evaluate(()=>refresh());
+  data.holdExceptions=[]; data.projects=[]; await page.goto(new URL('/',page.url()).href); await page.waitForFunction(()=>document.querySelector('#live-text').textContent==='live');
   const all=page.getByRole('button',{name:'Allow starts in all projects'});
   assert.equal(await page.getByRole('button',{name:'Allow starts in this project'}).isVisible(),false);
   assert.equal(await all.isEnabled(),true);

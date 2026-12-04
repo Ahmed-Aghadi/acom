@@ -1,0 +1,95 @@
+// Exercise the dashboard's live paging and responsive layout without project workers.
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
+
+test('dashboard keeps a stable visible page as counts, queries and layouts change', async t => {
+  const browser = await chromium.launch(process.env.PLAYWRIGHT_CHROMIUM ? {executablePath: process.env.PLAYWRIGHT_CHROMIUM} : {});
+  t.after(() => browser.close());
+  const page = await browser.newPage({viewport: {width: 1200, height: 800}});
+  const html = fs.readFileSync(path.join(__dirname, '../src/ui.html'), 'utf8');
+  const source = html.match(/<section\b[^>]*\bid="page-dashboard"[\s\S]*?<\/section>/)[0];
+  await page.setContent(html.match(/<style>[\s\S]*?<\/style>/)[0] + '<main>' + source + '</main>');
+  await page.addScriptTag({path: path.join(__dirname, '../src/dashboard.js')});
+  await page.evaluate(async () => {
+    document.querySelector('#page-dashboard').classList.add('active');
+    window.entries = Array.from({length: 30}, (_, index) => ({
+      id: String(index + 1), name: 'Project ' + (index + 1), path: '/example/project-' + (index + 1),
+      agents: index < 29 ? 1 : 4, working: 0, idle: 1, paused: 0, crashed: 0, unread: 0, starts_held: index === 29
+    }));
+    window.calls = [];
+    window.rev = 1;
+    window.dash = window.createProjectDashboard({
+      onStatus: () => {},
+      api: async raw => {
+        const query = new URL(raw, 'http://localhost').searchParams;
+        const cursor = Number(query.get('cursor') || 0);
+        const search = query.get('search') || '';
+        window.calls.push({cursor, search});
+        if (window.stall) {
+          window.stall = false;
+          await new Promise(resolve => {window.release = resolve;});
+        }
+        if (cursor && window.staleCursor) {
+          window.staleCursor = false;
+          throw Object.assign(new Error('Registry changed'), {status: 409});
+        }
+        const rows = entries.filter(x => (x.name + x.path).includes(search));
+        const items = rows.slice(cursor, cursor + 25);
+        const revision = [window.rev, cursor, search].join('/');
+        if (query.get('since') === revision) return {unchanged: true, revision};
+        return {items, total: rows.length, total_projects: entries.length, total_agents: entries.reduce((sum, x) => sum + x.agents, 0),
+          has_more: cursor + items.length < rows.length, next_cursor: String(cursor + items.length), revision, startup_hold: {active: false}};
+      }
+    });
+    await dash.refresh();
+  });
+
+  const rows = page.locator('#dashboard-rows tr');
+  const summary = page.locator('#dashboard-summary');
+  const search = page.locator('#dashboard-search');
+  assert.equal(await summary.textContent(), '30 projects · 33 agents');
+  assert.equal(await rows.count(), 25);
+  assert.equal(await rows.first().locator('.dashboard-name').getAttribute('href'), '/?project=1');
+  assert.equal(await rows.first().locator('[data-metric="agents"] a').getAttribute('href'), '/?project=1#agents-all');
+  await page.click('#dashboard-next');
+  await page.waitForFunction(() => document.querySelector('#dashboard-range').textContent.startsWith('26–30'));
+  assert.equal(await rows.count(), 5);
+  assert.equal(await rows.last().locator('.dashboard-hold').isVisible(), true);
+  await page.evaluate(async () => {
+    const row = document.querySelector('#dashboard-rows tr:last-child');
+    row.querySelector('.dashboard-name').focus();
+    const range = document.createRange();
+    range.selectNodeContents(row.querySelector('.dashboard-path'));
+    getSelection().removeAllRanges();
+    getSelection().addRange(range);
+    entries.at(-1).unread++;
+    window.rev++;
+    await dash.refresh();
+  });
+  assert.equal(await page.evaluate(() => document.activeElement.textContent), 'Project 30');
+  assert.equal(await page.evaluate(() => getSelection().toString()), '/example/project-30');
+  assert.equal(await rows.last().locator('[data-metric="unread"] a').getAttribute('href'), '/?project=30#threads-unread');
+  assert.equal(await rows.last().locator('[data-metric="working"]').isVisible(), true);
+  await page.setViewportSize({width: 390, height: 844});
+  assert.equal(await rows.last().locator('[data-metric="working"]').isVisible(), false);
+  assert.equal(await rows.last().locator('[data-metric="unread"] .dashboard-metric-label').isVisible(), true);
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  await page.evaluate(async () => { window.staleCursor = true; await dash.refresh(); });
+  assert.equal(await rows.first().locator('.dashboard-name').textContent(), 'Project 1');
+  await page.evaluate(() => { window.stall = true; void dash.refresh(); });
+  await page.waitForFunction(() => !!window.release);
+  await search.fill('project-30');
+  await page.waitForFunction(() => document.querySelectorAll('#dashboard-rows tr').length === 1);
+  await page.evaluate(() => window.release());
+  assert.equal(await rows.first().locator('.dashboard-name').textContent(), 'Project 30');
+  assert.equal(await summary.textContent(), '30 projects · 33 agents');
+  await search.fill('no such project');
+  await page.getByText('No matching projects.', {exact: true}).waitFor();
+  await page.evaluate(() => { window.entries = []; window.rev++; });
+  await search.fill('');
+  await page.getByText('No projects yet.', {exact: true}).waitFor();
+  assert.equal(await summary.textContent(), '0 projects · 0 agents');
+});

@@ -19,6 +19,7 @@ use std::time::Duration;
 
 const UI: &str = include_str!("ui.html");
 const MARKDOWN: &str = include_str!("vendor/markdown-it-15.0.3.min.js");
+const DASHBOARD_SCRIPT: &str = include_str!("dashboard.js");
 const NAVIGATION: &str = include_str!("ui-navigation.js");
 const CHARTS: &str = include_str!("charts.js");
 const PROJECT_DATA: &str = include_str!("project-data.js");
@@ -543,7 +544,8 @@ fn validate_request(method: &str, p: &[&str], q: &Query, b: &Value) -> R<()> {
                 | "markdown-NOTICES.txt"
                 | "charts.js"
                 | "project-data.js"
-                | "ui-navigation.js",
+                | "ui-navigation.js"
+                | "dashboard.js",
             ],
         ) => ("", "", ""),
         ("GET", ["models"] | ["catalog"] | ["agents", _, "project"]) => ("", "", ""),
@@ -940,6 +942,7 @@ fn route(app: &Arc<App>, method: &str, p: &[&str], q: &Query, b: &Value) -> R<Re
     let reply = match (method, p) {
         ("GET", []) => Reply::Html(UI),
         ("GET", ["assets", "markdown-it-15.0.3.min.js"]) => Reply::Script(MARKDOWN),
+        ("GET", ["assets", "dashboard.js"]) => Reply::Script(DASHBOARD_SCRIPT),
         ("GET", ["assets", "ui-navigation.js"]) => Reply::Script(NAVIGATION),
         ("GET", ["assets", "charts.js"]) => Reply::Script(CHARTS),
         ("GET", ["assets", "project-data.js"]) => Reply::Script(PROJECT_DATA),
