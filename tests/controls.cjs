@@ -185,18 +185,19 @@ test('bulk grants saved in Details authorize only the chosen scope', {skip: !pro
     await page.locator('[data-agent="1"] [data-action=details]').click();
     await page.locator('#agent-tabs').getByText('Configuration', {exact:true}).click();
     await page.locator('#agent-permissions > summary').click();
-    await page.locator('#permission-add').click();
-    await page.locator('#permission-action-0').selectOption('multiple');
-    await page.locator('#permission-scope-0').selectOption('launched');
-    await page.getByRole('checkbox', {name:'All actions', exact:true}).check();
+    const scope=page.locator('#permission-rules [data-scope="launched"]');
+    await scope.getByLabel('All actions and states').check();
+    await scope.locator('[data-action-row=close]').getByLabel('paused',{exact:true}).uncheck();
     assert.equal(db.prepare('SELECT COUNT(*) AS n FROM control_grants').get().n, 0);
     await page.locator('#permission-save').click();
-    await page.getByText('4 saved rules.', {exact:true}).waitFor();
+    await page.getByText('4 saved grants.', {exact:true}).waitFor();
     const {grants} = await (await fetch(projectUrl + '/agents/1/permissions')).json();
     assert.deepEqual(grants.map(rule=>rule.action).sort(), ['close','pause','reopen','resume']);
     assert.ok(grants.every(rule=>rule.scope==='launched'));
-    const result = await execute(['close','--agents','3,4']);
-    assert.deepEqual(result.value.results.map(row=>row.outcome), ['applied','rejected']);
+    assert.deepEqual(grants.find(rule=>rule.action==='close').states,['crashed','done','idle','working']);
+    const result = await execute(['close','--agents','2,3,4']);
+    assert.deepEqual(result.value.results.map(row=>row.outcome), ['rejected','applied','rejected']);
+    assert.equal(state(2),'paused');
     assert.equal(state(3), 'closed');
     assert.equal(state(4), 'idle');
   } finally {

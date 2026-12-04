@@ -916,25 +916,38 @@ test('subscription cancellations use the original project without locking the sa
   } finally {held.release();await held.remove();}
 }));
 
+function grantScope(page,scope,launch=false) {
+  return page.locator((launch?'#launch-permission-rules':'#permission-rules')+' [data-scope="'+scope+'"]').first();
+}
+async function openGrantScope(page,scope,launch=false) {
+  const group=grantScope(page,scope,launch);
+  if(!await group.evaluate(node=>node.open))await group.locator(':scope > summary').click();
+  return group;
+}
+function grantState(group,action,state) {
+  return group.locator('[data-action-row="'+action+'"] [data-permission-state="'+state+'"]');
+}
+
 test('delegated controls are opt-in, validate eligible states and save or revoke only on explicit submission',async()=>fixture(async(page,data)=>{
   data.agents=[{id:1,project:projectId(1),name:'Coordinator',state:'idle'},...['working','paused'].map((state,index)=>({id:index+2,project:projectId(1),name:`Worker ${index+2}`,state}))];
   await manualPolling(page);await reloadPage(page);await page.locator('[data-id="1"][data-action=details]').click();
   assert.equal(data.getRequests.filter(url=>url.includes('/permissions')).length,0);
   await (await visibleControl(page,'#agent-permissions > summary')).click();await page.waitForFunction(()=>permissionEntry().loaded&&!permissionEntry().loading);
-  assert.equal(await page.locator('[data-permission-rule]').count(),0);
+  assert.equal(await page.locator('#permission-rules [data-permission-state]:checked').count(),0);
   assert.equal(await page.locator('#permission-save').isDisabled(),true);
-  await (await visibleControl(page,'#permission-add')).click();
-  assert.equal(await page.locator('#permission-action-0').inputValue(),'');
-  assert.equal(await page.locator('#permission-scope-0').inputValue(),'');
-  await (await visibleControl(page,'#permission-action-0')).selectOption('pause');await (await visibleControl(page,'#permission-scope-0')).selectOption('selected');
-  assert.deepEqual(await page.locator('[data-permission-state]').evaluateAll(nodes=>nodes.map(node=>node.dataset.permissionState)),['working','idle','done']);
-  await (await visibleControl(page,'#permission-state-0-idle')).check();
-  for(const targets of ['', '0', '-1','1','2, invalid']) {await (await visibleControl(page,'#permission-targets-0')).fill(targets);assert.equal(await page.locator('#permission-save').isDisabled(),true,targets);}
-  await (await visibleControl(page,'#permission-targets-0')).fill('2, 3');assert.equal(await page.locator('#permission-save').isEnabled(),true);
-  await (await visibleControl(page,'#permission-targets-0')).press('Enter');assert.equal(await page.locator('#agent-dialog').isVisible(),true,'Enter in an editor input cannot submit the dialog’s Close form');
-  await page.locator('.permission-rule details > summary').click();await page.locator('[data-permission-search]').fill('Worker 3');
+  const group=await openGrantScope(page,'selected');
+  assert.deepEqual(await group.locator('[data-action-row=pause] [data-permission-state]').evaluateAll(nodes=>nodes.map(node=>node.dataset.permissionState)),['working','idle','done']);
+  await grantState(group,'pause','idle').check();
+  for(const targets of ['', '0', '-1','1','2, invalid']) {await group.locator('[data-permission-targets]').fill(targets);assert.equal(await page.locator('#permission-save').isDisabled(),true,targets);}
+  await group.locator('[data-permission-targets]').fill('2, 3');assert.equal(await page.locator('#permission-save').isEnabled(),true);
+  await group.locator('[data-permission-targets]').press('Enter');assert.equal(await page.locator('#agent-dialog').isVisible(),true,'Enter in an editor input cannot submit the dialog’s Close form');
+  await group.locator('.permission-picker > summary').click();await page.locator('[data-permission-search]').fill('Worker 3');
   assert.equal(await page.locator('[data-permission-candidate]:visible').count(),1);
   assert.equal(await page.locator('[data-permission-target="1"]').count(),0,'self cannot be selected');
+  await group.locator('[data-permission-targets]').fill('2, 003');
+  await group.locator('[data-permission-target="3"]').uncheck();
+  assert.equal(await group.locator('[data-permission-targets]').inputValue(),'2');
+  await group.locator('[data-permission-target="3"]').check();
   assert.equal(data.requests.length,0,'editing permissions never autosaves');
   await (await visibleControl(page,'#permission-save')).click();await page.waitForFunction(()=>!permissionEntry().saving&&!permissionDirty(permissionEntry()));
   assert.deepEqual(data.permissionGrants[`${projectId(1)}:1`],[{action:'pause',scope:'selected',states:['idle'],agents:[2,3]}]);
@@ -950,12 +963,13 @@ test('permission drafts preserve focus across polling and selection, then reject
   data.permissionGrants={[key]:[{action:'pause',scope:'project',states:['idle']}]};
   await manualPolling(page);await reloadPage(page);await page.locator('[data-id="1"][data-action=details]').click();await (await visibleControl(page,'#agent-permissions > summary')).click();
   await page.waitForFunction(()=>permissionEntry().loaded&&!permissionEntry().loading);
-  await (await visibleControl(page,'#permission-state-0-working')).check();await (await visibleControl(page,'#permission-action-0')).focus();
-  const input=await page.locator('#permission-action-0').elementHandle();await page.evaluate(()=>refresh());
-  assert.equal(await page.locator('#permission-action-0').evaluate((node,old)=>node===old&&document.activeElement===node,input),true);
+  const group=await openGrantScope(page,'project'), working=grantState(group,'pause','working');
+  await working.check();await working.focus();
+  const input=await working.elementHandle();await page.evaluate(()=>refresh());
+  assert.equal(await working.evaluate((node,old)=>node===old&&document.activeElement===node,input),true);
   await page.locator('#agent-dialog .dialog-close').click();await page.locator('[data-id="2"][data-action=details]').click();await page.locator('#agent-dialog .dialog-close').click();
   await page.locator('[data-id="1"][data-action=details]').click();await (await visibleControl(page,'#agent-permissions > summary')).click();
-  assert.equal(await page.locator('#permission-state-0-working').isChecked(),true);
+  assert.equal(await grantState(grantScope(page,'project'),'pause','working').isChecked(),true);
   await page.waitForFunction(()=>!permissionEntry().loading);
   const staleWrite=await holdRequest(page, url=>url.pathname==='/agents/1/permissions','PUT');
   await (await visibleControl(page,'#permission-save')).click();
@@ -963,28 +977,28 @@ test('permission drafts preserve focus across polling and selection, then reject
   data.permissionGrants[key]=[];
   staleWrite.release();await staleWrite.remove();
   await page.waitForFunction(()=>permissionEntry().conflict&&!permissionEntry().saving);
-  assert.equal(await page.locator('#permission-state-0-working').isChecked(),true,'a rejected save retains its draft');
+  assert.equal(await grantState(grantScope(page,'project'),'pause','working').isChecked(),true,'a rejected save retains its draft');
   assert.deepEqual(data.permissionGrants[key],[],'a stale version cannot restore permissions');
   assert.equal(await page.locator('#permission-save').isDisabled(),true);await page.evaluate(()=>refresh());
   assert.equal(data.requests.length,1,'polling does not retry a rejected write');
   await (await visibleControl(page,'#permission-reset')).click();await page.waitForFunction(()=>permissionEntry().loaded&&!permissionEntry().loading);
-  assert.equal(await page.locator('[data-permission-rule]').count(),0);
+  assert.equal(await page.locator('#permission-rules [data-permission-state]:checked').count(),0);
   assert.equal(await page.locator('#permission-save').isDisabled(),true);
 }));
 
 test('permission saves retain the original project and agent while another project edits the same local ID',async()=>fixture(async(page,data)=>{
   data.agents=[1,2].map(project=>({id:1,project:projectId(project),name:`Coordinator ${project}`,state:'idle'}));
   await manualPolling(page);await reloadPage(page);await page.locator('[data-action=details]').click();await (await visibleControl(page,'#agent-permissions > summary')).click();await page.waitForFunction(()=>permissionEntry().loaded&&!permissionEntry().loading);
-  await (await visibleControl(page,'#permission-add')).click();await (await visibleControl(page,'#permission-action-0')).selectOption('resume');await (await visibleControl(page,'#permission-scope-0')).selectOption('launched');await (await visibleControl(page,'#permission-state-0-paused')).check();
+  await grantState(await openGrantScope(page,'launched'),'resume','paused').check();
   const held=await holdRequest(page,url=>url.pathname==='/agents/1/permissions'&&url.searchParams.get('project')===projectId(1),'PUT');
   try {
     await (await visibleControl(page,'#permission-save')).click();await held.started;
     await page.locator('#permission-save').dispatchEvent('click');
     await page.locator('#agent-dialog .dialog-close').click();await page.locator('#project-select').selectOption(projectId(2));await page.waitForFunction(()=>state.selectedProject===projectId(2)&&refreshPending===0);
     await page.locator('[data-action=details]').click();await (await visibleControl(page,'#agent-permissions > summary')).click();await page.waitForFunction(()=>permissionEntry().loaded&&!permissionEntry().loading);
-    await (await visibleControl(page,'#permission-add')).click();await (await visibleControl(page,'#permission-action-0')).selectOption('close');await (await visibleControl(page,'#permission-scope-0')).selectOption('project');await (await visibleControl(page,'#permission-state-0-idle')).check();
+    await grantState(await openGrantScope(page,'project'),'close','idle').check();
     held.release();await held.remove();await page.waitForFunction(()=>!permissionDrafts.get(localKey(1,projectId(1))).saving);
-    assert.equal(await page.locator('#permission-action-0').inputValue(),'close');
+    assert.equal(await grantState(grantScope(page,'project'),'close','idle').isChecked(),true);
     assert.equal(await page.locator('#permission-save').isEnabled(),true);
     assert.deepEqual(data.permissionGrants[`${projectId(1)}:1`],[{action:'resume',scope:'launched',states:['paused']}]);
     assert.equal(data.permissionGrants[`${projectId(2)}:1`],undefined);
@@ -992,28 +1006,29 @@ test('permission saves retain the original project and agent while another proje
   } finally {held.release();await held.remove();}
 }));
 
-test('selected stale permission rows cannot remove a different current rule after an external edit',async()=>fixture(async(page,data)=>{
+test('stale permission checkboxes cannot edit newly loaded grants after an external change',async()=>fixture(async(page,data)=>{
   data.agents=[{id:1,project:projectId(1),name:'Coordinator',state:'idle'}];const key=`${projectId(1)}:1`;
   data.permissionGrants={[key]:[{action:'pause',scope:'project',states:['idle']}]};
   await manualPolling(page);await reloadPage(page);await page.locator('[data-action=details]').click();await (await visibleControl(page,'#agent-permissions > summary')).click();await page.waitForFunction(()=>permissionEntry().loaded&&!permissionEntry().loading);
-  await selectText(page,'[data-permission-rule="0"] legend');
+  const old=grantState(grantScope(page,'project'),'pause','idle');
+  await selectText(page,'#permission-rules [data-scope=project] summary');
   data.permissionGrants[key]=[{action:'resume',scope:'launched',states:['paused']}];await page.evaluate(()=>refresh());
-  await page.locator('[data-permission-remove="0"]').dispatchEvent('click');
-  assert.equal(await page.evaluate(()=>permissionEntry().rules[0]?.action),'resume');
+  await old.dispatchEvent('input');
+  assert.equal(await page.evaluate(()=>permissionValue(permissionEntry())[0]?.action),'resume');
   assert.equal(await page.evaluate(()=>permissionDirty(permissionEntry())),false);assert.equal(data.requests.length,0);
   await page.evaluate(()=>{getSelection().removeAllRanges();document.dispatchEvent(new Event('selectionchange'));});
-  assert.equal(await page.locator('#permission-action-0').inputValue(),'resume');
+  assert.equal(await grantState(grantScope(page,'launched'),'resume','paused').isChecked(),true);
 }));
 
 test('replaced agents have read-only delegated controls and failed permission writes are never retried',async()=>fixture(async(page,data)=>{
   data.agents=[{id:1,project:projectId(1),name:'Coordinator',state:'idle'}];
   data.permissionGrants={[`${projectId(1)}:1`]:[{action:'pause',scope:'project',states:['idle']}]};
   await manualPolling(page);await reloadPage(page);await page.locator('[data-action=details]').click();await (await visibleControl(page,'#agent-permissions > summary')).click();await page.waitForFunction(()=>permissionEntry().loaded&&!permissionEntry().loading);
-  await (await visibleControl(page,'#permission-state-0-working')).check();data.permissionsWriteError='Permission storage unavailable';
+  await grantState(await openGrantScope(page,'project'),'pause','working').check();data.permissionsWriteError='Permission storage unavailable';
   await (await visibleControl(page,'#permission-save')).click();await page.waitForFunction(()=>!!permissionEntry().error&&!permissionEntry().saving);
-  await page.evaluate(()=>refresh());assert.equal(data.requests.length,1);assert.equal(await page.locator('#permission-state-0-working').isChecked(),true);
+  await page.evaluate(()=>refresh());assert.equal(data.requests.length,1);assert.equal(await grantState(grantScope(page,'project'),'pause','working').isChecked(),true);
   data.agents[0].state='replaced';await page.evaluate(()=>refresh());
-  for(const selector of ['#permission-add','#permission-revoke','#permission-save','#permission-action-0'])assert.equal(await page.locator(selector).isDisabled(),true,selector);
+  for(const selector of ['#permission-revoke','#permission-save','#permission-rules [data-scope=project] [data-permission-action=pause]'])assert.equal(await page.locator(selector).isDisabled(),true,selector);
   assert.match(await page.locator('#permission-status').textContent(),/Replaced agents/);
 }));
 
@@ -2417,7 +2432,7 @@ test('model errors offer an explicit alternative launch while retaining the orig
   assert.equal(await page.locator('[data-action=resume]').textContent(),'Retry same model');
   await page.locator('[data-action=another-model]').click();
   await page.waitForFunction(() => document.querySelector('#launch-form [name=task]').value === 'Original task');
-  assert.equal(await page.locator('#launch-permission-rules [data-permission-rule]').count(),0,'another task must not reuse a prior permission draft');
+  assert.equal(await page.locator('#launch-permission-rules [data-permission-state]:checked').count(),0,'another task must not reuse a prior permission draft');
   assert.equal(await page.locator('#launch-form [name=task]').inputValue(),'Original task');
   assert.equal(await page.locator('#launch-harness').inputValue(),'codex');
   await page.locator('#launch-model').selectOption('gpt-6-luna');
@@ -5564,7 +5579,7 @@ const detailPanels = {
   subscriptions: {root:'#agent-subscription-items',rows:'[data-subscription]',empty:/No subscriptions or deferred waits/},
   lifecycle: {root:'#agent-lifecycle-items',rows:'.event',empty:/No lifecycle changes recorded/},
   diagnostics: {root:'#agent-diagnostics-items',rows:'.event',empty:/No coordination warnings recorded/},
-  permissions: {root:'#permission-rules',rows:'[data-permission-rule]',empty:/No delegated permissions/},
+  permissions: {root:'#permission-rules',rows:'[data-permission-state]:checked',empty:/No delegated permissions/},
 };
 function seedDetailPanels(data,populated=true) {
   data.agents=[{id:1,project:projectId(1),name:'Coordinator',state:'idle'}];
@@ -7895,10 +7910,7 @@ test('validation reveals the first invalid settings section when several section
 
 async function addLaunchGrant(page,scope='launched') {
   if(!await page.locator('#launch-permissions').evaluate(node=>node.open))await page.locator('#launch-permissions > summary').click();
-  await page.locator('#launch-permission-add').click();
-  await page.locator('#launch-permission-action-0').selectOption('close');
-  await page.locator('#launch-permission-scope-0').selectOption(scope);
-  await page.locator('#launch-permission-state-0-idle').check();
+  await grantState(await openGrantScope(page,scope,true),'close','idle').check();
 }
 
 test('launch permissions are optional, validated, sent atomically and cleared after success',async()=>fixture(async(page,data)=>{
@@ -7906,13 +7918,13 @@ test('launch permissions are optional, validated, sent atomically and cleared af
   assert.equal(await page.locator('#launch-permissions').evaluate(node=>node.open),false);
   await page.locator('#launch-form [name=task]').fill('Coordinate review');
   await page.locator('#launch-permissions > summary').click();
-  await page.locator('#launch-permission-add').click();
+  const selected=await openGrantScope(page,'selected',true);
+  await grantState(selected,'close','idle').check();
   await page.locator('#launch-form button.primary').click();
   assert.equal(data.requests.filter(row=>row.url==='/agents').length,0);
-  assert.match(await page.locator('#launch-permission-status').textContent(),/choose an action/);
-  await page.locator('#launch-permission-action-0').selectOption('close');
-  await page.locator('#launch-permission-scope-0').selectOption('launched');
-  await page.locator('#launch-permission-state-0-idle').check();
+  assert.match(await page.locator('#launch-permission-status').textContent(),/positive agent IDs/);
+  await grantState(selected,'close','idle').uncheck();
+  await addLaunchGrant(page);
   await page.locator('#launch-form button.primary').click();
   await page.waitForFunction(()=>!document.querySelector('#launch-dialog').open);
   const launch=data.requests.filter(row=>row.url==='/agents');
@@ -7920,19 +7932,19 @@ test('launch permissions are optional, validated, sent atomically and cleared af
   assert.deepEqual(launch[0].body.grants,[{action:'close',scope:'launched',states:['idle']}]);
   assert.equal(data.requests.some(row=>row.url.endsWith('/permissions')),false);
   await openLaunch(page);
-  assert.equal(await page.locator('#launch-permission-rules [data-permission-rule]').count(),0);
+  assert.equal(await page.locator('#launch-permission-rules [data-permission-state]:checked').count(),0);
   assert.equal(await page.locator('#launch-permissions').evaluate(node=>node.open),false);
 }));
 
 test('launch permission selections never cross project boundaries',async()=>fixture(async(page,data)=>{
   await openLaunch(page);await addLaunchGrant(page,'selected');
-  await page.locator('#launch-permission-targets-0').fill('1');
+  await grantScope(page,'selected',true).locator('[data-permission-targets]').fill('1');
   await page.evaluate(project=>{
-    const selection=getSelection(),range=document.createRange();range.selectNodeContents(document.querySelector('#launch-permission-rules legend'));
+    const selection=getSelection(),range=document.createRange();range.selectNodeContents(document.querySelector('#launch-permission-rules summary'));
     selection.removeAllRanges();selection.addRange(range);
     const select=document.querySelector('#launch-project-select');select.value=project;select.dispatchEvent(new Event('change',{bubbles:true}));
   },projectId(2));
-  assert.equal(await page.locator('#launch-permission-rules [data-permission-rule]').count(),0);
+  assert.equal(await page.locator('#launch-permission-rules [data-permission-state]:checked').count(),0);
   await page.locator('#launch-form [name=task]').fill('Another project');
   await page.locator('#launch-form button.primary').click();
   await page.waitForFunction(()=>!document.querySelector('#launch-dialog').open);
@@ -7945,11 +7957,11 @@ test('late launch completion preserves newly edited permission rules',async()=>f
     await openLaunch(page);await addLaunchGrant(page);
     await page.locator('#launch-form [name=task]').fill('Coordinate review');
     await page.locator('#launch-form button.primary').click();await held.started;
-    await page.locator('#launch-permission-state-0-done').check();
+    await grantState(grantScope(page,'launched',true),'close','done').check();
     held.release();await held.remove();
     await page.waitForFunction(()=>document.querySelector('#toast').textContent==='Agent launched');
     assert.equal(await page.locator('#launch-dialog').isVisible(),true);
-    assert.equal(await page.locator('#launch-permission-state-0-done').isChecked(),true);
+    assert.equal(await grantState(grantScope(page,'launched',true),'close','done').isChecked(),true);
     assert.deepEqual(data.requests.filter(row=>row.url==='/agents')[0].body.grants,[{action:'close',scope:'launched',states:['idle']}]);
   } finally {held.release();await held.remove();}
 }));
@@ -7958,7 +7970,7 @@ for(const width of [1440,390])test(`launch permissions remain readable at ${widt
   await page.setViewportSize({width,height:1000});
   await page.evaluate(()=>applyTheme('dark'));await openLaunch(page);
   if(process.env.ACOM_UI_SCREENSHOT_DIR){fs.mkdirSync(process.env.ACOM_UI_SCREENSHOT_DIR,{recursive:true});await page.screenshot({path:path.join(process.env.ACOM_UI_SCREENSHOT_DIR,`launch-empty-${width}.png`)});}
-  await addLaunchGrant(page,'selected');await page.locator('#launch-permission-targets-0').fill('1, 2');
+  await addLaunchGrant(page,'selected');await grantScope(page,'selected',true).locator('[data-permission-targets]').fill('1, 2');
   await page.locator('#launch-permissions').scrollIntoViewIfNeeded();
   assert.equal(await page.locator('#launch-dialog').evaluate(node=>node.scrollWidth<=node.clientWidth),true);
   if(process.env.ACOM_UI_SCREENSHOT_DIR)await page.screenshot({path:path.join(process.env.ACOM_UI_SCREENSHOT_DIR,`launch-grants-${width}.png`)});
@@ -8400,47 +8412,148 @@ test('stopping Load all or switching filters discards pending pages and permits 
   assert.equal(await page.locator('#agents [data-agent]').count(),7);
 }));
 
-for(const launch of [false,true])test(`multiple delegated actions share one scope and save eligible states in ${launch?'Launch':'Details'}`,async()=>fixture(async(page,data)=>{
-  data.agents=[{id:1,name:'Coordinator',state:'idle',project:projectId(1)}];
+for(const launch of [false,true])test(`permission grids save different states for each action, scope and set of IDs in ${launch?'Launch':'Details'}`,async()=>fixture(async(page,data)=>{
+  data.agents=[1,2,3].map(id=>({id,name:`Worker ${id}`,state:'idle',project:projectId(1)}));
   await manualPolling(page);await reloadPage(page);
-  const prefix=launch?'launch-permission':'permission';
   if(launch){
     await openLaunch(page);await page.locator('#launch-form [name=task]').fill('Coordinate');
     await page.locator('#launch-permissions > summary').click();
   }else{
-    await page.locator('[data-action=details]').click();await (await visibleControl(page,'#agent-permissions > summary')).click();
-    await page.waitForFunction(()=>permissionEntry().loaded);
+    await openAgentPanel(page,'permissions');
   }
-  await page.locator('#'+prefix+'-add').click();
-  await page.locator('#'+prefix+'-action-0').selectOption('multiple');
-  await page.locator('#'+prefix+'-scope-0').selectOption(launch?'selected':'launched');
-  const row=page.locator('#'+prefix+'-rules fieldset');
-  if(launch)await row.locator('[data-permission-field=targets]').fill('1, 2');
-  assert.equal(await row.locator('[data-permission-action]:checked').count(),0);
-  await row.getByRole('checkbox',{name:'All actions',exact:true}).check();
-  if(launch)await row.locator('[data-permission-action=resume]').uncheck();
+  const launched=await openGrantScope(page,'launched',launch);
+  await launched.getByLabel('All actions and states').check();
+  await grantState(launched,'pause','done').uncheck();
+  await grantState(launched,'resume','paused').uncheck();
+  assert.ok(await launched.getByLabel('All pause states').evaluate(box=>box.indeterminate));
+  const project=await openGrantScope(page,'project',launch);
+  await grantState(project,'resume','paused').check();
+  const selected=await openGrantScope(page,'selected',launch);
+  await selected.locator('[data-permission-targets]').fill('2, 3');
+  await grantState(selected,'close','idle').check();
+  await selected.getByRole('button',{name:'Another set of agents'}).click();
+  const other=page.locator(`${launch?'#launch-permission-rules':'#permission-rules'} [data-scope=selected]`).last();
+  assert.equal(await other.locator('[data-permission-targets]').evaluate(el=>el===document.activeElement),true);
+  await other.locator('[data-permission-targets]').fill('3');
+  await grantState(other,'close','done').check();
   for(const width of [390,1280]){
     await page.setViewportSize({width,height:850});
-    assert.ok(await row.evaluate(el=>el.scrollWidth<=el.clientWidth+1),'permission choices fit the dialog');
+    assert.ok(await launched.evaluate(el=>el.scrollWidth<=el.clientWidth+1),'the grid fits the dialog');
     if(process.env.ACOM_UI_SCREENSHOT_DIR){
       fs.mkdirSync(process.env.ACOM_UI_SCREENSHOT_DIR,{recursive:true});
-      await row.screenshot({path:path.join(process.env.ACOM_UI_SCREENSHOT_DIR,`permission-actions-${launch?'launch':'details'}-${width}.png`)});
+      await launched.screenshot({path:path.join(process.env.ACOM_UI_SCREENSHOT_DIR,`permission-grid-${launch?'launch':'details'}-${width}.png`)});
     }
   }
-  assert.equal(data.requests.filter(req=>req.url==='/agents'||req.url.endsWith('/permissions')).length,0);
-  const expected={pause:['done','idle','working'],resume:['crashed','paused'],close:['crashed','done','idle','paused','working'],reopen:['closed']};
-  const grants=Object.entries(expected).filter(([action])=>!launch||action!=='resume').map(([action,states])=>({action,states,scope:launch?'selected':'launched',...(launch?{agents:[1,2]}:{})}));
+  const expected=[
+    {action:'pause',scope:'launched',states:['idle','working']},
+    {action:'resume',scope:'launched',states:['crashed']},
+    {action:'close',scope:'launched',states:['crashed','done','idle','paused','working']},
+    {action:'reopen',scope:'launched',states:['closed']},
+    {action:'resume',scope:'project',states:['paused']},
+    {action:'close',scope:'selected',agents:[2,3],states:['idle']},
+    {action:'close',scope:'selected',agents:[3],states:['done']},
+  ];
+  assert.equal(data.requests.length,0);
   if(launch){
     await page.locator('#launch-form button.primary').click();await page.waitForFunction(()=>!document.querySelector('#launch-dialog').open);
-    assert.deepEqual(data.requests.find(req=>req.url==='/agents').body.grants,grants);
+    assert.deepEqual(data.requests.find(req=>req.url==='/agents').body.grants,expected);
   }else{
     await page.locator('#permission-save').click();await page.waitForFunction(()=>!permissionEntry().saving&&!permissionDirty(permissionEntry()));
-    assert.deepEqual(data.permissionGrants[`${projectId(1)}:1`],grants);
-    const pause=row.filter({has:page.locator('[data-permission-field=action] option:checked[value=pause]')});
-    await pause.getByLabel('All eligible states',{exact:true}).uncheck();
+    assert.deepEqual(data.permissionGrants[`${projectId(1)}:1`],expected);
+    await page.locator('#agent-dialog .dialog-close').click();
+    await openAgentPanel(page,'permissions');
+    assert.equal(await grantState(other,'close','idle').isChecked(),false);
+    assert.equal(await grantState(other,'close','done').isChecked(),true);
     assert.equal(await page.locator('#permission-save').isDisabled(),true);
-    await pause.getByLabel('All eligible states',{exact:true}).check();
-    assert.equal(await pause.locator('[data-permission-state]:checked').count(),3);
+  }
+}));
+
+test('paging the selected-agent picker keeps its search, focus and scope',async()=>fixture(async(page,data)=>{
+  data.pageLimit=2;
+  data.agents=Array.from({length:5},(_,i)=>({id:i+1,project:projectId(1),name:`Worker ${i+1}`,state:'idle'}));
+  await manualPolling(page);await reloadPage(page);await openLaunch(page);
+  await page.locator('#launch-permissions > summary').click();
+  const scope=await openGrantScope(page,'selected',true), picker=scope.locator('.permission-picker'), search=picker.getByLabel('Find agents');
+  await picker.locator('summary').click();await search.fill('Worker');
+  assert.equal(await picker.locator('[data-permission-candidate]:visible').count(),2);
+  await picker.getByRole('button',{name:'Load more agents'}).click();
+  await page.waitForFunction(()=>document.querySelector('#launch-permission-rules .permission-picker').querySelectorAll('[data-permission-candidate]').length===4);
+  assert.equal(await search.inputValue(),'Worker');
+  assert.equal(await search.evaluate(node=>document.activeElement===node),true);
+  assert.equal(await scope.locator('[data-permission-state]:checked').count(),0);
+}));
+
+test('existing overlapping grants round-trip without widening either set of agents',async()=>fixture(async(page,data)=>{
+  const key=`${projectId(1)}:1`;
+  data.agents=[1,2,3].map(id=>({id,project:projectId(1),name:`Worker ${id}`,state:'idle'}));
+  data.permissionGrants={[key]:[
+    {action:'pause',scope:'selected',agents:[2,3],states:['idle']},
+    {action:'pause',scope:'selected',agents:[2,3],states:['working']},
+    {action:'pause',scope:'selected',agents:[3],states:['done']},
+  ]};
+  await manualPolling(page);await reloadPage(page);await openAgentPanel(page,'permissions');
+  assert.equal(await page.locator('#permission-save').isDisabled(),true);
+  const sets=page.locator('#permission-rules [data-scope=selected]');
+  assert.equal(await sets.count(),2);
+  assert.equal(await grantState(sets.first(),'pause','done').isChecked(),false);
+  assert.equal(await grantState(sets.last(),'pause','working').isChecked(),false);
+  await sets.last().locator(':scope > summary').click();
+  await sets.last().getByRole('button',{name:'Remove this set'}).click();
+  await page.locator('#permission-save').click();
+  await page.waitForFunction(()=>!permissionEntry().saving&&!permissionDirty(permissionEntry()));
+  assert.deepEqual(data.permissionGrants[key],[{action:'pause',scope:'selected',agents:[2,3],states:['idle','working']}]);
+}));
+
+test('the grant limit counts populated action rows across all scopes',async()=>fixture(async(page,data)=>{
+  const key=`${projectId(1)}:1`;
+  data.agents=[{id:1,project:projectId(1),name:'Coordinator',state:'idle'}];
+  data.permissionGrants={[key]:Array.from({length:64},(_,i)=>({action:'pause',scope:'selected',agents:[i+2],states:['idle']}))};
+  await manualPolling(page);await reloadPage(page);await openAgentPanel(page,'permissions');
+  await grantState(await openGrantScope(page,'launched'),'close','idle').check();
+  assert.equal(await page.locator('#permission-save').isDisabled(),true);
+  assert.match(await page.locator('#permission-status').textContent(),/64 grants/);
+  assert.equal(data.requests.length,0);
+  await grantState(await openGrantScope(page,'selected'),'pause','idle').uncheck();
+  assert.equal(await page.locator('#permission-save').isEnabled(),true);
+}));
+
+test('project summary exposes the active ratio and selectable details across live updates',async()=>fixture(async(page,data)=>{
+  data.pageLimit=2;
+  data.locks=Array.from({length:3},(_,i)=>({id:i+1,project:projectId(1),name:'Lock '+i,holder:1}));
+  data.agents=Array.from({length:20},(_,i)=>({id:i+1,project:projectId(1),state:i===0?'idle':'done',name:'Worker'}));
+  await manualPolling(page);await reloadPage(page);
+  const active=page.locator('#workspace-stats .stat').first(), trigger=active.locator('summary'), note=active.locator('.stat-note');
+  assert.equal(await active.locator('.stat-value').textContent(),'1/20');
+  await trigger.hover();await note.hover();
+  assert.equal(await note.isVisible(),true);
+  await selectText(page,'#workspace-stats .stat:first-child .stat-note');
+  data.agents[1].state='working';await page.evaluate(()=>refresh());
+  assert.equal(await active.locator('.stat-value').textContent(),'2/20');
+  assert.match(await page.evaluate(()=>getSelection().toString()),/20 agents/);
+  if (browserName==='chromium') {
+    await page.context().grantPermissions(['clipboard-read','clipboard-write']);
+    await page.keyboard.press('Control+c');
+    assert.equal(await page.evaluate(()=>navigator.clipboard.readText()),await note.textContent());
+  }
+  await page.evaluate(()=>getSelection().removeAllRanges());await trigger.click();
+  await page.locator('#agent-search').hover();
+  assert.equal(await note.isVisible(),true);
+  await page.keyboard.press('Escape');assert.equal(await note.isHidden(),true);
+  await page.setViewportSize({width:390,height:844});
+  await trigger.focus();await page.keyboard.press('Enter');
+  assert.equal(await note.isVisible(),true);
+  await page.locator('#agent-search').click();assert.equal(await note.isHidden(),true);
+  for(const width of [320,390,640,810,1280]){
+    await page.setViewportSize({width,height:840});
+    for(const metric of await page.locator('#workspace-stats .stat').all()){
+      await metric.locator('summary').hover();
+      const box=await metric.locator('.stat-note').boundingBox();
+      assert.ok(box&&box.x>=0&&box.x+box.width<=width,`summary detail fits at ${width}px`);
+    }
+    if(process.env.ACOM_UI_SCREENSHOT_DIR&&[390,1280].includes(width)){
+      await trigger.hover();await note.hover();
+      await page.screenshot({path:path.join(process.env.ACOM_UI_SCREENSHOT_DIR,`summary-${width}.png`)});
+    }
   }
 }));
 

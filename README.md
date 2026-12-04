@@ -101,7 +101,7 @@ Initial grants are optional and saved before the agent starts. `watch` observes 
 - Choose **Keep paused** on a limit-paused agent to hold it through usage recovery and resume it when ready. Manual pause badges show who paused the agent when known.
 - Configure same-model crash retries and replacement models, including cross-provider recovery. Recognized provider quota interruptions use usage recovery rather than crash replacement.
 - **Pause project** and **Resume project** affect the current project. Global controls are under **All-project actions**. Agent-list filters never narrow those actions.
-- Grant agents selected pause, resume, close or reopen controls over helpers, chosen agents or a project. No delegated controls are granted by default.
+- Choose exactly which states an agent can pause, resume, close or reopen for its helpers, selected agents, or the whole project. The grid also lets you select an entire action or scope at once. Delegated controls start empty.
 
 Reported tokens and context appear alongside activity. Historical charts support inspection, zoom and optional live following. Missing or incomplete accounting stays distinct from measured zero. See [limits, recovery and metrics](docs/usage.md) for their exact behavior.
 

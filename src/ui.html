@@ -129,7 +129,11 @@
     .fill.warn { background: var(--warn); } .fill.hard { background: var(--danger); }
     .visually-hidden { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
     .stats { display:flex; flex-wrap:wrap; gap:4px 24px; padding:0 0 12px; margin-bottom:16px; border-bottom:1px solid var(--line); }
-    .stat { display:flex; align-items:baseline; gap:6px; }
+    .stat { position:relative; min-width:0; }
+    .stat > summary { display:flex; align-items:baseline; gap:6px; min-height:24px; padding:1px 0; width:fit-content; cursor:pointer; list-style:none; border-radius:3px; }
+    .stat > summary::-webkit-details-marker { display:none; }
+    .stat > summary:hover .stat-label, .stat[open] .stat-label { text-decoration:underline dotted; text-underline-offset:3px; }
+    .stat-note { position:absolute; z-index:5; top:100%; left:0; transform:translateX(min(0px,calc(var(--stat-room,100vw) - 100%))); width:max-content; max-width:min(236px,calc(100vw - 48px)); padding:8px 12px; border:1px solid var(--line); border-radius:6px; color:var(--ink); background:var(--panel); box-shadow:var(--overlay-shadow); font-size:13px; white-space:normal; user-select:text; }
     .stat .stat-value { font-size:15px; font-variant-numeric:tabular-nums; font-weight:650; }
     .agent-paging { display:flex; align-items:center; flex-wrap:wrap; gap:8px; padding:12px 20px; }
     .stat.attention .stat-value { color: var(--warn); }
@@ -442,10 +446,19 @@
     .agent-task-label { color: var(--muted); font-weight: 400; }
     .coordination-warning { margin: 12px 0; padding: 12px; border: 1px solid var(--warn); border-radius: 8px; overflow-wrap: anywhere; }
     #agent-subscriptions, #agent-diagnostics, #agent-lifecycle, #agent-permissions { margin-top: 16px; }
-    .permission-rule { min-width: 0; margin: 16px 0; padding: 16px; border: 1px solid var(--line); border-radius: 8px; }
-    .permission-states { display: flex; flex-wrap: wrap; gap: 12px 16px; margin: 12px 0; }
-    .permission-rule .member-list { max-height: 180px; }
-    .permission-rule > button { margin-top: 12px; }
+    .permission-group { margin:8px 0; border:1px solid var(--line); border-radius:6px; min-width:0; }
+    .permission-group > summary { cursor:pointer; padding:10px 12px; font-weight:600; }
+    .permission-group > summary .meta { margin-left:10px; font-weight:400; overflow-wrap:anywhere; }
+    .permission-group [data-target-preview]:empty { display:none; }
+    .permission-body { padding:0 12px 10px; }
+    .permission-action { display:grid; grid-template-columns:84px minmax(0,1fr); align-items:baseline; column-gap:8px; border-top:1px solid var(--line); }
+    .permission-body .inline-check { margin:0; padding:3px 0; min-height:30px; }
+    .permission-action-label { font-weight:600; }
+    .permission-states { display:flex; flex-wrap:wrap; gap:0 12px; }
+    .permission-group .member-list { max-height:180px; }
+    .permission-picker { margin:8px 0; }
+    .permission-picker summary { cursor:pointer; }
+    .permission-body > button { margin:8px 8px 0 0; }
     :is(#launch-permissions,#agent-permissions) > .meta { white-space: normal; overflow-wrap: anywhere; }
     #agent-subscription-items .event > div { min-width: 0; overflow-wrap: anywhere; }
     .agent-log { max-height: 260px; margin: 8px 0 0; padding: 16px; overflow: auto; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--secondary); font: 12px/1.7 var(--mono); white-space: pre-wrap; }
@@ -826,9 +839,8 @@
         <label class="wide">Task <textarea name="task" rows="6" required></textarea></label>
       </div>
       <details id="launch-permissions"><summary>Delegated controls <span class="meta" id="launch-permission-count">· none</span></summary>
-        <p class="meta">Optional permissions to manage other agents in this project. Rules take effect before the agent starts. Helpers do not inherit them; replacements do.</p>
+        <p class="meta">Choose states for each action. Grants from all scopes apply together at launch. Helpers start without grants. Replacements inherit them.</p>
         <div id="launch-permission-rules"></div><p class="meta" id="launch-permission-status" role="status"></p>
-        <button type="button" id="launch-permission-add">Add rule</button>
       </details>
       <div class="dialog-actions"><button type="button" data-close="launch-dialog">Cancel</button><button class="primary" value="default">Launch</button></div>
     </form>
@@ -921,7 +933,7 @@
       <section id="agent-section-activity" hidden><h3>Recent activity</h3><button type="button" class="small" id="log-older" hidden>Load older activity</button><pre class="agent-log" id="agent-log" role="region" aria-label="Agent output log" tabindex="0"></pre><details id="agent-lifecycle"><summary>Lifecycle changes</summary><div id="agent-lifecycle-items" class="activity"></div><p class="inline-error" id="agent-lifecycle-error" role="status" hidden></p><button type="button" class="small" id="lifecycle-older" hidden>Load older changes</button></details></section>
       <section id="agent-section-usage" hidden><h3>Token usage</h3><dl class="details" data-agent-fields="usage"></dl><div id="agent-history-host"></div></section>
       <section id="agent-section-coordination" hidden><h3>Coordination</h3><dl class="details" data-agent-fields="coordination"></dl><details id="agent-subscriptions"><summary>Subscriptions &amp; deferred waits <span class="meta" id="agent-subscription-count"></span></summary><div id="agent-subscription-items" class="activity"></div><p class="inline-error" id="agent-subscriptions-error" role="status" hidden></p><button type="button" class="small" id="subscriptions-more" hidden>Load more subscriptions</button></details><details id="agent-diagnostics"><summary>Coordination warnings</summary><div id="agent-diagnostics-items" class="activity"></div><p class="inline-error" id="agent-diagnostics-error" role="status" hidden></p><button type="button" class="small" id="diagnostics-older" hidden>Load older warnings</button></details></section>
-      <section id="agent-section-configuration" hidden><div id="agent-config"></div><details id="agent-permissions"><summary>Delegated controls</summary><p class="meta">No access is granted by default. Rules authorize acom controls, not OS isolation. Helpers do not inherit rules; replacements do.</p><div id="permission-rules"></div><p id="permission-status" class="meta" role="status"></p><div class="filter-actions"><button type="button" id="permission-add">Add rule</button><button type="button" id="permission-revoke">Revoke all</button><button type="button" id="permission-reset">Reset draft</button><button type="button" id="permission-save">Save permissions</button></div></details><h3>Session details</h3><dl class="details" data-agent-fields="configuration"></dl></section>
+      <section id="agent-section-configuration" hidden><div id="agent-config"></div><details id="agent-permissions"><summary>Delegated controls</summary><p class="meta">Choose states for each action. Grants from all scopes apply together when saved. They govern acom controls only. Helpers start without grants. Replacements inherit them.</p><div id="permission-rules"></div><p id="permission-status" class="meta" role="status"></p><div class="filter-actions"><button type="button" id="permission-revoke">Revoke all</button><button type="button" id="permission-reset">Reset draft</button><button type="button" id="permission-save">Save permissions</button></div></details><h3>Session details</h3><dl class="details" data-agent-fields="configuration"></dl></section>
     </div>
   </form></dialog>
   <dialog id="record-dialog" aria-labelledby="record-title"><form method="dialog"><h2 id="record-title">Full record</h2><pre class="record-text" id="record-content"></pre><div class="dialog-actions"><button>Close</button></div></form></dialog>
@@ -1631,6 +1643,7 @@
 
     function setSelectedProject(project) {
       if (state.selectedProject !== project) {
+        pinnedStat=null; showStat(null);
         if (allAgentPages) stopLoadingAgents();
         setAgentsCollapsed(false);
         if (state.startupHold?.active) state.startupHold.project_held = null;
@@ -1696,21 +1709,60 @@
       } finally { storage.pending = null; renderStorage(); }
     });
 
+    let pinnedStat=null;
+    function positionStat(stat) {
+      if (stat) stat.style.setProperty('--stat-room',(document.documentElement.clientWidth-stat.getBoundingClientRect().left-8)+'px');
+    }
+    function showStat(current) {
+      positionStat(current);
+      for (const stat of $('#workspace-stats').children) stat.open=stat===current;
+    }
+    window.addEventListener('resize',()=>positionStat($('#workspace-stats details[open]')));
+    document.addEventListener('pointerdown',event=>{
+      if (!event.target.closest('#workspace-stats .stat')) { pinnedStat=null; showStat(null); }
+    });
+    document.addEventListener('keydown',event=>{
+      const open=$('#workspace-stats details[open]');
+      if (event.key==='Escape' && open && !event.defaultPrevented && !document.querySelector('dialog[open]')) {
+        pinnedStat=null; showStat(null);
+        if (open.contains(document.activeElement)) $('summary',open).focus();
+      }
+    });
     function renderStats() {
       const project = state.projects.find(p => p.id === state.selectedProject) || state.project;
       const total = state.agentCounts?.all ?? project?.agents;
       const active = state.agentCounts?.active ?? project?.active;
       const attention = state.agentCounts?.attention;
-      const held = state.locks.filter(l => l.holder || l.holder_stopping).length;
-      const lockTotal = state.pages.locks?.total ?? state.locks.length;
-      const partialLocks = state.pages.locks?.has_more;
+      const locks = state.pages.locks, partial = !!locks?.has_more;
+      const held = locks?.revision ? state.locks.filter(lock => lock.holder || lock.holder_stopping).length : null;
+      const number = value => value == null ? '—' : fmt(value);
       const metrics = [
-        ['Active agents',active,total == null ? 'Checking project totals' : `${fmt(total)} agents in this project`,''],
-        ['Needs attention',attention,attention == null ? 'Checking project totals' : attention ? 'Paused, failed or waiting agents' : 'No agents need attention','attention'],
-        ['Unread messages',project?.unread ?? 0,'Conversations you have joined',''],
-        ['Project locks held',held,partialLocks ? 'In loaded locks · load more below' : `${fmt(lockTotal)} project lock${lockTotal === 1 ? '' : 's'}`,''],
+        ['Active agents',number(active)+'/'+number(total),total == null ? 'Checking project totals' : `${fmt(total)} agents in this project. Active includes working and idle agents.`],
+        ['Needs attention',number(attention),'Paused, crashed, stopping or queued to start.'],
+        ['Unread messages',number(project?.unread),'Unread messages in conversations you have joined.'],
+        ['Project locks held',number(held)+(partial?'+':''),partial ? 'Held among the loaded locks. Load more locks for the complete count.' : locks?.total == null ? 'Checking project locks' : `${fmt(locks.total)} project lock${locks.total===1?'':'s'}`],
       ];
-      setHTML($('#workspace-stats'), metrics.map(([label,value,note,kind]) => `<div class="stat ${kind}" title="${esc(note)}"><div class="stat-label">${label}</div><div class="stat-value">${value == null ? '—' : fmt(value)}${label === 'Project locks held' && partialLocks ? '+' : ''}</div><div class="stat-note visually-hidden">${esc(note)}</div></div>`).join(''));
+      const root = $('#workspace-stats');
+      if (!root.children.length) {
+        root.innerHTML = metrics.map(([label],index)=>`<details class="stat${index===1?' attention':''}"><summary><span class="stat-label">${label}</span><span class="stat-value"></span></summary><div class="stat-note"></div></details>`).join('');
+        for (const stat of root.children) {
+          stat.addEventListener('pointerenter',event=>{
+            if (event.pointerType==='mouse' && !pinnedStat && !hasSelectedText(root)) showStat(stat);
+          });
+          stat.addEventListener('pointerleave',()=>{
+            if (!pinnedStat && !hasSelectedText(stat)) stat.open=false;
+          });
+          $('summary',stat).addEventListener('click',event=>{
+            event.preventDefault();
+            pinnedStat = pinnedStat===stat ? null : stat;
+            showStat(pinnedStat);
+          });
+        }
+      }
+      metrics.forEach(([,value,note],index)=>{
+        setText($('.stat-value',root.children[index]),value);
+        setText($('.stat-note',root.children[index]),note);
+      });
     }
     function syncLaunchHold() {
       const target = $('#launch-project-select');
@@ -3102,33 +3154,54 @@
     }
     $('#agent-subscriptions').addEventListener('toggle',()=>{if($('#agent-subscriptions').open&&selectedAgent!=null)loadAgentSubscriptions(selectedAgent,agentRequest);});
     const permissionStates = {pause:['working','idle','done'],resume:['paused','crashed'],close:['working','idle','paused','done','crashed'],reopen:['closed']};
-    const permissionRules = grants => grants.map(rule=>({action:rule.action,scope:rule.scope,states:[...rule.states],targets:(rule.agents || []).join(', ')}));
+    const permissionScopes = {launched:'Agents it launched',project:'All project agents',selected:'Selected agents'};
+    const newPermissionGroup = (scope,targets='') => ({scope,targets,actions:{}});
+    function permissionGroups(grants=[]) {
+      const launched=newPermissionGroup('launched'), project=newPermissionGroup('project'), selections=new Map();
+      for (const grant of grants) {
+        const targets=(grant.agents||[]).join(', ');
+        if (grant.scope==='selected' && !selections.has(targets)) selections.set(targets,newPermissionGroup('selected',targets));
+        const group=grant.scope==='selected'?selections.get(targets):grant.scope==='launched'?launched:project;
+        group.actions[grant.action]=[...new Set([...(group.actions[grant.action]||[]),...grant.states])].sort();
+      }
+      return [launched,project,...(selections.size?selections.values():[newPermissionGroup('selected')])];
+    }
     function permissionEntry(id=selectedAgent, project=state.selectedProject) {
       if (id==null || !project) return null;
       const key=localKey(id,project);
-      if (!permissionDrafts.has(key)) permissionDrafts.set(key,{id,project,rules:[],baseline:[],loaded:false,version:null,generation:0});
+      if (!permissionDrafts.has(key)) permissionDrafts.set(key,{id,project,groups:permissionGroups(),baseline:[],loaded:false,version:null,generation:0});
       return permissionDrafts.get(key);
     }
-    function permissionRuleCount(entry) {
-      return entry.rules.reduce((count,rule)=>count+(rule.action==='multiple'?Math.max(1,rule.actions.length):1),0);
+    function permissionTargetParts(text) {
+      return text.trim().split(/[\s,]+/).filter(Boolean).map(part=>
+        /^\d+$/.test(part)&&Number.isSafeInteger(Number(part)) ? String(Number(part)) : part);
     }
     function permissionValue(entry) {
-      if (permissionRuleCount(entry)>64) throw new Error('At most 64 rules are allowed.');
-      return entry.rules.flatMap((rule,index)=>{
-        const fail=message=>{throw new Error(`Rule ${index+1}: ${message}`);};
-        const multiple=rule.action==='multiple', actions=multiple?rule.actions:[rule.action];
-        if (!actions.length || actions.some(action=>!permissionStates[action])) fail('choose an action.');
-        if (!['launched','selected','project'].includes(rule.scope)) fail('choose a scope.');
-        if (!multiple && (!rule.states.length || rule.states.some(value=>!permissionStates[rule.action].includes(value)))) fail('select at least one eligible state.');
+      const grants=new Map();
+      for (const [index,group] of entry.groups.entries()) {
+        const actions=Object.keys(permissionStates).filter(action=>group.actions[action]?.length);
+        if (!actions.length) continue;
+        const scope=group.scope;
         let agents;
-        if (rule.scope==='selected') {
-          const parts=rule.targets.trim().split(/[\s,]+/);
+        if (scope==='selected') {
+          const parts=permissionTargetParts(group.targets);
+          const fail=message=>{throw new Error(`Selected agents${entry.groups.length>3?' (set '+(index-1)+')':''}: ${message}`);};
           if (!parts.length || parts.some(part=>!/^\d+$/.test(part)||!Number.isSafeInteger(Number(part))||Number(part)<=0)) fail('enter positive agent IDs separated by commas or spaces.');
           agents=[...new Set(parts.map(Number))].sort((a,b)=>a-b);
           if (agents.length>200 || agents.includes(entry.id)) fail('select 1–200 other agents in this project.');
         }
-        return actions.map(action=>({action,scope:rule.scope,states:[...new Set(multiple?permissionStates[action]:rule.states)].sort(),...(agents?{agents}:{})}));
-      });
+        for (const action of actions) {
+          const key=[scope,agents,action].join(':');
+          const states=[...new Set([...(grants.get(key)?.states||[]),...group.actions[action]])].sort();
+          grants.set(key,{action,scope,states,...(agents?{agents}:{})});
+        }
+      }
+      if (grants.size>64) throw new Error('At most 64 grants are allowed.');
+      return [...grants.values()];
+    }
+    function savedPermissions(entry,grants) {
+      entry.groups=permissionGroups(grants);
+      entry.baseline=permissionValue(entry);
     }
     function permissionDirty(entry) {
       try {return JSON.stringify(permissionValue(entry))!==JSON.stringify(entry.baseline);}
@@ -3141,38 +3214,71 @@
       let invalid='';try {permissionValue(entry);} catch(error) {invalid=error.message;}
       panel.setAttribute('aria-busy',String(!!(entry.loading||entry.saving)));
       $('#permission-rules').querySelectorAll('input,select,button').forEach(control=>control.disabled=!!locked);
-      $('#permission-add').disabled=locked||permissionRuleCount(entry)>=64;
-      $('#permission-revoke').disabled=locked||!entry.rules.length;
+      $('#permission-revoke').disabled=locked||!entry.groups.some(group=>Object.keys(group.actions).length||group.targets);
       $('#permission-save').disabled=locked||!!entry.loading||!dirty||!!invalid||entry.conflict;
       $('#permission-reset').disabled=!!entry.saving||(!dirty&&!entry.conflict&&!entry.error);
       setText($('#permission-save'),entry.saving?'Saving…':'Save permissions');
-      setText($('#permission-status'),entry.readOnly?`Replaced agents cannot receive permissions.${dirty?' Unsaved rules are not active; Reset draft to view saved permissions.':''}${entry.error?` ${entry.error}`:''}`:entry.error?entry.error:entry.conflict?'Permissions changed elsewhere. Reset draft to reload before saving.':!entry.loaded?'Loading permissions…':invalid?invalid:dirty?'Unsaved permissions.':entry.baseline.length?`${entry.baseline.length} saved rule${entry.baseline.length===1?'':'s'}.`:'No delegated permissions.');
+      setText($('#permission-status'),entry.readOnly?`Replaced agents cannot receive permissions.${dirty?' Reset draft to view the saved permissions.':''}${entry.error?` ${entry.error}`:''}`:entry.error?entry.error:entry.conflict?'Permissions changed elsewhere. Reset draft to reload before saving.':!entry.loaded?'Loading permissions…':invalid?invalid:dirty?'Unsaved permissions.':entry.baseline.length?`${entry.baseline.length} saved grant${entry.baseline.length===1?'':'s'}.`:'No delegated permissions.');
       $('#permission-status').classList.toggle('inline-error',!!entry.error||!!entry.conflict);
     }
-    function permissionChoices(rule,index,prefix) {
-      const multiple=rule.action==='multiple';
-      const choices=multiple?Object.keys(permissionStates):permissionStates[rule.action];
-      if (!choices) return '';
-      const selected=multiple?rule.actions:rule.states, type=multiple?'action':'state';
-      const all=multiple?'All actions':'All eligible states';
-      return `<div class="permission-states" role="group" aria-label="${multiple?'Actions':'Eligible states'} for rule ${index+1}"><label class="inline-check"><input type="checkbox" data-permission-all ${selected.length===choices.length?'checked':''}> ${all}</label>${choices.map(value=>`<label class="inline-check"><input type="checkbox" id="${prefix}-${type}-${index}-${value}" data-permission-${type}="${value}"${selected.includes(value)?' checked':''}> ${value}</label>`).join('')}</div>${multiple?'<p class="meta launch-project">Each selected action gets a separate rule for all its eligible states.</p>':''}`;
+    const expandedPermissionGroups=new WeakMap();
+    function permissionTargets(group,agents,more) {
+      const selected=new Set(permissionTargetParts(group.targets));
+      return `<label>Agent IDs <input data-permission-targets value="${esc(group.targets)}" placeholder="IDs separated by commas or spaces"></label>
+        <details class="permission-picker"><summary>Choose from loaded agents</summary><label>Find agents <input type="search" data-permission-search placeholder="Name, ID or group"></label>
+        <div class="member-list">${agents.map(agent=>`<label data-permission-candidate data-search="${esc(`${agent.id} ${agent.name||''} ${agent.group||''}`.toLowerCase())}"><input type="checkbox" data-permission-target="${agent.id}"${selected.has(String(agent.id))?' checked':''}><span>#${agent.id} ${esc(agent.name||'')}<span class="meta"> · ${esc(agent.state)}</span></span></label>`).join('')||'<p class="meta">No other loaded agents.</p>'}</div>
+        ${more?'<button type="button" class="small" data-permission-more>Load more agents</button>':''}</details>`;
     }
-    function syncPermissionSelections(root) {
-      for (const all of root.querySelectorAll('[data-permission-all]')) {
-        const choices=all.closest('.permission-states').querySelectorAll('[data-permission-action],[data-permission-state]');
-        const selected=[...choices].filter(input=>input.checked).length;
-        all.checked=selected===choices.length;
-        all.indeterminate=selected>0&&!all.checked;
+    function permissionMarkup(entry,agents,more) {
+      return entry.groups.map((group,index)=>{
+        const selected=group.scope==='selected', count=Object.keys(group.actions).length;
+        const open=expandedPermissionGroups.get(group)??(group.scope==='launched'||count>0&&(!selected||entry.groups.length===3));
+        const name=permissionScopes[group.scope]+(selected&&entry.groups.length>3?` · Set ${index-1}`:'');
+        const rows=Object.entries(permissionStates).map(([action,states])=>{
+          const chosen=group.actions[action]||[], label=action[0].toUpperCase()+action.slice(1);
+          return `<div class="permission-action" role="group" aria-label="${label}" data-action-row="${action}">
+            <label class="inline-check permission-action-label"><input type="checkbox" data-permission-action="${action}" aria-label="All ${action} states"> ${label}</label>
+            <div class="permission-states">${states.map(state=>`<label class="inline-check"><input type="checkbox" data-permission-state="${state}"${chosen.includes(state)?' checked':''}> ${state}</label>`).join('')}</div></div>`;
+        }).join('');
+        return `<details class="permission-group" data-permission-group="${index}" data-scope="${group.scope}" data-generation="${entry.generation}"${open?' open':''}>
+          <summary>${name}${selected?'<span class="meta" data-target-preview></span>':''}<span class="meta" data-permission-count></span></summary><div class="permission-body">
+          ${selected?permissionTargets(group,agents,more):''}
+          <label class="inline-check permission-all"><input type="checkbox" data-permission-all> All actions and states</label>${rows}
+          ${selected&&entry.groups.length>3?'<button type="button" class="small" data-remove-target-set>Remove this set</button>':''}
+          ${selected&&index===entry.groups.length-1&&index<65?'<button type="button" class="small" data-add-target-set>Another set of agents</button>':''}
+          </div></details>`;
+      }).join('');
+    }
+    function targetPreview(node) {
+      const ids=permissionTargetParts($('[data-permission-targets]',node).value).filter(id=>/^\d+$/.test(id)&&Number.isSafeInteger(Number(id)));
+      const preview=ids.slice(0,3).map(id=>'#'+id).join(', ')+(ids.length>3?'…':'');
+      setText($('[data-target-preview]',node),preview);
+    }
+    function syncPermissionChecks(group) {
+      function mark(control,inputs) {
+        const checked=inputs.filter(input=>input.checked).length;
+        control.checked=checked===inputs.length;
+        control.indeterminate=checked>0&&!control.checked;
+        return checked>0;
       }
+      let count=0;
+      for (const row of group.querySelectorAll('[data-action-row]')) {
+        if (mark($('[data-permission-action]',row),[...row.querySelectorAll('[data-permission-state]')])) count++;
+      }
+      mark($('[data-permission-all]',group),[...group.querySelectorAll('[data-permission-state]')]);
+      setText($('[data-permission-count]',group),count?`${count} of 4 actions`:'None');
     }
-    function permissionMarkup(entry,prefix,agents) {
-      return entry.rules.map((rule,index)=>`<fieldset class="permission-rule" data-permission-rule="${index}" data-generation="${entry.generation}"><legend>Rule ${index+1}</legend><div class="form-grid"><label>Action <select id="${prefix}-action-${index}" data-permission-field="action"><option value="">Choose action</option>${options(Object.keys(permissionStates),rule.action)}<option value="multiple"${rule.action==='multiple'?' selected':''}>Multiple actions…</option></select></label><label>Scope <select id="${prefix}-scope-${index}" data-permission-field="scope"><option value="">Choose scope</option>${[['launched','Agents it launched'],['selected','Selected agents'],['project','All project agents']].map(([value,label])=>`<option value="${value}"${value===rule.scope?' selected':''}>${label}</option>`).join('')}</select></label></div>${permissionChoices(rule,index,prefix)}${rule.scope==='selected'?`<label>Agent IDs <input id="${prefix}-targets-${index}" data-permission-field="targets" value="${esc(rule.targets)}" placeholder="IDs separated by commas or spaces"></label><details><summary>Choose from loaded agents</summary><label>Find agents <input type="search" data-permission-search placeholder="Name, ID or group"></label><div class="member-list">${agents.map(agent=>`<label data-permission-candidate data-search="${esc(`${agent.id} ${agent.name||''} ${agent.group||''}`.toLowerCase())}"><input type="checkbox" id="${prefix}-agent-${index}-${agent.id}" data-permission-target="${agent.id}"${rule.targets.split(/[\s,]+/).map(Number).includes(agent.id)?' checked':''}><span>#${agent.id} ${esc(agent.name||'')}<span class="meta"> · ${esc(agent.state)}</span></span></label>`).join('')||'<p class="meta">No other loaded agents.</p>'}</div><button type="button" class="small" data-permission-more${state.pages.agents?.has_more?'':' hidden'}>Load more agents</button></details>`:''}<button type="button" class="small" data-permission-remove="${index}">Remove rule</button></fieldset>`).join('');
+    function renderPermissionGroups(root,entry,agents,more) {
+      setHTML(root,permissionMarkup(entry,agents,more));
+      for (const group of root.querySelectorAll('[data-permission-group]')) {
+        syncPermissionChecks(group);
+        if (group.dataset.scope==='selected') targetPreview(group);
+      }
     }
     function renderPermissionEditor() {
       const entry=permissionEntry();if (!entry) return;
       const agents=state.agents.filter(agent=>agent.id!==entry.id).sort((a,b)=>a.id-b.id);
-      setHTML($('#permission-rules'),permissionMarkup(entry,'permission',agents));
-      syncPermissionSelections($('#permission-rules'));
+      renderPermissionGroups($('#permission-rules'),entry,agents,state.pages.agents?.has_more);
       permissionControls();
     }
     async function loadPermissions(id, request) {
@@ -3187,7 +3293,7 @@
         if (entry.loaded&&permissionDirty(entry)) {
           if (value.version!==entry.version) entry.conflict=true;
         } else if (!entry.loaded||value.version!==entry.version) {
-          entry.baseline=structuredClone(value.grants);entry.rules=permissionRules(value.grants);entry.version=value.version;entry.loaded=true;entry.generation++;
+          savedPermissions(entry,value.grants);entry.version=value.version;entry.loaded=true;entry.generation++;
           renderPermissionEditor();
         }
         entry.error=null;permissionControls();
@@ -3195,51 +3301,90 @@
       finally {if(entry.loading===flight)entry.loading=null;if(current())permissionControls();}
     }
     $('#agent-permissions').addEventListener('toggle',()=>{if($('#agent-permissions').open&&selectedAgent!=null) {renderPermissionEditor();loadPermissions(selectedAgent,agentRequest);}});
-    function editPermissionRule(event,entry,render,controls) {
-      const row=event.target.closest('[data-permission-rule]');
-      if (!entry||!row||entry.saving||entry.readOnly||Number(row.dataset.generation)!==entry.generation) return;
-      if (event.target.matches('[data-permission-search]')) {
-        row.querySelectorAll('[data-permission-candidate]').forEach(node=>node.hidden=!node.dataset.search.includes(event.target.value.toLowerCase()));return;
-      }
-      const rule=entry.rules[Number(row.dataset.permissionRule)];
-      if (event.target.dataset.permissionField) {
-        const field=event.target.dataset.permissionField;rule[field]=event.target.value;
-        if (field==='action') {
-          rule.states=rule.states.filter(value=>permissionStates[rule.action]?.includes(value));
-          rule.actions=[];
+    function bindPermissionGroups(root,getEntry,render,controls) {
+      const current=node=>{
+        const entry=getEntry();
+        return entry && node && Number(node.dataset.generation)===entry.generation ? entry : null;
+      };
+      root.addEventListener('toggle',event=>{
+        const node=event.target;
+        if (node.matches('[data-permission-group]')) {
+          const group=current(node)?.groups[Number(node.dataset.permissionGroup)];
+          if (group) expandedPermissionGroups.set(group,node.open);
         }
-        if (field!=='targets') {entry.generation++;render();}
-        else row.querySelectorAll('[data-permission-target]').forEach(input=>input.checked=rule.targets.split(/[\s,]+/).map(Number).includes(Number(input.dataset.permissionTarget)));
-      } else if (event.target.matches('[data-permission-all],[data-permission-state],[data-permission-action]')) {
-        const multiple=rule.action==='multiple';
-        const inputs=[...row.querySelectorAll(multiple?'[data-permission-action]':'[data-permission-state]')];
-        const all=row.querySelector('[data-permission-all]');
-        if (event.target===all) inputs.forEach(input=>input.checked=all.checked);
-        const selected=inputs.filter(input=>input.checked);
-        rule[multiple?'actions':'states']=selected.map(input=>multiple?input.dataset.permissionAction:input.dataset.permissionState);
-        syncPermissionSelections(row);
-      } else if (event.target.dataset.permissionTarget) {
-        const values=new Set(rule.targets.split(/[\s,]+/).map(Number).filter(value=>Number.isSafeInteger(value)&&value>0)),id=Number(event.target.dataset.permissionTarget);
-        if(event.target.checked)values.add(id);else values.delete(id);
-        rule.targets=[...values].sort((a,b)=>a-b).join(', ');$('[data-permission-field=targets]',row).value=rule.targets;
-      }
-      entry.error=null;controls();
+      },true);
+      root.addEventListener('input',event=>{
+        const input=event.target, node=input.closest('[data-permission-group]'), entry=current(node);
+        if (!entry||entry.saving||entry.readOnly||entry.loaded===false) return;
+        const group=entry.groups[Number(node.dataset.permissionGroup)];
+        if (input.hasAttribute('data-permission-search')) {
+          node.querySelectorAll('[data-permission-candidate]').forEach(label=>label.hidden=!label.dataset.search.includes(input.value.toLowerCase()));
+          return;
+        }
+        if (input.hasAttribute('data-permission-targets')) {
+          group.targets=input.value;
+          const ids=new Set(permissionTargetParts(input.value));
+          node.querySelectorAll('[data-permission-target]').forEach(box=>box.checked=ids.has(box.dataset.permissionTarget));
+        } else if (input.dataset.permissionTarget) {
+          const ids=new Set(permissionTargetParts(group.targets));
+          if (input.checked) ids.add(input.dataset.permissionTarget); else ids.delete(input.dataset.permissionTarget);
+          group.targets=[...ids].join(', '); $('[data-permission-targets]',node).value=group.targets;
+        } else {
+          const rows=input.hasAttribute('data-permission-all')?node.querySelectorAll('[data-action-row]'):[input.closest('[data-action-row]')];
+          for (const row of rows) {
+            if (!row) return;
+            const states=[...row.querySelectorAll('[data-permission-state]')];
+            if (!input.dataset.permissionState) states.forEach(box=>box.checked=input.checked);
+            const chosen=states.filter(box=>box.checked).map(box=>box.dataset.permissionState);
+            if (chosen.length) group.actions[row.dataset.actionRow]=chosen;
+            else delete group.actions[row.dataset.actionRow];
+          }
+          syncPermissionChecks(node);
+        }
+        if (input.hasAttribute('data-permission-targets')||input.dataset.permissionTarget) targetPreview(node);
+        entry.error=null;controls();
+      });
+      root.addEventListener('click',async event=>{
+        const button=event.target.closest('button'), node=button?.closest('[data-permission-group]'), entry=current(node);
+        if (!entry||entry.saving||entry.readOnly||entry.loaded===false) return;
+        if (button.hasAttribute('data-permission-more')) {
+          const group=entry.groups[Number(node.dataset.permissionGroup)];
+          try { await loadCollection('agents',true); } catch(error) {toast(error.message,true);return;}
+          const index=entry.groups.indexOf(group);
+          if (getEntry()===entry && state.selectedProject===entry.project && index>=0 && node.isConnected) {
+            const wasOpen=$('.permission-picker',node).open, search=$('[data-permission-search]',node).value;
+            const restoreFocus=node.contains(document.activeElement);
+            render();
+            if (!wasOpen) return;
+            const picker=$(`[data-permission-group="${index}"] .permission-picker`,root);
+            picker.open=true;
+            const field=$('[data-permission-search]',picker);
+            field.value=search;field.dispatchEvent(new Event('input',{bubbles:true}));
+            if (restoreFocus) field.focus({preventScroll:true});
+          }
+          return;
+        }
+        const index=Number(node.dataset.permissionGroup);
+        let focus;
+        if (button.hasAttribute('data-add-target-set') && entry.groups.length<66) {
+          const added=newPermissionGroup('selected');
+          expandedPermissionGroups.set(added,true); entry.groups.push(added);
+          focus=`[data-permission-group="${entry.groups.length-1}"] [data-permission-targets]`;
+        } else if (button.hasAttribute('data-remove-target-set') && entry.groups.length>3) {
+          entry.groups.splice(index,1);
+          focus=`[data-permission-group="${Math.min(index,entry.groups.length-1)}"] > summary`;
+        } else return;
+        entry.error=null;entry.generation++;render();$(focus,root)?.focus();
+      });
     }
-    $('#agent-permissions').addEventListener('input',event=>editPermissionRule(event,permissionEntry(),renderPermissionEditor,permissionControls));
+    bindPermissionGroups($('#permission-rules'),permissionEntry,renderPermissionEditor,permissionControls);
     $('#agent-permissions').addEventListener('click',async event=>{
       const button=event.target.closest('button');if(!button)return;
       const entry=permissionEntry(),request=agentRequest;
       if (!entry||entry.saving||((entry.readOnly||!entry.loaded)&&button.id!=='permission-reset')) return;
-      const row=button.closest('[data-permission-rule]');
-      if(row&&Number(row.dataset.generation)!==entry.generation)return;
-      if (button.id==='permission-add') {if(permissionRuleCount(entry)>=64)return;entry.rules.push({action:'',scope:'',states:[],targets:''});}
-      else if (button.hasAttribute('data-permission-remove')) entry.rules.splice(Number(button.dataset.permissionRemove),1);
-      else if (button.id==='permission-revoke') entry.rules=[];
+      if (button.id==='permission-revoke') entry.groups=permissionGroups();
       else if (button.id==='permission-reset') {
-        entry.rules=permissionRules(entry.baseline);entry.conflict=false;entry.error=null;entry.loaded=false;entry.generation++;renderPermissionEditor();await loadPermissions(entry.id,request);return;
-      } else if (button.hasAttribute('data-permission-more')) {
-        await loadCollection('agents',true);
-        if(entry.project===state.selectedProject&&request===agentRequest)renderPermissionEditor();return;
+        entry.groups=permissionGroups(entry.baseline);entry.conflict=false;entry.error=null;entry.loaded=false;entry.generation++;renderPermissionEditor();await loadPermissions(entry.id,request);return;
       } else if (button.id==='permission-save') {
         if(entry.conflict||entry.loading||!permissionDirty(entry))return;
         let grants;try{grants=permissionValue(entry);}catch(error){entry.error=error.message;permissionControls();return;}
@@ -3247,45 +3392,26 @@
         entry.saving=true;permissionControls();
         try {
           const result=await api(path,{method:'PUT',body:JSON.stringify({version,grants})});
-          entry.baseline=structuredClone(result.grants||grants);entry.rules=permissionRules(entry.baseline);entry.version=result.version??version;entry.error=null;entry.conflict=false;entry.generation++;
+          savedPermissions(entry,result.grants||grants);entry.version=result.version??version;entry.error=null;entry.conflict=false;entry.generation++;
         } catch(error) {entry.error=error.status===409?'Permissions changed or this agent is no longer eligible. Reset draft to reload before saving.':error.message;if(error.status===409)entry.conflict=true;}
         finally {entry.saving=false;if(entry.project===state.selectedProject&&entry.id===selectedAgent&&$('#agent-dialog').open)renderPermissionEditor();}
         return;
       } else return;
       entry.error=null;entry.generation++;renderPermissionEditor();
     });
-    const launchPermissions={id:null,project:null,rules:[],generation:0};
+    const launchPermissions={id:null,project:null,groups:permissionGroups(),generation:0};
     function launchPermissionControls() {
-      const count=permissionRuleCount(launchPermissions);
-      setText($('#launch-permission-count'),count?`· ${count} rule${count===1?'':'s'}`:'· none');
-      $('#launch-permission-add').disabled=count>=64;
+      const count=launchPermissions.groups.reduce((n,group)=>n+Object.keys(group.actions).length,0);
+      setText($('#launch-permission-count'),count?`· ${count} grant${count===1?'':'s'}`:'· none');
       let invalid='';try {permissionValue(launchPermissions);} catch(error) {invalid=error.message;}
-      setText($('#launch-permission-status'),invalid||'');
+      setText($('#launch-permission-status'),invalid);
     }
     function renderLaunchPermissions() {
-      const agents=launchPermissions.project===state.selectedProject?state.agents:[];
-      setHTML($('#launch-permission-rules'),permissionMarkup(launchPermissions,'launch-permission',agents));
-      syncPermissionSelections($('#launch-permission-rules'));
-      $('#launch-permission-rules').querySelectorAll('[data-permission-more]').forEach(button=>button.hidden=launchPermissions.project!==state.selectedProject||!state.pages.agents?.has_more);
+      const local=launchPermissions.project===state.selectedProject;
+      renderPermissionGroups($('#launch-permission-rules'),launchPermissions,local?state.agents:[],local&&state.pages.agents?.has_more);
       launchPermissionControls();
     }
-    $('#launch-permissions').addEventListener('input',event=>editPermissionRule(event,launchPermissions,renderLaunchPermissions,launchPermissionControls));
-    $('#launch-permissions').addEventListener('click',async event=>{
-      const button=event.target.closest('button');if(!button)return;
-      const row=button.closest('[data-permission-rule]');
-      if(row&&Number(row.dataset.generation)!==launchPermissions.generation)return;
-      if(button.id==='launch-permission-add') {
-        if(permissionRuleCount(launchPermissions)>=64)return;
-        launchPermissions.rules.push({action:'',scope:'',states:[],targets:''});
-      } else if(button.hasAttribute('data-permission-remove')) launchPermissions.rules.splice(Number(button.dataset.permissionRemove),1);
-      else if(button.hasAttribute('data-permission-more')) {
-        const project=launchPermissions.project;
-        if(project!==state.selectedProject)return;
-        await loadCollection('agents',true);
-        if(project===launchPermissions.project)renderLaunchPermissions();return;
-      } else return;
-      launchPermissions.generation++;renderLaunchPermissions();
-    });
+    bindPermissionGroups($('#launch-permission-rules'),()=>launchPermissions,renderLaunchPermissions,launchPermissionControls);
     async function loadAgentLog(id, request, older = false) {
       if (logLoading?.id === id && logLoading.request === request) {
         await logLoading.promise;
@@ -4146,7 +4272,7 @@
           const project=state.selectedProject,agent=await record(projectPath(`/agents/${id}`,project));
           if (project!==state.selectedProject||!action.isConnected) return;
           $('#launch-project-select').innerHTML=projectOptions(agent.project);
-          launchPermissions.rules=[];launchPermissions.generation++;clearContent($('#launch-permission-rules'));
+          launchPermissions.groups=permissionGroups();launchPermissions.generation++;clearContent($('#launch-permission-rules'));
           const dialog = $('#launch-dialog'); openDialog(dialog);
           const session = dialog._session; await setLaunchProject();
           if (!dialog.open || dialog._session !== session) return;
@@ -4323,8 +4449,8 @@
       syncLaunchHold();
       const project=$('#launch-project-select').value;
       if(launchPermissions.project!==project) {
-        if(launchPermissions.rules.length)toast('Delegated controls cleared for the new project.');
-        launchPermissions.project=project;launchPermissions.rules=[];launchPermissions.generation++;clearContent($('#launch-permission-rules'));
+        if(launchPermissions.groups.some(group=>Object.keys(group.actions).length||group.targets))toast('Delegated controls cleared for the new project.');
+        launchPermissions.project=project;launchPermissions.groups=permissionGroups();launchPermissions.generation++;clearContent($('#launch-permission-rules'));
       }
       renderLaunchPermissions();
       let p = state.projects.find(x => x.id === $('#launch-project-select').value);
@@ -4457,7 +4583,7 @@
       event.preventDefault();
       const form = event.currentTarget;
       const button = event.submitter;
-      const submission = dialogSubmission(form,()=>launchPermissions.rules);
+      const submission = dialogSubmission(form,()=>launchPermissions.groups);
       const data = Object.fromEntries(new FormData(form));
       if (button) button.disabled = true;
       try {
@@ -4472,7 +4598,7 @@
           if (!submission.current() || !/confirm|hard limit/i.test(error.message) || !confirm(`${error.message}\n\nLaunch anyway?`)) throw error;
           result = await mutate('/agents', {...data, force: true});
         }
-        if (submission.current()) { $('#launch-dialog').close(); form.reset(); launchPermissions.rules=[];launchPermissions.generation++;clearContent($('#launch-permission-rules'));renderLaunchPermissions();$('#launch-permissions').open=false;setLaunchChoices(); }
+        if (submission.current()) { $('#launch-dialog').close(); form.reset(); launchPermissions.groups=permissionGroups();launchPermissions.generation++;clearContent($('#launch-permission-rules'));renderLaunchPermissions();$('#launch-permissions').open=false;setLaunchChoices(); }
         toast(result.result_truncated ? 'Agent launched. See the completed-action result below.' : ['Agent launched', ...(result.warnings || [])].join('\n'));
       } catch (error) { toast(error.message, true); }
       finally { if (button && submission.latest()) button.disabled = false; }
