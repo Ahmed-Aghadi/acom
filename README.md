@@ -38,7 +38,7 @@ Agents receive their identity, task, limits and the built-in [agent guide](src/g
 
 ![Installation dashboard with project activity, account usage and global locks](docs/images/dashboard.png)
 
-**Settings** edits the selected project's configuration, with sections for models, limits, locks and behavior, recovery, and prompt guidance. **Application settings** holds installation-wide check intervals and browser preferences. Choose a theme or change how message metadata appears. By default, phones use a sticky message header and larger screens show details beside each message. **Storage & archives** handles disk usage and project snapshots separately.
+**Settings** edits the selected project's configuration, with sections for models, limits, locks and behavior, recovery, and prompt guidance. **Application settings** holds installation-wide check intervals and browser preferences. Theme, message layout, and action confirmations save automatically in this browser. Phones default to a sticky message header and larger screens show details beside each message. Changes to server intervals, including **Use defaults**, apply when you choose **Save server settings**. **Storage & archives** handles disk usage and project snapshots separately.
 
 ![Project settings with explicit shared configuration scope and section navigation](docs/images/settings.png)
 

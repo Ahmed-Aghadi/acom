@@ -723,12 +723,72 @@ test('global server settings are independent of Default, project selection and p
   assert.equal(await usage.inputValue(),'45');
 }));
 
+test('server defaults are a draft that can be discarded or saved',async()=>fixture(async(page,data)=>{
+  data.globalSettings={usage_poll_secs:75,metrics_sample_secs:9};
+  await manualPolling(page);await reloadPage(page);await page.locator('[data-page=application]').click();
+  await page.waitForFunction(()=>serverSettings.value);
+  const useDefaults=page.getByRole('button',{name:'Use defaults',exact:true});
+  const discard=page.getByRole('button',{name:'Discard changes'}), save=page.locator('[form=server-settings-form]');
+  const usage=page.locator('[name=usage_poll_secs]'),sampling=page.locator('[name=metrics_sample_secs]');
+  assert.equal(await discard.isDisabled(),true);
+  await useDefaults.click();
+  assert.equal(await usage.inputValue(),'120');assert.equal(await sampling.inputValue(),'5');
+  assert.equal(await useDefaults.isDisabled(),true);assert.equal(await save.isEnabled(),true);
+  await discard.click();await page.waitForFunction(()=>!serverSettings.loading);
+  assert.equal(await usage.inputValue(),'75');assert.equal(await sampling.inputValue(),'9');
+  assert.equal(data.requests.length,0);
+  await useDefaults.click();await save.click();await page.waitForFunction(()=>!serverSettings.saving);
+  assert.deepEqual(data.globalSettings,{usage_poll_secs:120,metrics_sample_secs:5});
+  assert.equal(await discard.isDisabled(),true);assert.equal(await useDefaults.isDisabled(),true);
+  await sampling.fill('7');await useDefaults.click();assert.equal(await save.isDisabled(),true);
+}));
+
+test('server settings show a retry after a failed load and leave space between status and actions',async()=>fixture(async(page,data)=>{
+  data.globalSettingsError='Temporarily unavailable';
+  await manualPolling(page);await reloadPage(page);await page.locator('[data-page=application]').click();
+  const retry=page.getByRole('button',{name:'Retry loading'});await retry.waitFor();
+  assert.equal(await page.locator('[name=usage_poll_secs]').inputValue(),'');
+  assert.equal(await page.locator('#server-settings-defaults').isDisabled(),true);
+  delete data.globalSettingsError;await retry.click();
+  await page.waitForFunction(()=>serverSettings.value);
+  for(const width of [1280,320]) {
+    await page.setViewportSize({width,height:800});
+    const gap=await page.locator('#server-settings-status').evaluate(status=>{
+      const text=status.getBoundingClientRect(),actions=status.nextElementSibling.getBoundingClientRect();
+      return Math.max(actions.left-text.right,actions.top-text.bottom);
+    });
+    assert.ok(gap>=12,`Status and actions at ${width}px have a ${gap}px gap`);
+  }
+}));
+
+test('restoring browser defaults applies immediately and preserves other browser and server data',async()=>fixture(async(page,data)=>{
+  await manualPolling(page);await page.emulateMedia({colorScheme:'dark'});await reloadPage(page);
+  const restore=await visibleControl(page,'#browser-defaults');
+  assert.equal(await restore.isDisabled(),true);
+  await page.locator('#theme-toggle').click();assert.equal(await restore.isEnabled(),true);
+  await page.locator('#message-layout-preference').selectOption('header');
+  await page.locator('#confirm-agent-actions').uncheck();
+  await page.evaluate(()=>localStorage.setItem('acom:thread-sort','title'));
+  const usage=page.locator('[name=usage_poll_secs]');await usage.fill('45');
+  await restore.click();
+  assert.equal(await restore.isDisabled(),true);
+  assert.equal(await page.locator('html').getAttribute('data-theme'),'dark');
+  assert.equal(await page.locator('#theme-preference').inputValue(),'system');
+  assert.equal(await page.locator('#message-layout-preference').inputValue(),'auto');
+  assert.equal(await page.locator('#confirm-agent-actions').isChecked(),true);
+  assert.equal(await page.locator('#preferences-status').textContent(),'Browser defaults restored.');
+  assert.equal(await usage.inputValue(),'45');assert.equal(data.requests.length,0);
+  assert.equal(await page.evaluate(()=>localStorage.getItem('acom:thread-sort')),'title');
+  await reloadPage(page);assert.equal(await restore.isDisabled(),true);
+}));
+
 test('global settings detect external edits without replacing a draft or accepting a stale overwrite',async()=>fixture(async(page,data)=>{
   await manualPolling(page);await reloadPage(page);await page.locator('[data-page=application]').click();await page.waitForFunction(()=>serverSettings.value);
   await (await visibleControl(page,'#server-settings-form [name=usage_poll_secs]')).fill('60');
   data.globalSettings.usage_poll_secs=90;await page.evaluate(()=>refresh());
   assert.equal(await page.locator('#server-settings-form [name=usage_poll_secs]').inputValue(),'60');
   assert.match(await page.locator('#server-settings-status').textContent(),/changed elsewhere/);
+  assert.equal(await page.locator('#server-settings-defaults').isDisabled(),true);
   assert.equal(await page.locator('[form=server-settings-form]').isDisabled(),true);
   await page.locator('#server-settings-form').evaluate(form=>form.dispatchEvent(new Event('submit',{cancelable:true,bubbles:true})));
   assert.equal(data.requests.length,0);
@@ -6295,6 +6355,9 @@ test('workspace theme stays usable when browser storage is unavailable', async (
   const before=await page.locator('body').evaluate(el=>getComputedStyle(el).backgroundColor);
   await page.locator('#theme-toggle').click();
   assert.notEqual(await page.locator('body').evaluate(el=>getComputedStyle(el).backgroundColor),before);
+  await (await visibleControl(page,'#browser-defaults')).click();
+  assert.equal(await page.locator('body').evaluate(el=>getComputedStyle(el).backgroundColor),before);
+  assert.match(await page.locator('#preferences-status').textContent(),/this tab only/);
   await page.locator('[data-page=threads]').click();
   assert.equal(await page.locator('#page-threads').isVisible(),true);
   assert.equal(data.requests.length,0);

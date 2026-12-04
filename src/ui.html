@@ -196,6 +196,8 @@
     .preference-body { padding: 16px 20px; }
     .preference-body p { margin: 4px 0 0; color: var(--secondary); font-size: 13px; }
     .preference-body .form-grid { margin: 16px 0; align-items: start; }
+    .preference-footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 20px; margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--line); }
+    .preference-footer p { margin: 0; }
     .empty { padding: 40px 24px; color: var(--muted); text-align: center; }
     .empty-symbol { display: grid; place-items: center; width: 40px; height: 40px; margin: 0 auto 12px; color: var(--muted); }
     .empty strong { display: block; margin-bottom: 4px; color: var(--ink); font-size: 14px; font-weight: 500; }
@@ -832,14 +834,28 @@
     <section class="page" id="page-application" aria-labelledby="application-title">
       <div class="page-heading"><div><h1 id="application-title">Application settings</h1><p class="page-description">Installation-wide controls and preferences for this browser.</p></div></div>
       <section class="panel preference-panel" aria-labelledby="preferences-title"><div class="panel-head"><h2 id="preferences-title">Browser preferences</h2></div><div class="preference-body">
-        <p>Applies immediately across projects in this browser at this server address.</p>
+        <p>Changes save automatically in this browser and apply to all projects at this server address.</p>
         <div class="form-grid">
           <label>Theme<select id="theme-preference"><option value="system">Follow system</option><option value="light">Light</option><option value="dark">Dark</option></select></label>
           <label>Message metadata<select id="message-layout-preference"><option value="auto">Automatic</option><option value="header">Sticky header</option><option value="side">Beside the message</option></select><span>Automatic uses a sticky header on small screens and side metadata on larger screens.</span></label>
         </div>
-        <label class="inline-check"><input type="checkbox" id="confirm-agent-actions" checked>Confirm agent actions</label><p>Ask before pausing, resuming, retrying, closing or reopening agents, including bulk actions.</p><p id="preferences-status" role="status"></p>
+        <label class="inline-check"><input type="checkbox" id="confirm-agent-actions" checked>Confirm agent actions</label><p>Ask before pausing, resuming, retrying, closing or reopening agents, including bulk actions.</p>
+        <div class="preference-footer"><p id="preferences-status" role="status"></p><button type="button" class="small" id="browser-defaults" disabled>Restore defaults</button></div>
       </div></section>
-      <section class="panel preference-panel" aria-labelledby="server-settings-title"><div class="panel-head"><h2 id="server-settings-title">Server settings</h2><button type="submit" form="server-settings-form" class="small" disabled>Save server settings</button></div><form class="preference-body" id="server-settings-form"><p>Applies to this installation across all projects, independently of project configurations.</p><div class="form-grid"><label>Provider usage check interval (seconds)<input type="number" name="usage_poll_secs" min="15" max="3600" step="1" required disabled><span>Default 120. Account checks do not run model turns; reported reset times can trigger earlier checks.</span></label><label>Metrics sampling interval (seconds)<input type="number" name="metrics_sample_secs" min="1" max="3600" step="1" required disabled><span>Default 5. Historical samples record changes; this does not delay live accounting or subscriptions.</span></label></div><p id="server-settings-status" role="status">Open Application settings to load server settings.</p><button type="button" class="small" id="server-settings-reset" disabled>Reset draft</button></form></section>
+      <section class="panel preference-panel" aria-labelledby="server-settings-title">
+        <div class="panel-head"><h2 id="server-settings-title">Server settings</h2><button type="submit" form="server-settings-form" class="small" disabled>Save server settings</button></div>
+        <form class="preference-body" id="server-settings-form">
+          <p>Changes apply to all projects on this server when you save.</p>
+          <div class="form-grid">
+            <label>Provider usage check interval (seconds)<input type="number" name="usage_poll_secs" min="15" max="3600" step="1" value="120" required disabled><span>Default 120. Account checks do not run model turns. Reported reset times can trigger earlier checks.</span></label>
+            <label>Metrics sampling interval (seconds)<input type="number" name="metrics_sample_secs" min="1" max="3600" step="1" value="5" required disabled><span>Default 5. Historical samples record changes. This interval does not delay live accounting or subscriptions.</span></label>
+          </div>
+          <div class="preference-footer"><p id="server-settings-status" role="status">Open Application settings to load server settings.</p><div class="actions">
+            <button type="button" class="small" id="server-settings-defaults" disabled>Use defaults</button>
+            <button type="button" class="small" id="server-settings-reset" disabled>Discard changes</button>
+          </div></div>
+        </form>
+      </section>
     </section>
     <section class="page" id="page-storage" aria-labelledby="storage-page-title">
       <div class="page-heading"><div><h1 id="storage-page-title">Storage &amp; archives</h1><p class="page-description">Measure disk usage, manage captured files and move project snapshots.</p></div></div>
@@ -1180,7 +1196,7 @@
     }
     document.getElementById('theme-toggle').addEventListener('click', () => {
       const theme = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
-      savePreference('acom:theme', theme); applyTheme(theme);
+      applyTheme(theme); savePreference('acom:theme', theme);
     });
     themeMedia.addEventListener('change', () => { if (themePreference.value === 'system') applyTheme('system'); });
     function applyMessageLayout(choice) {
@@ -3795,12 +3811,16 @@
       const form=$('#server-settings-form'), current=serverSettings;
       for (const key of ['usage_poll_secs','metrics_sample_secs']) {
         const input=$(`[name=${key}]`,form);
-        if (!current.dirty && current.value && input.value !== String(current.value[key])) input.value=current.value[key];
+        const saved=current.value ? String(current.value[key]) : '';
+        if (!current.dirty && input.value!==saved) input.value=saved;
         input.disabled=!current.value||current.saving;
       }
       $('[form="server-settings-form"]').disabled=!current.value||!current.dirty||current.saving||!!current.loading||current.conflict;
-      $('#server-settings-reset').disabled=current.saving||(!current.dirty&&!current.error);
-      setText($('#server-settings-status'),current.saving ? 'Saving server settings…' : current.error ? `Server settings unavailable: ${current.error}. Your draft is retained.` : current.conflict ? 'Server settings changed elsewhere. Your draft is retained; Reset draft to reload current values.' : current.loading && !current.value ? 'Loading server settings…' : current.dirty ? 'Unsaved server settings.' : current.value ? 'Server settings saved.' : 'Server settings not loaded.');
+      const atDefaults=[...form.querySelectorAll('input')].every(input=>input.value===input.defaultValue);
+      $('#server-settings-defaults').disabled=!current.value||current.saving||current.conflict||atDefaults;
+      $('#server-settings-reset').disabled=current.saving||(!current.dirty&&!current.error&&!current.conflict);
+      setText($('#server-settings-reset'),current.error&&!current.dirty&&!current.conflict?'Retry loading':'Discard changes');
+      setText($('#server-settings-status'),current.saving ? 'Saving server settings…' : current.error ? `Server settings unavailable: ${current.error}.${current.dirty?' Your draft is retained.':''}` : current.conflict ? 'Server settings changed elsewhere. Discard your changes to load the saved values.' : current.loading && !current.value ? 'Loading server settings…' : current.dirty ? 'Unsaved server settings.' : current.value ? 'Server settings saved.' : 'Server settings not loaded.');
     }
     async function loadServerSettings(force = false) {
       if (serverSettings.loading) return serverSettings.loading;
@@ -5103,23 +5123,41 @@
       renderThreads();updatePaging();
     });
     function savePreference(key, value) {
-      const saved = storeValue(key, value);
+      showPreferenceStatus(storeValue(key, value), 'Saved in this browser.');
+    }
+    const browserPreferenceKeys = ['acom:theme', 'acom:message-layout', 'acom:confirm-agent-actions'];
+    function updateBrowserDefaultsButton() {
+      $('#browser-defaults').disabled = themePreference.value === 'system' && layoutPreference.value === 'auto' && state.confirmAgentActions;
+    }
+    function showPreferenceStatus(saved, text) {
+      updateBrowserDefaultsButton();
       const status = $('#preferences-status');
-      status.textContent = saved ? 'Saved in this browser.' : 'Applies in this tab only: browser storage is unavailable. This preference may reset when you reload.';
+      status.textContent = saved ? text : 'Applies in this tab only: browser storage is unavailable. This preference may reset when you reload.';
       status.classList.toggle('inline-error', !saved);
     }
+    $('#browser-defaults').addEventListener('click', () => {
+      applyTheme('system'); applyMessageLayout('auto');
+      state.confirmAgentActions = true;
+      $('#confirm-agent-actions').checked = true;
+      const saved = browserPreferenceKeys.map(key => storeValue(key, null));
+      showPreferenceStatus(saved.every(Boolean), 'Browser defaults restored.');
+    });
+    updateBrowserDefaultsButton();
     $('#confirm-agent-actions').checked = state.confirmAgentActions;
     $('#confirm-agent-actions').addEventListener('change', event => {
       state.confirmAgentActions = event.target.checked;
       savePreference('acom:confirm-agent-actions', String(state.confirmAgentActions));
     });
     window.addEventListener('storage', event => {
+      if (event.key !== null && !browserPreferenceKeys.includes(event.key)) return;
       if (event.key === null || event.key === 'acom:theme') applyTheme(stored('acom:theme'));
       if (event.key === null || event.key === 'acom:message-layout') applyMessageLayout(stored('acom:message-layout'));
       if (event.key === null || event.key === 'acom:confirm-agent-actions') {
         state.confirmAgentActions = stored('acom:confirm-agent-actions') !== 'false';
         $('#confirm-agent-actions').checked = state.confirmAgentActions;
       }
+      updateBrowserDefaultsButton();
+      setText($('#preferences-status'),'');
     });
     $('#agent-filter-builder').addEventListener('input', event => {
       if (!event.target.matches('[data-filter-value]')) return;
@@ -5336,9 +5374,14 @@
       } finally { setSettingsBusy(false); }
       syncSettings(true); toast('Settings saved');
     }
-    $('#server-settings-form').addEventListener('input',()=>{
+    function updateServerDraft() {
       serverSettings.dirty=settingsFingerprint(serverSettingsDraft())!==settingsFingerprint(serverSettings.value);
       serverSettings.error=null;renderServerSettings();
+    }
+    $('#server-settings-form').addEventListener('input',updateServerDraft);
+    $('#server-settings-defaults').addEventListener('click',()=>{
+      $('#server-settings-form').reset();
+      updateServerDraft();
     });
     $('#server-settings-reset').addEventListener('click',async()=>{
       if (serverSettings.saving) return;

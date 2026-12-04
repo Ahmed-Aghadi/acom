@@ -2902,6 +2902,7 @@ async function browserChecks(url, api, first, second, defaults, mineId, home) {
     const guidance='Literal {task} {updates} <tag> $HOME';
     await page.locator('[name=prompt_resume]').fill(guidance);
     await page.locator('[data-page=application]').click();
+    const initialIntervals=await api('GET','/global-settings');
     await page.locator('[name=usage_poll_secs]').fill('45');
     await page.locator('[data-page=settings]').click();
     await page.locator('[form=settings-form]').click();
@@ -2914,6 +2915,11 @@ async function browserChecks(url, api, first, second, defaults, mineId, home) {
     await page.locator('[form=server-settings-form]').click();
     await page.waitForFunction(()=>document.querySelector('#server-settings-status').textContent==='Server settings saved.');
     assert.equal((await api('GET','/global-settings')).usage_poll_secs,45);
+    await page.getByRole('button',{name:'Use defaults',exact:true}).click();
+    assert.equal((await api('GET','/global-settings')).usage_poll_secs,45);
+    await page.locator('[form=server-settings-form]').click();
+    await page.waitForFunction(()=>document.querySelector('#server-settings-status').textContent==='Server settings saved.');
+    assert.deepEqual(await api('GET','/global-settings'),initialIntervals);
     await page.reload();
     await page.locator('[data-page=settings]').click();
     await cfg.locator('[name=model] option[value=custom-next]').waitFor({ state: 'attached' });
