@@ -320,7 +320,7 @@ impl App {
             &q,
             &["shared_locks", "disabled_shared_locks"],
             &format!("global-locks:{}", names.revision),
-            &format!("SELECT {FIELDS} FROM global.shared_locks l WHERE {VISIBLE}"),
+            &format!("SELECT {FIELDS} FROM global.shared_locks l WHERE (?1 IS NULL OR {VISIBLE})"),
             &[self.project_key().map(String::from).into()],
             true,
         )?;
@@ -337,12 +337,12 @@ impl App {
         let mut row = rows(
             &st.db,
             &format!(
-                "SELECT {FIELDS},l.projects FROM global.shared_locks l WHERE {VISIBLE} AND {column}=?2"
+                "SELECT {FIELDS},l.projects FROM global.shared_locks l WHERE (?1 IS NULL OR {VISIBLE}) AND {column}=?2"
             ),
             params![st.project_key, key],
         )?
         .pop()
-        .ok_or_else(|| not_found("no such global lock in this project"))?;
+        .ok_or_else(|| not_found("no such global lock"))?;
         self.project_names
             .read()
             .unwrap_or_else(|e| e.into_inner())

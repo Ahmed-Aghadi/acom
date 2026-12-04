@@ -238,6 +238,9 @@
     .dashboard-totals > div:last-child { border-right:0; }
     .dashboard-totals dt, .stat-label { font-size:13px; color:var(--secondary); }
     .dashboard-totals dd { margin:3px 0 0; font-size:clamp(26px,2.4vw,34px); font-weight:550; letter-spacing:-.035em; line-height:1.2; }
+    .dashboard-resources { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr)); gap:16px; align-items:start; margin-top:16px; }
+    .dashboard-resources .usage { grid-template-columns:repeat(2,minmax(0,1fr)); }
+    @container (max-width:420px) { .dashboard-resources .usage { grid-template-columns:minmax(0,1fr); } }
     .dashboard-directory { overflow:hidden; border:1px solid var(--line); border-radius:10px; background:var(--panel); }
     .dashboard-search { width:min(100% - 32px,420px); margin:14px 16px; }
     #dashboard-empty, #dashboard-error { padding:32px 16px; margin:0; text-align:center; border-top:1px solid var(--line); }
@@ -258,8 +261,8 @@
     .dashboard-path { display: block; margin-top: 3px; color: var(--muted); line-height: 1.4; }
     .dashboard-hold { margin-left: 8px; color: var(--warn); font-size: 12px; white-space: nowrap; }
     .dashboard-metric { font-variant-numeric: tabular-nums; }
-    .dashboard-metric.is-zero a { color: var(--muted); }
-    .dashboard-metric a { display: inline-flex; gap: 4px; align-items: center; justify-content: end; min-width: 28px; min-height: 28px; }
+    .dashboard-metric.is-zero > * { color: var(--muted); }
+    .dashboard-metric > * { display: inline-flex; gap: 4px; align-items: center; justify-content: end; min-width: 28px; min-height: 28px; }
     .dashboard-metric-label { display: none; }
     .dashboard-pager { display: flex; justify-content: end; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
     #dashboard-range { margin-right: auto; color: var(--muted); }
@@ -274,7 +277,7 @@
       .dashboard-metric.is-zero:not([data-metric="agents"]) { display: none; }
       .dashboard-metric-label { display: inline; color: var(--secondary); }
     }
-    #global-lock-list { padding: 0 16px; }
+    .global-lock-list { padding: 0 16px; }
     .lock-empty { margin:12px 0; color:var(--muted); font-size:13px; }
     #locks .lock-empty { margin-inline:16px; }
     .global-lock-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 0; }
@@ -724,6 +727,13 @@
         </div>
         <nav class="dashboard-pager" aria-label="Project pages" hidden><span id="dashboard-range"></span><button class="small" id="dashboard-prev">Previous</button><button class="small" id="dashboard-next">Next</button></nav>
       </div>
+      <div class="dashboard-resources">
+        <section class="panel" aria-labelledby="dashboard-locks-heading">
+          <div class="panel-head"><h2 id="dashboard-locks-heading">Global locks</h2><span class="count" id="dashboard-lock-count"></span></div>
+          <div class="global-lock-list" id="dashboard-lock-list"><p class="lock-empty">Loading global locks…</p></div>
+          <button type="button" class="small" data-more="installationLocks" hidden>Load more global locks</button>
+        </section>
+      </div>
     </section>
 
     <section class="page active" id="page-overview" aria-labelledby="overview-title">
@@ -752,7 +762,7 @@
           </section>
           <section class="panel" id="global-lock-panel" aria-labelledby="global-lock-heading">
             <div class="panel-head"><h2 id="global-lock-heading">Global locks</h2><span class="count" id="global-lock-count"></span><button type="button" class="small" id="new-global-lock">Create shared lock</button></div>
-            <div id="global-lock-list"></div>
+            <div class="global-lock-list" id="global-lock-list"></div>
             <button type="button" class="small" data-more="global-locks" hidden>Load more shared locks</button>
           </section>
         </div>
@@ -1401,6 +1411,7 @@
       }
     }
     function collectionPath(key, project = state.selectedProject) {
+      if (key==='installationLocks') return '/dashboard/global-locks';
       const path=key==='agentBrowser' ? query('/agents',{category:state.agentFilter,search:state.agentSearch}) : key==='threads' ? query('/threads',{sort:state.threadSort,category:state.threadFilter,...state.threadListFilter}) : `/${key}`;
       return ['agents','agentBrowser','threads','locks','global-locks','activity'].includes(key)&&project ? projectPath(path,project) : path;
     }
@@ -1530,18 +1541,25 @@
       state.restartPaused = page.restart_paused;
       renderRestartResume();
     }}) : null;
+    let installationRequest = 0;
     async function refreshInstallation() {
-      try {
-        await dashboard.refresh();
-        $('#live-dot').classList.remove('off');
-        setText($('#live-text'), 'live');
-        $('#connection-banner').hidden = true;
-      } catch (error) {
-        $('#live-dot').classList.add('off');
-        setText($('#live-text'), 'connection error');
-        setText($('#connection-message'), `Could not refresh projects. Retrying automatically. ${error.message}`);
-        $('#connection-banner').hidden = false;
+      const request = ++installationRequest;
+      const current = () => request === installationRequest;
+      const reads = [['projects', dashboard.refresh()]];
+      if ($('#page-dashboard').classList.contains('active')) {
+        reads.push(['account usage', record(query('/dashboard/usage',{since:state.limits?.revision}), undefined, current).then(value => {
+          if (!value || !current()) return;
+          if (!value.unchanged) state.limits = value;
+          renderUsage();
+        })], ['global locks', loadCollection('installationLocks').finally(renderSharedLocks)]);
       }
+      const results = await Promise.allSettled(reads.map(([,read])=>read));
+      if (!current()) return;
+      const errors = results.flatMap((result,index)=>result.status==='rejected' ? [reads[index][0] + '. ' + result.reason.message] : []);
+      $('#live-dot').classList.toggle('off', !!errors.length);
+      setText($('#live-text'), errors.length ? 'connection error' : 'live');
+      $('#connection-banner').hidden = !errors.length;
+      if (errors.length) setText($('#connection-message'), 'Could not refresh ' + errors.join(' · ') + '. Retrying automatically.');
       if ($('#page-application').classList.contains('active')) await loadServerSettings(true);
       if ($('#page-storage').classList.contains('active')) { renderStorage(); syncProjectDataPanel(); }
     }
@@ -1735,13 +1753,13 @@
       const total = state.agentCounts?.all ?? project?.agents;
       const active = state.agentCounts?.active ?? project?.active;
       const attention = state.agentCounts?.attention;
-      const locks = state.resourceCounts?.locks, messages = state.resourceCounts?.messages;
+      const locks = state.resourceCounts?.locks;
       const number = value => value == null ? '—' : fmt(value);
       const ratio = (count, total) => number(count)+'/'+number(total);
       const metrics = [
         ['Active agents',ratio(active,total),total == null ? 'Checking project totals' : `${fmt(total)} agents in this project. Active includes working and idle agents.`],
         ['Needs attention',ratio(attention,total),'Agents paused, crashed, stopping or queued to start, out of all project agents.'],
-        ['Unread messages',ratio(messages?.unread,messages?.total),'Unread out of incoming messages sent while you were a member of threads you currently belong to.'],
+        ['Unread messages',number(project?.unread),'Unread messages in threads you belong to.'],
         ['Project locks held',ratio(locks?.held,locks?.total),locks?.total == null ? 'Checking project locks' : `${fmt(locks.total)} project lock${locks.total===1?'':'s'}. Includes disabled locks.`],
       ];
       const root = $('#workspace-stats');
@@ -2309,17 +2327,30 @@
       }
     }
 
+    function renderSharedLocks() {
+      const key = installationRoute ? 'installationLocks' : 'global-locks';
+      const prefix = installationRoute ? '#dashboard-lock' : '#global-lock';
+      const page = state.pages[key];
+      const current = page?.scope === collectionPath(key) && page.revision;
+      const items = current ? page.items : [];
+      setText($(prefix+'-count'), current ? fmt(page.total) : '');
+      const list = $(prefix+'-list');
+      if (!items.length) {
+        const empty = installationRoute ? 'No global locks.' : 'No global locks available to this project.';
+        setHTML(list, `<p class="lock-empty">${current ? empty : page?.error ? 'Global locks unavailable.' : 'Loading global locks…'}</p>`);
+        return;
+      }
+      setHTML(list, items.map(lock => {
+        const actions = installationRoute ? '' : lockButtons(lock,true);
+        if (lock.truncated) return `<div class="global-lock-row"><div><button class="small" data-record="${key}" data-record-id="${lock.id}">Read shared lock #${lock.id}</button>${lock.disabled ? ' <span class="pill">Disabled</span>' : ''}</div>${actions}</div>`;
+        const holder = lock.holder ? `Held by <span title="${esc(lock.holder_project)}">${esc(lock.holder_project_label)}</span> / agent #${lock.holder} · expires ${when(lock.expires_at)}` : lock.disabled ? 'No holder' : 'Available';
+        const access = lock.project_count==null ? 'All projects' : `${fmt(lock.project_count)} project${lock.project_count===1?'':'s'}`;
+        return `<div class="global-lock-row"><div><strong>${esc(lock.name)}</strong> · ${esc(lock.about)}<div class="meta">${lock.disabled ? 'Disabled · ' : ''}${holder} · Maximum lease ${fmt(lock.max_ttl)}s · ${access}</div></div>${actions}</div>`;
+      }).join(''));
+    }
     function renderLocks() {
       $('#new-global-lock').disabled = !state.selectedProject;
-      if ($('#page-overview').classList.contains('active')) {
-        const page = state.pages['global-locks'];
-        const current = page?.scope===collectionPath('global-locks') && page.revision;
-        const items = current ? page.items : [];
-        setText($('#global-lock-count'), current ? fmt(page.total) : '');
-        setHTML($('#global-lock-list'), items.length ? items.map(l=>l.truncated
-          ? `<div class="global-lock-row"><div><button class="small" data-record="global-locks" data-record-id="${l.id}">Read shared lock #${l.id}</button>${l.disabled ? ' <span class="pill">Disabled</span>' : ''}</div>${lockButtons(l,true)}</div>`
-          : `<div class="global-lock-row"><div><strong>${esc(l.name)}</strong> · ${esc(l.about)}<div class="meta">${l.disabled ? 'Disabled · ' : ''}${l.holder ? `Held by <span title="${esc(l.holder_project)}">${esc(l.holder_project_label)}</span> / agent #${l.holder} · expires ${when(l.expires_at)}` : l.disabled ? 'No holder' : 'Available'} · Maximum lease ${fmt(l.max_ttl)}s · ${l.project_count==null?'All projects':`${fmt(l.project_count)} project${l.project_count===1?'':'s'}`}</div></div>${lockButtons(l, true)}</div>`).join('') : `<p class="lock-empty">${current?'No global locks available to this project.':page?.error?'Global locks unavailable.':'Loading global locks…'}</p>`);
-      }
+      if ($('#page-overview').classList.contains('active')) renderSharedLocks();
       const localCount = state.pages.locks?.total ?? state.locks.length;
       setText($('#lock-count'), fmt(localCount));
       if (!state.locks.length) {
@@ -2931,7 +2962,7 @@
 
     function updateUnread(id, project, unread, previous) {
       const summary = state.threads.find(t => t.id === id);
-      const p = state.projects.find(p => p.id === project);
+      const p = state.projects.find(p => p.id === project) || (state.project?.id===project ? state.project : null);
       const delta = unread - (summary?.unread ?? previous ?? unread);
       if (p) p.unread = Math.max(0, (p.unread || 0) + delta);
       if (state.unreadTotal != null) state.unreadTotal = Math.max(0, state.unreadTotal + delta);
@@ -2945,7 +2976,7 @@
         $('#thread-unread').hidden = !unread;
         setText($('#thread-unread'), `${fmt(unread)} unread · Jump to latest`);
       }
-      renderProject(); renderThreads();
+      renderProject(); renderStats(); renderThreads();
     }
 
     async function markThreadRead() {
@@ -3929,14 +3960,16 @@
         clearContent($('#record-title'));clearContent($('#record-content'));
         const dialog = $('#record-dialog'); openDialog(dialog); const session = dialog._session,project=state.selectedProject;
         const current = () => dialog.open && dialog._session === session && project===state.selectedProject;
-        const path=full.dataset.recordPath || scopedPath(`/${full.dataset.record}/${full.dataset.recordId}`,project);
-        setText($('#record-title'), full.dataset.recordPath ? 'Result details' : `${full.dataset.record} #${full.dataset.recordId}`); setText($('#record-content'), 'Loading…');
+        const key = full.dataset.record, id = full.dataset.recordId;
+        const installationLock = key==='installationLocks';
+        const path = full.dataset.recordPath || scopedPath(`${installationLock ? collectionPath(key) : '/'+key}/${id}`,project);
+        setText($('#record-title'), full.dataset.recordPath ? 'Result details' : `${installationLock ? 'Global lock' : key} #${id}`); setText($('#record-content'), 'Loading…');
         try {
           const value = await record(path, undefined, current);
           if (!current()) return;
           setText($('#record-content'), JSON.stringify(value, null, 2));
-          const item = state[full.dataset.record]?.find(item => item.id === value.id);
-          if (item) { Object.assign(item, value); delete item.truncated; render(); }
+          const item = state[key]?.find(item => item.id === value.id);
+          if (item) { Object.assign(item, value); delete item.truncated; if (installationLock) renderSharedLocks(); else render(); }
         } catch (error) { if (current()) setText($('#record-content'), error.message); }
         return;
       }
@@ -3944,7 +3977,9 @@
       if (more) {
         more.disabled = true;
         try {
-          await loadCollection(more.dataset.more, true); render();
+          await loadCollection(more.dataset.more, true);
+          if (more.dataset.more === 'installationLocks') { renderSharedLocks(); return; }
+          render();
           if (more.dataset.more === 'projects' && $('#launch-dialog').open) {
             const select = $('#launch-project-select'), selected = select.value;
             select.innerHTML = projectOptions(selected);
@@ -5078,6 +5113,8 @@
       if ((state.editor?.dirty || serverSettings.dirty) && !confirm('Discard unsaved settings?')) event.preventDefault();
     });
     if (installationRoute) {
+      $('.dashboard-resources').prepend($('#usage').closest('.usage-bar'));
+      renderUsage();
       $('#page-overview').classList.remove('active');
       $('#page-dashboard').classList.add('active');
       $('[data-page="overview"]').classList.remove('active');

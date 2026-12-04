@@ -53,7 +53,9 @@ test('dashboard keeps a stable visible page as counts, queries and layouts chang
   assert.deepEqual(await totals(), ['30','33','0','0']);
   assert.equal(await rows.count(), 25);
   assert.equal(await rows.first().locator('.dashboard-name').getAttribute('href'), '/?project=1');
-  assert.equal(await rows.first().locator('[data-metric="agents"] a').getAttribute('href'), '/?project=1#agents-all');
+  const agents = rows.first().locator('[data-metric="agents"]');
+  assert.equal(await agents.innerText(), '1');
+  assert.equal(await agents.getByRole('link').count(), 0);
   await page.click('#dashboard-next');
   await page.waitForFunction(() => document.querySelector('#dashboard-range').textContent.startsWith('26–30'));
   assert.equal(await rows.count(), 5);

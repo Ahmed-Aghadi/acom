@@ -10,7 +10,7 @@ window.createProjectDashboard = function ({api, onStatus}) {
   const previous = find('#dashboard-prev');
   const next = find('#dashboard-next');
   const metrics = [
-    ['agents', 'agents', 'agents-all'], ['working', 'working', 'agents-working'],
+    ['agents', 'agents'], ['working', 'working', 'agents-working'],
     ['idle', 'idle', 'agents-idle'], ['paused', 'paused', 'agents-paused'],
     ['crashed', 'crashed', 'agents-crashed'], ['unread', 'unread messages', 'threads-unread']
   ];
@@ -47,10 +47,10 @@ window.createProjectDashboard = function ({api, onStatus}) {
       const cell = child(row, 'td', 'dashboard-metric');
       cell.dataset.metric = key;
       cell.setAttribute('role', 'cell');
-      const link = child(cell, 'a');
+      const link = child(cell, hash ? 'a' : 'span');
       const number = child(link, 'span');
       const mobileLabel = child(link, 'span', 'dashboard-metric-label');
-      return {cell, link, number, key, label, mobileLabel, href: name.getAttribute('href') + '#' + hash};
+      return {cell, link, number, key, label, mobileLabel, href: hash && name.getAttribute('href') + '#' + hash};
     });
     return {row, name, hold, path, counts};
   }
@@ -76,6 +76,7 @@ window.createProjectDashboard = function ({api, onStatus}) {
         write(mobileLabel, units);
         write(number, count?.toLocaleString() ?? '—');
         cell.classList.toggle('is-zero', count === 0);
+        if (!href) continue;
         if (count > 0) {
           if (!link.hasAttribute('href')) link.setAttribute('href', href);
           const description = count + ' ' + units + ' in ' + projectName;

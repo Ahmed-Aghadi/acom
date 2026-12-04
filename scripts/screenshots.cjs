@@ -169,11 +169,18 @@ async function main() {
       try { registry.prepare('UPDATE workspace_projects SET path=? WHERE id=?').run('/workspace/' + name, added.id); }
       finally { registry.close(); }
     }
+    const shared = new DatabaseSync(path.join(home, 'global', 'shared.db'));
+    try {
+      shared.exec("INSERT INTO shared_locks(name,about,max_ttl) VALUES('Test device','Shared integration tests',900)");
+      shared.exec("INSERT INTO usage(provider,win,used_pct,at) VALUES('claude','five_hour',37,unixepoch())");
+    } finally { shared.close(); }
     await page.goto(base);
     await page.waitForFunction(() => document.querySelectorAll('.dashboard-name').length === 3 && document.querySelector('[data-total="total_agents"]').textContent === '4');
     assert.doesNotMatch(await page.locator("body").innerText(), /\/home\/|\/tmp\//);
-    const directory = await page.locator('.dashboard-directory').boundingBox();
-    await page.screenshot({path:path.join(images,'dashboard.png'),animations:'disabled',clip:{x:0,y:0,width:1600,height:Math.ceil(directory.y + directory.height + 32)}});
+    await page.locator('#dashboard-lock-list').getByText('Test device',{exact:true}).waitFor();
+    await page.waitForFunction(() => document.querySelector('#usage').textContent.includes('37%'));
+    const resources = await page.locator('.dashboard-resources').boundingBox();
+    await page.screenshot({path:path.join(images,'dashboard.png'),animations:'disabled',clip:{x:0,y:0,width:1600,height:Math.ceil(resources.y + resources.height + 32)}});
     assert.deepEqual(pageErrors, []);
     const agents = (await api('GET', `/agents?project=${project.id}`)).items;
     assert.deepEqual(agents.map(agent => agent.state).sort(), ['closed', 'idle', 'paused', 'working']);

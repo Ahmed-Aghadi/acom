@@ -377,7 +377,7 @@ fn route_inner(ws: &Arc<Workspace>, method: &str, p: &[&str], q: &Query, b: &Val
             || matches!(
                 local,
                 ["configs", ..]
-                    | ["dashboard"]
+                    | ["dashboard", ..]
                     | ["global-settings"]
                     | ["projects", ..]
                     | ["pause-all"]
@@ -549,6 +549,27 @@ fn route_inner(ws: &Arc<Workspace>, method: &str, p: &[&str], q: &Query, b: &Val
             let value = serde_json::from_str(&saved.ok_or_else(|| not_found("no global receipt"))?)
                 .map_err(|e| Fail(500, e.to_string()))?;
             Ok(J(record(&ws.global, value, q)?))
+        }
+        ("GET", ["dashboard", "usage"]) => {
+            allowed_query(q, "since offset version max_bytes")?;
+            Ok(J(record(
+                &ws.global,
+                ws.global.dashboard_usage(q.get("since").as_deref())?,
+                q,
+            )?))
+        }
+        ("GET", ["dashboard", "global-locks"]) => {
+            allowed_query(q, "before after through revision since limit max_bytes")?;
+            Ok(J(ws.global.shared_locks_page(page(q)?)?))
+        }
+        ("GET", ["dashboard", "global-locks", lock]) => {
+            allowed_query(q, "offset version max_bytes")?;
+            Ok(J(record(
+                &ws.global,
+                ws.global
+                    .shared_lock_view(crate::app::LockLookup::Id(id(lock)?))?,
+                q,
+            )?))
         }
         ("GET", ["dashboard"]) => {
             allowed_query(q, "search cursor since limit max_bytes")?;
@@ -764,14 +785,18 @@ mod tests {
     }
 
     #[test]
-    fn overview_ratios_share_the_selected_project_and_membership_periods() {
+    fn overview_counts_project_locks_and_unread_membership_messages() {
         let f = Fixture::new();
         let engine = f.ws.lookup(&f.ids[0]).unwrap();
         let update = |sql: &str| engine.lock().db.execute_batch(sql).unwrap();
         let counts = |project: &str| {
-            f.request("GET", "/overview", &format!("project={project}"), json!({}))
-                .unwrap()["resource_counts"]
-                .clone()
+            let overview = f
+                .request("GET", "/overview", &format!("project={project}"), json!({}))
+                .unwrap();
+            (
+                overview["resource_counts"].clone(),
+                overview["project"]["unread"].clone(),
+            )
         };
         update(
             "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<17)
@@ -784,33 +809,92 @@ mod tests {
                 INSERT INTO messages VALUES(4,1,1,'New arrival',0);
                 INSERT INTO user_reads VALUES(1,1);",
         );
-        let value = counts(&f.ids[0]);
-        assert_eq!(value["locks"], json!({"held":0,"total":17}));
-        assert_eq!(value["messages"], json!({"unread":1,"total":2}));
+        assert_eq!(
+            counts(&f.ids[0]),
+            (json!({"locks":{"held":0,"total":17}}), json!(1))
+        );
         assert_eq!(
             counts(&f.ids[1]),
-            json!({"locks":{"held":0,"total":0},"messages":{"unread":1,"total":1}})
+            (json!({"locks":{"held":0,"total":0}}), json!(1))
         );
         update(
-            "UPDATE locks SET holder=1 WHERE name='lock-1';
-                UPDATE user_reads SET message_id=4;",
+            "UPDATE locks SET holder=1 WHERE name='lock-1'; UPDATE user_reads SET message_id=4;",
         );
         assert_eq!(
             counts(&f.ids[0]),
-            json!({"locks":{"held":1,"total":17},"messages":{"unread":0,"total":2}})
+            (json!({"locks":{"held":1,"total":17}}), json!(0))
         );
         update("INSERT INTO messages VALUES(5,1,1,'Another arrival',0);");
-        assert_eq!(counts(&f.ids[0])["messages"], json!({"unread":1,"total":3}));
-        update("UPDATE messages SET sender=0 WHERE id=1;");
-        assert_eq!(counts(&f.ids[0])["messages"], json!({"unread":1,"total":2}));
-        update(
-            "DELETE FROM messages WHERE id=4; INSERT INTO messages VALUES(7,1,0,'Own message',0);",
-        );
-        assert_eq!(counts(&f.ids[0])["messages"], json!({"unread":1,"total":1}));
-        update("INSERT INTO messages VALUES(6,1,1,'Earlier ID',0);");
-        assert_eq!(counts(&f.ids[0])["messages"], json!({"unread":2,"total":2}));
+        assert_eq!(counts(&f.ids[0]).1, 1);
         update("DELETE FROM members WHERE thread_id=1 AND agent_id=0;");
-        assert_eq!(counts(&f.ids[0])["messages"], json!({"unread":0,"total":0}));
+        assert_eq!(counts(&f.ids[0]).1, 0);
+    }
+
+    #[test]
+    fn installation_resources_include_restricted_locks_and_shared_account_readings() {
+        let f = Fixture::new();
+        let get = |path: &str, query: &str| f.request("GET", path, query, json!({}));
+        let first = f.ws.lookup(&f.ids[0]).unwrap();
+        first
+            .new_shared_lock("Device", "Tests", Some(vec![f.ids[0].clone()]), 90)
+            .unwrap();
+        first
+            .new_shared_lock("Spare", "Reserved", Some(vec![]), 30)
+            .unwrap();
+        let path = "/dashboard/global-locks";
+        let locks = get(path, "limit=1").unwrap();
+        assert_eq!(locks["total"], 2);
+        assert_eq!(locks["items"][0]["name"], "Spare");
+        assert_eq!(
+            get(
+                path,
+                &format!(
+                    "before={}&through={}&revision={}",
+                    locks["next_before"],
+                    locks["through"],
+                    locks["revision"].as_str().unwrap()
+                )
+            )
+            .unwrap()["items"][0]["name"],
+            "Device"
+        );
+        assert_eq!(
+            get(&format!("/p/{}/global-locks", f.ids[1]), "").unwrap()["total"],
+            0
+        );
+        assert_eq!(
+            get(&format!("/p/{}/global-locks/1", f.ids[1]), "")
+                .unwrap_err()
+                .0,
+            404
+        );
+        assert_eq!(get("/dashboard/global-locks/999", "").unwrap_err().0, 404);
+        assert_eq!(
+            get("/dashboard/global-locks/1", "").unwrap()["projects"],
+            json!([f.ids[0]])
+        );
+        for path in ["/dashboard/usage", "/dashboard/global-locks"] {
+            assert!(get(path, "project=1").is_err());
+            assert!(get(&format!("/p/{}{path}", f.ids[0]), "").is_err());
+        }
+        let usage = "/dashboard/usage";
+        let empty = get(usage, "").unwrap();
+        let since = format!("since={}", empty["revision"].as_str().unwrap());
+        assert_eq!(get(usage, &since).unwrap()["unchanged"], true);
+        first
+            .lock()
+            .db
+            .execute(
+                "INSERT INTO global.usage VALUES('claude','five_hour',42,NULL,1)",
+                [],
+            )
+            .unwrap();
+        let shared = get(usage, &since).unwrap();
+        assert_eq!(shared["usage"][0]["used_pct"], 42.0);
+        assert_eq!(
+            get(&format!("/p/{}/limits", f.ids[1]), "").unwrap()["usage"],
+            shared["usage"]
+        );
     }
 
     #[test]

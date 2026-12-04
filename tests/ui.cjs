@@ -296,6 +296,14 @@ async function fixture(run) {
       const point={observed_at:at,value_observed_at:at,value:{kind:counter?'counter':'gauge',value:counter?'9007199254740993':42},quality:'final'};
       return send({items:[{...(project?{project}:{}),id:1,series:{entity,metric,kind:counter?'counter':'gauge'},origin:{id:'30000000-0000-4000-8000-000000000001',source_instance:'40000000-0000-4000-8000-000000000001',imported_at:null},envelope:{first:point,last:point,minimum:point,maximum:point,observations:1,qualities:['final'],has_gap:false,has_correction:false,checkpoint:false,resolution_secs:60,sampled_at:at},crosses_range:false}],summaries:[],next:null,status:{available:true},range:{from:Number(params.get('from')),to:Number(params.get('to'))}});
     }
+    if (pathname === '/dashboard/usage') {
+      const value={usage:data.usage||[],checks:data.checks||[]}, revision=hash(value);
+      return send(bounded(params.get('since')===revision?{unchanged:true,revision}:{...value,revision},params));
+    }
+    if (pathname === '/dashboard/global-locks') {
+      const locks=data['global-locks']||[];
+      return send(paged(locks,params,hash(locks)));
+    }
     if (pathname === '/dashboard') {
       const rows=projectRows().map(p=>({...p, ...Object.fromEntries(['working','idle','paused','crashed'].map(state=>[state,data.agents.filter(a=>a.project===p.id&&a.state===state).length])),starts_held:!!data.holdExceptions&&!data.holdExceptions.includes(p.id)}));
       return send({items:rows,total:rows.length,total_projects:rows.length,total_agents:data.agents.length,total_working:rows.reduce((n,p)=>n+p.working,0),total_paused:rows.reduce((n,p)=>n+p.paused,0),revision:hash([rows,data.holdExceptions]),has_more:false,next_cursor:null,
@@ -314,8 +322,8 @@ async function fixture(run) {
       const startup_hold={active:!!data.holdExceptions,project_held:!!project && !!data.holdExceptions && !data.holdExceptions.includes(project.id)};
       const rev=hash([revisions,data.usage,data.checks,restartPaused,globalEligible(),projectActions,data.unknownGlobalCounts,data.unknownProjectCounts,startup_hold]);
       if(params.get('since')===rev) return send({unchanged:true,revision:rev});
-      const locks=collection('locks',project?.id), joined=data.threads.filter(t=>t.project===project?.id&&t.members.includes(0));
-      const resources={locks:{held:locks.filter(l=>l.holder!=null).length,total:locks.length},messages:{unread:joined.reduce((n,t)=>n+unread(t),0),total:joined.reduce((n,t)=>n+t.messages.filter(m=>m.sender!==0&&!m.outside_membership).length,0)}};
+      const locks=collection('locks',project?.id);
+      const resources={locks:{held:locks.filter(l=>l.holder!=null).length,total:locks.length}};
       return send(bounded({resource_counts:project?resources:null,revision:rev,revisions,startup_hold,unread_total:projectRows().reduce((n,p)=>n+p.unread,0),...(data.unknownGlobalCounts?{}:{restart_paused:restartPaused,...globalEligible()}),...(data.unknownProjectCounts?{}:{project_actions:projectActions}),agent_counts:agentCounts(projectAgents), limits:{usage:data.usage || [],checks:data.checks || [],limits:effective(project).limits},project:projectRows().find(p=>p.id===project?.id) || null,url:`http://127.0.0.1:${server.address().port}`},params));
     }
     if(req.method==='GET' && pathname==='/catalog') return send(bounded(catalog,params));
@@ -8306,6 +8314,41 @@ test('startup hold releases only the confirmed scope and keeps manual pause cont
   assert.deepEqual(data.requests.map(r=>[r.url,r.body]),[['/release-hold',{project:projectId(1)}],['/release-hold',{}],['/release-hold',{}]]);
 }));
 
+test('installation resources update and page independently of the project directory', async () => fixture(async (page,data) => {
+  data.projects=[];
+  data.pageLimit=1;
+  data.usage=[{provider:'claude',win:'five_hour',used_pct:37}];
+  data['global-locks']=[{id:1,name:'Build device',about:'Shared device',project_count:0,max_ttl:90},
+    {id:2,name:'Test device',about:'Shared device',max_ttl:120,disabled:true}];
+  await manualPolling(page);
+  await page.goto(new URL('/',page.url()).href);
+  const usage=page.locator('#page-dashboard [data-usage=claude]').first(), locks=page.locator('#dashboard-lock-list');
+  await locks.getByText('Test device',{exact:true}).waitFor();
+  assert.match(await locks.innerText(),/Disabled/);
+  assert.equal(await page.locator('#dashboard-lock-count').innerText(),'2');
+  await usage.click();
+  assert.match(await page.locator('#usage-details').innerText(),/5-hour: 37%/);
+  await page.keyboard.press('Escape');
+  await page.locator('[data-more=installationLocks]').click();
+  await locks.getByText('Build device',{exact:true}).waitFor();
+  assert.equal(await locks.locator('.global-lock-row').count(),2);
+  assert.match(await locks.innerText(),/0 projects/);
+  assert.equal(await locks.locator('button').count(),0);
+  const failedUsage = '**/dashboard/usage*';
+  await page.route(failedUsage,route=>route.fulfill({status:503,json:{error:'Usage unavailable'}}));
+  data.usage[0].used_pct=41;
+  data['global-locks'].pop();
+  await page.evaluate(()=>refresh());
+  assert.match(await usage.innerText(),/37%/);
+  assert.match(await page.locator('#connection-banner').innerText(),/account usage/);
+  assert.equal(await locks.locator('.global-lock-row').count(),1);
+  await page.unroute(failedUsage);
+  await page.evaluate(()=>refresh());
+  assert.match(await usage.innerText(),/41%/);
+  assert.equal(await page.locator('#connection-banner').isVisible(),false);
+  assert.equal(await page.locator('#dashboard-rows tr').count(),0);
+}));
+
 test('installation settings and storage work from the dashboard without selecting a project', async () => fixture(async (page,data) => {
   await page.goto(new URL('/',page.url()).href);
   await page.getByRole('heading',{name:'All projects'}).waitFor();
@@ -8528,7 +8571,7 @@ test('project summary exposes exact ratios and selectable details across live up
   await manualPolling(page);await reloadPage(page);
   const active=page.locator('#workspace-stats .stat').first(), trigger=active.locator('summary'), note=active.locator('.stat-note');
   const counts=page.locator('#workspace-stats .stat-value');
-  assert.deepEqual(await counts.allTextContents(),['1/20','8/20','1/2','0/17']);
+  assert.deepEqual(await counts.allTextContents(),['1/20','8/20','1','0/17']);
   assert.equal(await page.locator('#locks tbody tr').count(),2);
   data.locks[0].holder=1; await page.evaluate(()=>refresh());
   assert.equal(await counts.last().textContent(),'1/17');
@@ -8567,10 +8610,10 @@ test('project summary exposes exact ratios and selectable details across live up
   await page.locator('[data-thread="1"]').click();
   await page.waitForFunction(()=>state.thread?.unread===0);
   await page.locator('[data-page=overview]').click();
-  await page.waitForFunction(()=>document.querySelectorAll('#workspace-stats .stat-value')[2].textContent==='0/2');
+  await page.waitForFunction(()=>document.querySelectorAll('#workspace-stats .stat-value')[2].textContent==='0');
   await page.locator('#project-select').selectOption(projectId(2));
   await page.waitForFunction(()=>state.selectedProject===projectId(2)&&!refreshPending);
-  assert.deepEqual(await counts.allTextContents(),['0/0','0/0','0/0','0/0']);
+  assert.deepEqual(await counts.allTextContents(),['0/0','0/0','0','0/0']);
   if(process.env.ACOM_UI_SCREENSHOT_DIR) {
     await page.screenshot({path:path.join(process.env.ACOM_UI_SCREENSHOT_DIR,'summary-empty.png')});
   }
