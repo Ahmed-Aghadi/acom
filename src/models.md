@@ -11,7 +11,7 @@ Capability guidance for choosing acom agents. November additions checked 2026-11
 
 A harness is the installed client, not a model. Its version, login and account determine which models actually work. acom's catalog and allowed lists do not grant access. Custom IDs are supported; consult current provider documentation for models outside this snapshot. Haiku 4.5 has fixed effort: its `medium` catalog entry is a placeholder, not adjustable reasoning. Sonnet 4.6 supports low, medium, high and max, but not xhigh. [Claude effort levels](https://code.claude.com/docs/en/model-config#adjust-effort-level).
 
-Changing model within the same provider keeps the native session when the harness supports it. Another provider cannot resume that session. Launch it with a task summary and the predecessor's `conversation_history` and `output_log` paths from `acom agent <ID>`; these are reference files, not imported context. Check the files and current project state before continuing. `acom models --catalog` prints current IDs and supported effort choices; `acom limits` prints permitted models/efforts and self-change permissions.
+Changing model within the same provider keeps the native session when the harness supports it. Another provider cannot resume that session. Launch it with a task summary and the predecessor’s conversation-history path and `acom log <ID>` for reference. Check the files and current project state before continuing. `acom models --catalog` prints current IDs and supported effort choices; `acom limits` prints permitted models/efforts and self-change permissions.
 
 ## OpenAI ordering
 

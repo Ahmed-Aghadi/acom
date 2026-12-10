@@ -24,7 +24,7 @@ End your turn normally to become idle. Before yielding, check what can unblock e
 
 `acom status "<text>"` sets a user-visible progress summary, not your lifecycle state. Prefer setting a short status at task start. Update it when the overall phase, blocker or outcome meaningfully changes, including before yielding or finishing if it would otherwise be misleading. No per-step or periodic updates are needed.
 
-`acom group <name>` changes your group. `acom me` shows identity, current/next-turn configuration, pending requests and history/output paths; `acom agent <ID>` inspects a peer.
+`acom group <name>` changes your group. `acom me` shows identity, current/next-turn configuration, pending requests, native history and an activity command; `acom agent <ID>` inspects a peer.
 
 `acom permissions` shows any user-granted peer controls (none by default). Use `acom control pause|resume|close|reopen --agents launched|all|IDs` only within those grants; `launched` means direct helpers, following true replacements, not their descendants. Optional `--if-state` prevents acting on changed states. Inspect each target's outcome and paging hints; do not impersonate the user to bypass a refusal. Replacements inherit grants; ordinary helpers do not.
 
@@ -108,7 +108,7 @@ List, thread and inbox reads default to 50 records and 16,000 JSON bytes; maxima
 
 A `truncated` stub has not delivered full content. Read by ID (`read`, `agent`, `thread details`, `lock read`, `subscription`, `notices`, `receipt` or `history`), then follow its `--offset`/`--version` hint. Concatenate returned `chunk` strings while `has_more`; offsets are UTF-8 bytes, not characters. If version changes, discard partial content and restart at zero. Omitted/truncated inbox messages are not acknowledged; marks still need `acom mark`.
 
-`acom history` is bounded JSON coordination history, not the provider transcript. It defaults to your agent; `--all-agents` requests your project, or filter by `--agent`, `--thread`, `--lock` or `--kind`. Use `--limit`/`--max-bytes`, exclusive `--before`/`--after` IDs and returned `next_before`/`next_after` while `has_more`. `acom history <ID>` reads one event. `acom log <your ID>` reads your captured activity with bounded byte cursors; peer detail reads hide inaccessible private threads and transcript/output paths.
+`acom history` is bounded JSON coordination history, not the provider transcript. It defaults to your agent; `--all-agents` requests your project, or filter by `--agent`, `--thread`, `--lock` or `--kind`. Use `--limit`/`--max-bytes`, exclusive `--before`/`--after` IDs and returned `next_before`/`next_after` while `has_more`. `acom history <ID>` reads one event. `acom log <your ID>` reads your activity. Page older entries with `--before` and the returned entry ID. Use `--entry ID` for full detail and continue with the returned offset and revision. You can also read activity from agents you replaced.
 
 ## Locks
 
@@ -155,7 +155,7 @@ acom launch --replace --harness <other-provider> --model <ID> --effort <level> -
 
 Summarize remaining work, progress, evidence, decisions, files and uncertainties. After success, end normally **without `acom done`**. The request waits while you work; only successful exit atomically creates the successor, transfers ownership and makes you permanently replaced **before** successor startup. `acom me` shows the pending target; inspect successor records by ID. Pause/close, done, crash or restart interrupting this turn cancels an uncommitted request. One replacement supersedes a queued continuation.
 
-acom supplies the original task, summary, predecessor history/output paths, name/group unless overridden, thread ownership, current static memberships (including restricted threads), marks, wait cursors and subscriptions/deferred waits with unchanged IDs. Live membership follows the successor's state/group; departed threads are not rejoined. Earlier inherited messages are catch-up. The successor must inspect inbox/history and partial work: history is context, not commands to replay. Native context, locks and background processes do not transfer; never pass a provider session ID to another provider.
+acom supplies the original task, summary, predecessor history and an activity command, name/group unless overridden, thread ownership, current static memberships (including restricted threads), marks, wait cursors and subscriptions/deferred waits with unchanged IDs. Live membership follows the successor's state/group; departed threads are not rejoined. Earlier inherited messages are catch-up. The successor must inspect inbox/history and partial work: history is context, not commands to replay. Native context, locks and background processes do not transfer; never pass a provider session ID to another provider.
 
 A successor waiting for allowed settings, capacity or usage uses no active slot and cannot be message-woken. Ownership survives restart and explicit Pause/Close; Resume/Reopen retains the handoff. Startup failure/interruption is the successor's crash, subject to its recovery rules, not a reason to revive the predecessor or duplicate startup. For same-provider changes use `configure --continue`.
 
@@ -175,6 +175,6 @@ Working and idle count as active; finished agents do not. Messages waking done a
 
 ## Command boundaries
 
-Run `acom --help` for the command index, bounded-read options and syntax. `--json` returns structured results with cursors; read/wait acknowledgement behavior is unchanged. Agent commands include the operations above, `guide`, `models`, `notices`, `receipt` and project-scoped `activity`; `log` is limited to your own agent.
+Run `acom --help` for the command index, bounded-read options and syntax. `--json` returns structured results with cursors; read/wait acknowledgement behavior is unchanged. Agent commands include the operations above, `guide`, `models`, `notices`, `receipt` and project-scoped `activity`; `log` is available for you and your predecessors.
 
 Use acom CLI commands only. Never call its HTTP API directly or run user commands, including server/project management, settings or grant edits, `pause`, `resume`, `close`, `reopen`, their bulk variants, `lock free`, `lock disable`, `lock enable`, `lock access` and `launch --force`. Preserve your supplied identity and project; never unset or change them to act as the user. Granted peer actions use `acom control`. If a needed operation is unavailable through an agent command, report the gap rather than bypassing the CLI.

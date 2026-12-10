@@ -491,7 +491,10 @@
     .permission-group > summary .meta { margin-left:10px; font-weight:400; overflow-wrap:anywhere; }
     .permission-group [data-target-preview]:empty { display:none; }
     .permission-body { padding:0 12px 10px; }
-    .permission-action { display:grid; grid-template-columns:84px minmax(0,1fr); align-items:baseline; column-gap:8px; border-top:1px solid var(--line); }
+    .permission-action, .permission-head { display:grid; grid-template-columns:94px minmax(0,1fr); align-items:stretch; border-top:1px solid var(--line); }
+    .permission-head { color:var(--muted); font-size:12px; }
+    .permission-head > span { padding:6px 0; }
+    .permission-head > :last-child, .permission-states { border-left:1px solid var(--line); padding-left:10px; }
     .permission-body .inline-check { margin:0; padding:3px 0; min-height:30px; }
     .permission-action-label { font-weight:600; }
     .permission-states { display:flex; flex-wrap:wrap; gap:0 12px; }
@@ -501,7 +504,21 @@
     .permission-body > button { margin:8px 8px 0 0; }
     :is(#launch-permissions,#agent-permissions) > .meta { white-space: normal; overflow-wrap: anywhere; }
     #agent-subscription-items .event > div { min-width: 0; overflow-wrap: anywhere; }
-    .agent-log { max-height: 260px; margin: 8px 0 0; padding: 16px; overflow: auto; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--secondary); font: 12px/1.7 var(--mono); white-space: pre-wrap; }
+    .agent-log { margin:8px 0 0; overflow:auto; overscroll-behavior:contain; overflow-anchor:none; border:1px solid var(--line); border-radius:8px; background:var(--bg); }
+    .log-row { padding:9px 12px; border-bottom:1px solid var(--line); min-width:0; }
+    .log-row:last-child { border-bottom:0; }
+    .log-meta { display:flex; flex-wrap:wrap; align-items:baseline; gap:4px 12px; font-size:12px; color:var(--muted); }
+    .log-kind { color:var(--secondary); font-weight:600; }
+    .log-title, .log-text { margin:2px 0 0; white-space:pre-wrap; overflow-wrap:anywhere; }
+    .log-row[data-kind=failure] .log-kind, .log-row[data-phase=failed] .log-kind { color:var(--danger); }
+    .log-text { font:12px/1.55 var(--mono); padding:8px 0; }
+    .log-row button.small { margin:3px 4px 0 0; }
+    #log-state, #log-older, #log-error { margin:8px 12px; }
+    #log-summary, #agent-backups .meta { overflow-wrap:anywhere; white-space:normal; }
+    .agent-sections .agent-log:has(#log-state:not([hidden])) { min-height:0; }
+    #log-task-list { padding-left:20px; overflow-wrap:anywhere; }
+    #thread-events { overscroll-behavior:contain; overflow-anchor:none; }
+    @media(max-width:480px) { #thread-events .event { grid-template-columns:minmax(0,1fr); gap:2px; } }
     #record-content { font: 12px/1.5 var(--mono); }
     .settings-panel { overflow: visible; }
     .settings-panel > .panel-head { position: sticky; top: 0; z-index: 3; border-radius: 12px 12px 0 0; background: var(--panel); }
@@ -1003,10 +1020,10 @@
     <div id="agent-tabs" aria-label="Agent sections"></div>
     <div id="agent-details" class="agent-sections">
       <section id="agent-section-overview"><h3>Overview</h3><dl class="details" data-agent-fields="overview"></dl><div class="coordination-warning" id="agent-coordination-warning" hidden></div></section>
-      <section id="agent-section-activity" hidden><h3>Recent activity</h3><button type="button" class="small" id="log-older" hidden>Load older activity</button><pre class="agent-log" id="agent-log" role="region" aria-label="Agent output log" tabindex="0"></pre><details id="agent-lifecycle"><summary>Lifecycle changes</summary><div id="agent-lifecycle-items" class="activity"></div><p class="inline-error" id="agent-lifecycle-error" role="status" hidden></p><button type="button" class="small" id="lifecycle-older" hidden>Load older changes</button></details></section>
+      <section id="agent-section-activity" hidden><h3>Recent activity</h3><p class="meta" id="log-summary" hidden></p><details id="log-tasks" hidden><summary>Background task details</summary><ul id="log-task-list"></ul></details><div class="agent-log" id="agent-log" role="region" aria-label="Agent activity timeline" tabindex="0"><button type="button" class="small" id="log-older" hidden>Load older activity</button><p class="meta" id="log-state" role="status">Loading activity…</p><p class="inline-error" id="log-error" role="status" hidden></p><div id="log-rows"></div></div><details id="agent-lifecycle"><summary>Lifecycle changes</summary><div id="agent-lifecycle-items" class="activity"></div><p class="inline-error" id="agent-lifecycle-error" role="status" hidden></p><button type="button" class="small" id="lifecycle-older" hidden>Load older changes</button></details></section>
       <section id="agent-section-usage" hidden><h3>Token usage</h3><dl class="details" data-agent-fields="usage"></dl><div id="agent-history-host"></div></section>
       <section id="agent-section-coordination" hidden><h3>Coordination</h3><dl class="details" data-agent-fields="coordination"></dl><details id="agent-subscriptions"><summary>Subscriptions &amp; deferred waits <span class="meta" id="agent-subscription-count"></span></summary><div id="agent-subscription-items" class="activity"></div><p class="inline-error" id="agent-subscriptions-error" role="status" hidden></p><button type="button" class="small" id="subscriptions-more" hidden>Load more subscriptions</button></details><details id="agent-diagnostics"><summary>Coordination warnings</summary><div id="agent-diagnostics-items" class="activity"></div><p class="inline-error" id="agent-diagnostics-error" role="status" hidden></p><button type="button" class="small" id="diagnostics-older" hidden>Load older warnings</button></details></section>
-      <section id="agent-section-configuration" hidden><div id="agent-config"></div><details id="agent-permissions"><summary>Delegated controls</summary><p class="meta">Choose states for each action. Grants from all scopes apply together when saved. They govern acom controls only. Helpers start without grants. Replacements inherit them.</p><div id="permission-rules"></div><p id="permission-status" class="meta" role="status"></p><div class="filter-actions"><button type="button" id="permission-revoke">Clear selection</button><button type="button" id="permission-reset">Discard changes</button><button type="button" id="permission-save">Save permissions</button></div></details><h3>Session details</h3><dl class="details" data-agent-fields="configuration"></dl></section>
+      <section id="agent-section-configuration" hidden><div id="agent-config"></div><details id="agent-permissions"><summary>Delegated controls</summary><p class="meta">Choose states for each action. Grants from all scopes apply together when saved. They govern acom controls only. Helpers start without grants. Replacements inherit them.</p><div id="permission-rules"></div><p id="permission-status" class="meta" role="status"></p><div class="filter-actions"><button type="button" id="permission-revoke">Clear selection</button><button type="button" id="permission-reset">Discard changes</button><button type="button" id="permission-save">Save permissions</button></div></details><h3>Session details</h3><dl class="details" data-agent-fields="configuration"></dl><details id="agent-backups"><summary>Native session backups</summary><p class="meta" id="backup-help" hidden></p><div id="backup-items"></div><p class="meta" id="backup-status" role="status"></p><button type="button" class="small" id="backups-more" hidden>Load more backups</button> <button type="button" class="small" id="backups-refresh">Refresh backups</button></details></section>
     </div>
   </form></dialog>
   <dialog id="record-dialog" aria-labelledby="record-title"><form method="dialog"><h2 id="record-title">Full record</h2><pre class="record-text" id="record-content"></pre><div class="dialog-actions"><button>Close</button></div></form></dialog>
@@ -2394,13 +2411,6 @@
         setText(node, seconds == null ? 'timeout unavailable' : seconds ? `${fmt(seconds)}s left` : 'timeout due');
       });
     }
-    function formatAgentLog(text) {
-      return text.replace(/^\[(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)\] \[(message|tool|tool-start|tool-end|thinking-start|thinking-end|progress|error|turn-start|turn-end)\] /gm, (prefix, timestamp, kind) => {
-        const time = new Date(timestamp);
-        return Number.isNaN(time.getTime()) ? prefix : `[${time.toLocaleString()}] [${kind}] `;
-      });
-    }
-
     function replacementSummary(a) {
       if (a.replacement) return `<div class="meta"><button type="button" class="small" data-action="details" data-id="${esc(a.replacement)}">Replacement agent #${esc(a.replacement)}</button></div>`;
       if (a.replacement_start || a.replacement_start_pending) {
@@ -2633,6 +2643,57 @@
       if (!Array.isArray(ids)) return 'Member list unavailable';
       return ids.map(id => interactive ? agentReference(id, threadAgentName(id)) : esc(threadAgentName(id))).join(', ') || 'no members';
     }
+    function showThreadEvents(t) {
+      const box=$('#thread-events'),list=$('#thread-event-rows'),latest=t.events||[];
+      let view=box._history;
+      if (!view) {
+        view=box._history={rows:new Map(latest.map(e=>[e.id,e])),more:!!t.events_more,project:t.project,thread:t.id};
+        const older=()=>loadThreadEvents(box,true);
+        $('#thread-events-older').addEventListener('click',older);
+        bindOlderScroll(box,$('#thread-events-older'),()=>list.firstElementChild?.dataset.viewKey,older);
+        $('#thread-history').addEventListener('toggle',()=>{
+          if ($('#thread-history')?.open) {if(!view.opened){box.scrollTop=box.scrollHeight;box._timelineTop=box.scrollTop;view.opened=true;}showThreadEvents(state.thread||t);}
+        });
+        renderThreadEvents(box,true);
+      }
+      const last=latest.at(-1)?.id||0;
+      if(view.rows.has(last)||!last)return;
+      if(!view.opened||!view.rows.size) {
+        view.rows=new Map(latest.map(e=>[e.id,e]));view.more=!!t.events_more;
+        renderThreadEvents(box,true);return;
+      }
+      const overlap=latest.some(e=>view.rows.has(e.id));
+      if (overlap||!t.events_more) {
+        latest.forEach(e=>view.rows.set(e.id,e));renderThreadEvents(box);return;
+      }
+      if ($('#thread-history').open)void loadThreadEvents(box,false);
+    }
+    function renderThreadEvents(box,first=false,older=false) {
+      const view=box._history,list=$('#thread-event-rows',box),button=$('#thread-events-older',box);
+      preserveTimeline(box,list,()=>{
+        if (!view.more && document.activeElement===button)box.focus({preventScroll:true});
+        button.hidden=!view.more;
+        syncViews(list,[...view.rows.values()].sort((a,b)=>a.id-b.id).map(e=>[String(e.id),`<div class="event"><time>${esc(when(e.at))}</time><div>${threadEventHtml(e)}</div></div>`]));
+        $('#thread-events-empty',box).hidden=!!view.rows.size;
+      },first||(!older && box.scrollHeight-box.scrollTop-box.clientHeight<28));
+    }
+    async function loadThreadEvents(box,older) {
+      const view=box._history,button=$('#thread-events-older',box),errorNode=$('#thread-events-error',box);
+      if(view.loading || !view.rows.size || (older&&!view.more))return;
+      view.loading=true;button.disabled=true;
+      if(older)setText(button,'Loading older changes…');
+      try {
+        const rows=$('#thread-event-rows',box);
+        const cursor=Number((older?rows.firstElementChild:rows.lastElementChild).dataset.viewKey);
+        const page=await api(query(`/threads/${view.thread}/events`,{[older?'before':'after']:cursor,limit:50,max_bytes:pageBytes}),{project:view.project});
+        if (!box.isConnected||view.project!==state.selectedProject||view.thread!==state.selectedThread)return;
+        if (page.has_more && !page.items.some(e=>older?e.id<cursor:e.id>cursor))throw new Error('History cursor did not advance.');
+        page.items.forEach(e=>view.rows.set(e.id,e));if(older)view.more=page.has_more;
+        renderThreadEvents(box,false,older);errorNode.hidden=true;
+      }catch(error){if(box.isConnected){setText(errorNode,error.message);errorNode.hidden=false;}}
+      finally{view.loading=false;button.disabled=false;setText(button,'Load older changes');}
+    }
+
     function threadEventHtml(event) {
       // Thread history summaries are generated by the server. Link its agent IDs only.
       return esc(event.summary || event.kind).replace(/\bagent #(\d+)\b/gi, (label, id) => agentReference(Number(id), label));
@@ -3079,7 +3140,7 @@
         if (!sameThread) {
           saveVisibleDraft();
           messageSizes.disconnect();
-          $('#thread-main').innerHTML = `<div class="thread-header"><div class="thread-title-row"><button type="button" id="back-to-threads" aria-label="All threads" title="All threads">←</button><h2>${esc(t.title)}</h2></div><p class="meta" id="thread-summary"></p><details id="thread-details"><summary aria-label="Thread details">Details</summary><div class="thread-details-content"><div class="meta" id="thread-metadata"></div><p class="meta launch-project" id="thread-watch" hidden></p><div class="actions"><button type="button" id="copy-thread">Copy reference</button><button type="button" id="thread-membership"></button><button type="button" id="add-thread-members">Add members</button><button type="button" id="remove-thread-members">Remove members</button><button type="button" id="change-thread-owner">Change owner</button><button type="button" id="change-thread-access">Change access</button><button type="button" id="toggle-thread-closed"></button></div><details id="thread-history" hidden><summary>Thread history</summary><div id="thread-events" role="region" aria-label="Thread history" tabindex="0"></div></details></div></details><button type="button" id="close-thread" aria-label="Dismiss conversation pane" aria-keyshortcuts="Escape" title="Dismiss conversation pane (Esc)">×</button><p class="inline-error" id="thread-read-error" role="status" hidden></p></div>
+          $('#thread-main').innerHTML = `<div class="thread-header"><div class="thread-title-row"><button type="button" id="back-to-threads" aria-label="All threads" title="All threads">←</button><h2>${esc(t.title)}</h2></div><p class="meta" id="thread-summary"></p><details id="thread-details"><summary aria-label="Thread details">Details</summary><div class="thread-details-content"><div class="meta" id="thread-metadata"></div><p class="meta launch-project" id="thread-watch" hidden></p><div class="actions"><button type="button" id="copy-thread">Copy reference</button><button type="button" id="thread-membership"></button><button type="button" id="add-thread-members">Add members</button><button type="button" id="remove-thread-members">Remove members</button><button type="button" id="change-thread-owner">Change owner</button><button type="button" id="change-thread-access">Change access</button><button type="button" id="toggle-thread-closed"></button></div><details id="thread-history" hidden><summary>Thread history</summary><div id="thread-events" role="region" aria-label="Thread history" tabindex="0"><button type="button" class="small" id="thread-events-older" hidden>Load older changes</button><p id="thread-events-empty" class="meta">No thread changes yet.</p><p id="thread-events-error" class="inline-error" role="status" hidden></p><div id="thread-event-rows"></div></div></details></div></details><button type="button" id="close-thread" aria-label="Dismiss conversation pane" aria-keyshortcuts="Escape" title="Dismiss conversation pane (Esc)">×</button><p class="inline-error" id="thread-read-error" role="status" hidden></p></div>
             <div class="actions"><button type="button" class="small" id="thread-newer" hidden>Load newer messages</button><span class="meta launch-project" id="thread-catchup" role="status"></span><button type="button" class="small" id="thread-live" hidden>Jump to latest</button><button type="button" class="small" id="thread-unread" hidden></button></div>
             <div class="messages" id="messages" role="region" aria-label="Conversation messages" tabindex="0"><button type="button" class="small" id="thread-older" hidden>Load older messages</button><div class="empty">No messages yet</div></div>
             <p id="thread-readonly" class="meta" hidden>This thread is closed to new messages.<button type="button" id="copy-closed-draft" class="small" hidden>Copy saved draft</button></p><form class="composer" id="message-form" data-draft-project="${t.project}" data-draft-thread="${t.id}"><textarea name="text" aria-label="Message" placeholder="Message this thread" required></textarea><button class="primary"${pendingSends.has(draftKey(t.project, t.id)) ? ' disabled' : ''}>Send</button><span class="composer-hint">Enter for a new line · Ctrl / ⌘ + Enter to send</span></form>`;
@@ -3142,9 +3203,7 @@
         $('#thread-watch').hidden = !live;
         setText($('#thread-watch'), live ? `Live filters: ${t.watch.join(', ')}. Agent membership updates automatically.` : '');
         $('#thread-history').hidden = !live && !t.events?.length;
-        const events = [...(t.events || [])].sort((a,b) => a.id - b.id).map(e => `<div class="event"><time>${when(e.at)}</time><div>${threadEventHtml(e)}</div></div>`).join('') || '<p class="meta">No thread changes yet.</p>';
-        const history = events + (t.events_more ? '<p class="meta">Earlier thread events are not shown.</p>' : '');
-        setHTML($('#thread-events'), history);
+        showThreadEvents(t);
         state.thread = t;
         syncMessageBubbles(t);
         updateUnread(t.id, t.project, t.unread, previous?.unread);
@@ -3317,7 +3376,7 @@
       const configEpoch=$('#agent-config')._configWriteEpoch;
       try {
         const current = () => request === agentRequest && id === selectedAgent && $('#agent-dialog').open;
-        const [a, log] = await Promise.all([record(projectPath(`/agents/${id}`,project), undefined, current), !$('#agent-section-activity').hidden ? loadAgentLog(id, request) : null]);
+        const [a] = await Promise.all([record(projectPath(`/agents/${id}`,project), undefined, current), !$('#agent-section-activity').hidden ? loadAgentLog(id, request) : null]);
         if (request !== agentRequest || id !== selectedAgent || !$('#agent-dialog').open) return;
         rememberWaiting(a);
         for (const summary of [state.agents.find(item => item.id === id), state.agentBrowser.find(item => item.id === id)]) if (summary?.truncated && a.project === state.selectedProject) {
@@ -3330,7 +3389,7 @@
         $('#agent-dialog').dataset.agentState=a.state;
         setText($('#agent-identity'),[agentStateLabel(a),a.harness,a.running_configuration?.model||a.model].filter(Boolean).join(' · '));
         const display = (key, value) => key === 'paused_by' ? pauseActor(value) : key === 'pause_reason' && manualPause(a) ? 'manual' : key === 'launched_by' ? who(value) : key.endsWith('_at') ? when(value) : value ?? '—';
-        const fieldOrder=['task','state','status','status_text','group','harness','problem','subscription_start_error','failure_kind','pause_reason','paused_by','launched_by','launched_at','paused_at','ended_at','wake_queued_at','wake_reason','last_output_at','turns','context','context_tokens','context_updated_at','model','effort','limits','id','name','project','project_name','project_path','session','session_id','pid','conversation_history','output_log','raw_log'];
+        const fieldOrder=['task','state','status','status_text','group','harness','problem','subscription_start_error','failure_kind','pause_reason','paused_by','launched_by','launched_at','paused_at','ended_at','wake_queued_at','wake_reason','last_output_at','turns','context','context_tokens','context_updated_at','model','effort','limits','id','name','project','project_name','project_path','session','session_id','pid','conversation_history','activity_command'];
         const fields = Object.entries(a).filter(([k,v]) => fieldOrder.includes(k) && (!['problem','subscription_start_error','failure_kind','pause_reason','paused_by','paused_at','ended_at','wake_queued_at','wake_reason'].includes(k) || v!=null&&v!=='') && !Array.isArray(v) && (v == null || typeof v !== 'object')).sort(([a],[b])=>fieldOrder.indexOf(a)-fieldOrder.indexOf(b)).map(([key,value]) => ({key,label:['model','effort'].includes(key) ? `next-turn ${key}` : key.replaceAll('_',' '),content:esc(display(key, value))}));
         fields.push({key:'token_usage',label:'Token usage',content:tokenUsageState(a)}, {key:'total_tokens',label:'Total tokens',content:tokenTotal(a)}, ...[['fresh_in','Fresh input'],['cache_write','Cache writes'],['cache_read','Cache reads'],['output','Output']].map(([key,label]) => ({key,label,content:tokenField(a,key,label)})));
         if (a.waiting) fields.push({key:'waiting',label:'waiting',content:waitingDescription(a)});
@@ -3380,14 +3439,6 @@
         if ($('#save-agent-config')) {
           if (configEpoch===configRoot._configWriteEpoch && configRoot.dataset.saving!=='true') receiveAgentConfig(configRoot, a.model, a.effort);
           updateAgentConfigActions(configRoot);
-        }
-        const el = $('#agent-log'), text = formatAgentLog(log?.text || '') || 'No activity yet';
-        const selectingLog = hasSelectedText(el);
-        if (log && el.textContent !== text && !selectingLog) {
-          const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 20;
-          const top = el.scrollTop;
-          el.textContent = text;
-          el.scrollTop = atBottom ? el.scrollHeight : top;
         }
         setText($('#agent-detail-status'), 'Live updates');
         $('#agent-detail-status').title=`Last refreshed ${new Date().toLocaleTimeString()}`;
@@ -3573,7 +3624,7 @@
         return `<details class="permission-group" data-permission-group="${index}" data-scope="${group.scope}" data-generation="${entry.generation}"${open?' open':''}>
           <summary>${name}${selected?'<span class="meta" data-target-preview></span>':''}<span class="meta" data-permission-count></span></summary><div class="permission-body">
           ${selected?permissionTargets(group,agents,more):''}
-          <label class="inline-check permission-all"><input type="checkbox" data-permission-all> All actions and states</label>${rows}
+          <label class="inline-check permission-all"><input type="checkbox" data-permission-all> All actions and states</label><div class="permission-head" aria-hidden="true"><span>Allowed action</span><span>When the target agent is</span></div>${rows}
           ${selected&&entry.groups.length>3?'<button type="button" class="small" data-remove-target-set>Remove this set</button>':''}
           ${selected&&index===entry.groups.length-1&&index<65?'<button type="button" class="small" data-add-target-set>Another set of agents</button>':''}
           </div></details>`;
@@ -3742,47 +3793,228 @@
       launchPermissionControls();
     }
     bindPermissionGroups($('#launch-permission-rules'),()=>launchPermissions,renderLaunchPermissions,launchPermissionControls);
-    async function loadAgentLog(id, request, older = false) {
-      if (logLoading?.id === id && logLoading.request === request) {
-        await logLoading.promise;
-        return older ? loadAgentLog(id, request, true) : agentLog;
-      }
-      const flight = {id, request}; logLoading = flight;
-      flight.promise = readAgentLog(id, request, older);
-      try { return await flight.promise; }
-      finally { if (logLoading === flight) logLoading = null; }
+    function preserveTimeline(box, list, update, follow = false) {
+      const top = box.scrollTop;
+      const edge = box.getBoundingClientRect().top;
+      const anchor = follow ? null : [...list.children].find(node=>node.getBoundingClientRect().bottom>edge);
+      const position = anchor?.getBoundingClientRect().top;
+      update();
+      if (follow) box.scrollTop=box.scrollHeight;
+      else if (anchor?.isConnected) box.scrollTop=top+anchor.getBoundingClientRect().top-position;
+      box._timelineTop=box.scrollTop;
     }
-    async function readAgentLog(id, request, older = false) {
+    function bindOlderScroll(box, button, cursor, load) {
+      box.addEventListener('scroll',()=>{
+        const top=Math.max(0,box.scrollTop), previous=box._timelineTop;
+        box._timelineTop=top;
+        if (top>Math.min(240,box.clientHeight/2)) { delete box._olderCursor; return; }
+        const key=cursor();
+        if (top<previous && !document.hidden && (!document.querySelector('dialog[open]')||box.closest('dialog[open]')) && box.getClientRects().length && !button.hidden && !button.disabled && key!=null && box._olderCursor!==key) {
+          box._olderCursor=key;
+          void load();
+        }
+      });
+    }
+    function resetAgentLog() {
+      agentLog=null;
+      clearContent($('#log-rows')); clearContent($('#log-error')); $('#log-error').hidden=true;
+      $('#log-state').hidden=false;setText($('#log-state'),'Loading activity…');
+      $('#log-older').hidden=true;$('#log-older').disabled=false;
+      $('#log-summary').hidden=true;clearContent($('#log-summary'));
+      $('#log-tasks').hidden=true;$('#log-tasks').open=false;clearContent($('#log-task-list'));
+      delete $('#agent-log')._olderCursor;
+    }
+    const activityKinds={task:'Background task', failure:'Error', turn:'Turn', unknown:'Unrecognized event', tool:'Tool', message:'Message', status:'Status', thinking:'Thinking', usage:'Usage'};
+    function activityRow(row,detail) {
+      const kind=activityKinds[row.kind]||row.kind, open=!!detail?.open;
+      const phase=row.phase==='info'?'':' · '+row.phase;
+      const updated=row.updated_at||row.at, seconds=updated-row.at;
+      let elapsed='';
+      if (seconds>0 && ['tool','task','thinking','turn'].includes(row.kind)) {
+        elapsed=seconds<60?`${seconds}s`:`${Math.floor(seconds/60)}m ${seconds%60}s`;
+      }
+      let controls='';
+      if (open) {
+        if (detail.error) controls+=`<p class="inline-error" role="status">${esc(detail.error)}</p>`;
+        if (detail.loading) controls+='<p class="meta" role="status">Loading details…</p>';
+        else if (detail.changed||detail.revision<row.revision) controls+='<button type="button" class="small" data-reload-activity>Update details</button>';
+        else if (detail.more||detail.error) controls+=`<button type="button" class="small" data-more-activity>${detail.error?'Retry details':'Load more details'}</button>`;
+      }
+      return [String(row.id),`<article class="log-row" data-activity-id="${row.id}" data-kind="${esc(row.kind)}" data-phase="${esc(row.phase)}">
+        <div class="log-meta" data-part="metadata"><span class="log-kind">${esc(kind+phase)}</span><time>${esc(when(updated))}</time>${elapsed?`<span>${elapsed}</span>`:''}</div>
+        <p class="log-title" data-part="title">${esc(row.title)}</p>${row.has_detail?`<button type="button" data-part="toggle" class="small" data-toggle-activity aria-expanded="${open}" aria-controls="activity-detail-${row.id}">${open?'Hide details':'Show details'}</button><div data-part="detail" id="activity-detail-${row.id}" ${open?'':'hidden'}>${open?`<pre class="log-text">${esc(detail.text)}</pre>${controls}`:''}</div>`:''}</article>`];
+    }
+    function renderAgentLog(first=false, prepend=false) {
+      const box=$('#agent-log'),list=$('#log-rows'),log=agentLog;
+      if (!log || !box.getClientRects().length) return;
+      if (hasSelectedText(box)) {log.deferred=true;return;}
+      log.deferred=false;
+      const follow=first||(!prepend && box.scrollHeight-box.scrollTop-box.clientHeight<28);
+      preserveTimeline(box,list,()=>{
+        $('#log-state').hidden=log.rows.size>0;
+        if (!log.rows.size) setText($('#log-state'),'No activity yet.');
+        if (!log.more && document.activeElement===$('#log-older')) box.focus({preventScroll:true});
+        $('#log-older').hidden=!log.more;
+        const rows=[...log.rows.values()].sort((a,b)=>a.id-b.id);
+        syncViews(list,rows.map(r=>activityRow(r,log.details.get(r.id))));
+      },follow);
+    }
+    document.addEventListener('selectionchange',()=>{
+      if (agentLog?.deferred && !hasSelectedText($('#agent-log'))) renderAgentLog();
+    });
+    function showActivitySummary(summary) {
+      const parts=[];
+      if (summary?.reply_finished) parts.push('Reply finished');
+      if (summary?.background_task_count) parts.push(`${fmt(summary.background_task_count)} background task${summary.background_task_count===1?'':'s'}`);
+      if (summary?.pending_messages>0) parts.push(`${fmt(summary.pending_messages)} pending message${summary.pending_messages===1?'':'s'}`);
+      const latest=summary?.latest;
+      if(latest?.title && !parts.length)parts.push(`Last reported · ${latest.title} · ${when(latest.updated_at||latest.at)}`);
+      const node=$('#log-summary');setText(node,parts.join(' · '));node.hidden=!parts.length;
+      const tasks=summary?.background_tasks||[],group=$('#log-tasks');
+      group.hidden=!tasks.length;
+      if (!tasks.length) group.open=false;
+      const rows=tasks.map(task=>`<li><code>${esc(task.id)}</code> · ${esc(task.title)}</li>`);
+      if(tasks.length && summary.background_task_count>tasks.length)rows.push(`<li>${fmt(summary.background_task_count-tasks.length)} more</li>`);
+      setHTML($('#log-task-list'),rows.join(''));
+    }
+    async function loadAgentLog(id,request,older=false) {
       const project=state.selectedProject;
-      const current = () => request === agentRequest && id === selectedAgent && $('#agent-dialog').open;
-      for (let attempt = 0; attempt < 3; attempt++) {
-        let previous = agentLog?.id === id ? agentLog : null;
-        let cursor = previous ? older ? {before:previous.start, version:previous.version} : {after:previous.end, version:previous.version, since:previous.revision} : {};
-        try {
-          while (current()) {
-            const part = await api(query(`/agents/${id}/log`, {...cursor, lines:100, max_bytes:pageBytes}),{project});
-            if (!current()) return null;
-            if (part.unchanged) return previous;
-            const next = {id, ...part, text:previous ? older ? part.text + previous.text : previous.text + part.text : part.text,
-              start:previous && !older ? previous.start : part.start, end:previous && older ? previous.end : part.end};
-            agentLog = previous = next;
-            $('#log-older').hidden = next.start === 0;
-            if (older || cursor.after == null || !part.has_more) return next;
-            if (!(part.next_after > cursor.after)) throw new Error('Log cursor did not advance');
-            cursor = {after:part.next_after, version:part.version, through:cursor.through ?? part.total_bytes};
+      const current=()=>request===agentRequest && id===selectedAgent && project===state.selectedProject && $('#agent-dialog').open && !$('#agent-section-activity').hidden;
+      if (!current()) return;
+      if (logLoading?.request===request) {
+        const active=logLoading;
+        if (older&&!active.older) {
+          active.queuedOlder??=active.promise.then(()=>current()&&loadAgentLog(id,request,true));
+          return active.queuedOlder;
+        }
+        return active.promise;
+      }
+      const button=$('#log-older'),flight={request,older};logLoading=flight;
+      if (older) {button.disabled=true;setText(button,'Loading older activity…');}
+      flight.promise=(async()=>{
+        let reset=false;
+        while (current()) {
+          const previous=agentLog;
+          if (older&&!previous?.more) return;
+          const cursor=previous ? older ? {before:previous.before} : {after:previous.after} : {};
+          try {
+            const part=await api(query(`/agents/${id}/log`,{...cursor,...(previous?.generation?{generation:previous.generation}:{}),limit:100,max_bytes:pageBytes}),{project});
+            if (!current()) return;
+            if (!Array.isArray(part.items))throw new Error('Invalid activity page.');
+            const log=previous||{rows:new Map(),details:new Map()};
+            log.generation=part.generation;
+            if (!previous||older) {log.before=part.next_before;log.more=part.has_more;}
+            if (older) log.readingHistory=true;
+            if (!older) log.after=part.next_after;
+            for (const row of part.items) {
+              if (cursor.after!=null && log.more && row.id<log.before) continue;
+              const old=log.rows.get(row.id);
+              if (!old||row.revision>=old.revision) log.rows.set(row.id,row);
+            }
+            // A tab following live output can stay open for days. Its older rows remain pageable.
+            const box=$('#agent-log');
+            if (!log.readingHistory && log.rows.size>300 && box.scrollHeight-box.scrollTop-box.clientHeight<28 &&
+                !hasSelectedText(box) && ![...log.details.values()].some(detail=>detail.open)) {
+              const ids=[...log.rows.keys()].sort((a,b)=>a-b);
+              for(const id of ids.slice(0,-200)){log.rows.delete(id);log.details.delete(id);}
+              log.before=ids.at(-200);log.more=true;
+            }
+            agentLog=log;$('#log-error').hidden=true;
+            if (part.items.length || !previous || older || log.deferred) renderAgentLog(!previous,older);
+            showActivitySummary(part.summary);
+            // Later polls continue from this revision even if new output arrives faster than a page.
+            if (cursor.after!=null && part.has_more && !(part.next_after>cursor.after))throw new Error('Activity cursor did not advance.');
+            return;
+          } catch(error) {
+            if (!current()) return;
+            if (!reset && error.status===409 && previous) {resetAgentLog();older=false;reset=true;continue;}
+            const node=$('#log-error');setText(node,`Activity unavailable: ${error.message}`);node.hidden=false;
+            if(!agentLog)$('#log-state').hidden=true;
+            return;
           }
-          return null;
-        } catch (error) {
-          if (error.status !== 409 || attempt === 2) throw error;
-          agentLog = null;
+        }
+      })();
+      try {await flight.promise;} finally {
+        if (logLoading===flight) {logLoading=null;button.disabled=false;setText(button,'Load older activity');}
+      }
+    }
+    const olderActivity=()=>loadAgentLog(selectedAgent,agentRequest,true);
+    $('#log-older').addEventListener('click',olderActivity);
+    bindOlderScroll($('#agent-log'),$('#log-older'),()=>agentLog?.before,olderActivity);
+    $('#log-rows').addEventListener('click',async event=>{
+      const button=event.target.closest('button'),node=button?.closest('[data-activity-id]');
+      if (!node||!agentLog) return;
+      const id=Number(node.dataset.activityId),log=agentLog,row=log.rows.get(id);
+      let detail=log.details.get(id);
+      if (button.hasAttribute('data-toggle-activity')&&detail?.open) {
+        detail.open=false;renderAgentLog(false,true);node.querySelector('[data-toggle-activity]')?.focus({preventScroll:true});return;
+      }
+      if (!detail||button.hasAttribute('data-reload-activity')) {
+        detail={text:'',offset:0,more:true,revision:row.revision};log.details.set(id,detail);
+      }
+      detail.open=true;
+      if(detail.loading||!detail.more||(button.hasAttribute('data-toggle-activity')&&detail.offset>0)){renderAgentLog(false,true);return;}
+      const project=state.selectedProject,agent=selectedAgent;
+      detail.loading=true;detail.error=null;renderAgentLog(false,true);
+      try {
+        const page=await api(query(`/agents/${agent}/log/${id}`,{offset:detail.offset,generation:log.generation,...(detail.offset?{revision:detail.revision}:{}),max_bytes:pageBytes}),{project});
+        if(typeof page.text!=='string'||page.has_more&&!(page.next_offset>detail.offset))throw new Error('Activity detail cursor did not advance.');
+        detail.text+=page.text;detail.offset=page.next_offset;detail.more=page.has_more;detail.revision=page.revision;
+      } catch(error) {detail.changed=error.status===409;detail.error=detail.changed?'This entry changed. Reload its details to continue.':error.message;}
+      finally {
+        detail.loading=false;
+        if(log===agentLog&&$('#agent-dialog').open) {
+          renderAgentLog(false,true);
+          if(!button.isConnected && document.activeElement===document.body && detail.open && node.isConnected) {
+            (node.querySelector('[data-more-activity],[data-reload-activity]') || node.querySelector('[data-toggle-activity]'))?.focus({preventScroll:true});
+          }
         }
       }
+    });
+
+    let backups=null;
+    async function loadBackups(more=false) {
+      if(!agentPanelOpen('backups')||!$('#agent-dialog').open) return;
+      const agent=selectedAgent,project=state.selectedProject,request=agentRequest;
+      const button=$('#backups-more'),status=$('#backup-status');
+      if(!more) {
+        backups={items:new Map()};clearContent($('#backup-items'));
+        $('#backup-help').hidden=true;button.hidden=true;
+      }
+      const view=backups;
+      if(!view||view.loading||(more&&!view.more))return;
+      view.loading=true;button.disabled=true;$('#backups-refresh').disabled=true;
+      if(!view.items.size)setText(status,'Checking for backups…');
+      try {
+        const page=await api(query(`/agents/${agent}/backups`,{limit:10,...(more?{after:view.after}:{})}),{project});
+        if(backups!==view||request!==agentRequest||!$('#agent-dialog').open)return;
+        for(const item of page.items)view.items.set(item.id,item);
+        view.more=page.has_more;view.after=page.next_after;
+        const first=view.items.values().next().value, help=$('#backup-help');
+        help.hidden=!first;
+        if (first) {
+          const resume=first.provider==='claude'?'claude --resume SESSION':'codex resume SESSION';
+          setText(help,`Run the recovery command on this server to verify the backup and extract it into a new directory under your home. To resume, stop any writer to that session, restore the extracted files under the provider home, then run ${resume} from the original project.`);
+        }
+        const items=[...view.items.values()].map(item=>{
+          const id='backup-command-'+item.id;
+          const quote=value=>"'"+String(value).replaceAll("'","'\"'\"'")+"'";
+          const command=`acom storage recover --server ${quote(location.origin)} --project ${quote(project)} -- ${agent} ${quote(item.session)} "$HOME"/${quote('acom-recovered-'+item.session)}`;
+          const detail=item.status==='in_progress'?'In progress · captured through this time':item.status==='captured'?'Captured at turn end':item.status;
+          return [String(item.id),`<div class="log-row"><div class="log-kind">${esc([item.provider,item.provider_version].filter(Boolean).join(' '))} · ${esc(detail)}</div><div class="meta">${esc(when(item.captured_at))} · ${fmt(item.files)} file${item.files===1?'':'s'} · ${fmt(item.bytes)} bytes</div><div class="copy-line"><code class="log-title" id="${id}">${esc(command)}</code>${copyButton(id,'Recovery command')}</div>${item.transcript?'<p class="meta">Original path: <code>'+esc(item.transcript)+'</code></p>':''}</div>`];
+        });
+        syncViews($('#backup-items'),items);setText(status,items.length?'':'No native session backup available.');button.hidden=!view.more;
+      }catch(error){if(view===backups)setText(status,`Backups unavailable: ${error.message}`);}
+      finally{view.loading=false;if(view===backups){button.disabled=false;$('#backups-refresh').disabled=false;}}
     }
+    $('#backups-refresh').addEventListener('click',()=>loadBackups());
+    $('#agent-backups').addEventListener('toggle',()=>{if(agentPanelOpen('backups'))void loadBackups();});
+    $('#backups-more').addEventListener('click',()=>loadBackups(true));
 
     function agentFieldRoot(key) {
       const section = ['token_usage','total_tokens','fresh_in','cache_write','cache_read','output','context','context_tokens','context_updated_at','turns'].includes(key) ? 'usage'
         : ['locks','lost_locks'].includes(key) ? 'coordination'
-        : ['id','name','project','project_name','project_path','model','effort','limits','session','session_id','pid','conversation_history','output_log','raw_output_log','raw_log','log_path'].includes(key) ? 'configuration' : 'overview';
+        : ['id','name','project','project_name','project_path','model','effort','limits','session','session_id','pid','conversation_history','activity_command'].includes(key) ? 'configuration' : 'overview';
       return $(`[data-agent-fields="${section}"]`);
     }
     function updateAgentDetails(fields) {
@@ -4417,19 +4649,6 @@
         finally {cancelingSubscriptions.delete(key);if(agent===selectedAgent && request===agentRequest)renderAgentSubscriptions();}
         return;
       }
-      if (event.target.closest('#log-older')) {
-        const button = $('#log-older'), id = selectedAgent, request = agentRequest, el = $('#agent-log');
-        button.disabled = true;
-        try {
-          const top = el.scrollTop, height = el.scrollHeight;
-          const log = await loadAgentLog(id, request, true);
-          if (request === agentRequest && $('#agent-dialog').open && log && !hasSelectedText(el)) {
-            el.textContent = formatAgentLog(log.text); el.scrollTop = top + el.scrollHeight - height;
-          }
-        } catch (error) { if (request === agentRequest) toast(error.message, true); }
-        finally { button.disabled = false; }
-        return;
-      }
       const close = event.target.closest('[data-close]');
       if (close) { document.getElementById(close.dataset.close).close('cancel'); return; }
       const pick = event.target.closest('[data-member-pick]');
@@ -4697,14 +4916,15 @@
         } else if (action.dataset.action === 'details') {
           selectedAgent = id; agentRequest++;
           agentThreads=null;$('#agent-threads').open=false;clearContent($('#agent-threads-items'));$('#agent-threads-count').textContent='';$('#agent-threads-more').hidden=true;$('#agent-threads-error').hidden=true;
-          agentLog = null; $('#agent-log').dataset.viewed='false';
+          resetAgentLog();
+          backups=null; $('#agent-backups').open=false; $('#backup-help').hidden=true; clearContent($('#backup-items')); setText($('#backup-status'),''); $('#backups-more').hidden=true;
           agentLifecycle = null; $('#agent-lifecycle').open=false; clearContent($('#agent-lifecycle-items')); $('#agent-lifecycle-error').hidden=true; $('#lifecycle-older').hidden=true;
           agentDiagnostics=null; $('#agent-diagnostics').open=false; clearContent($('#agent-diagnostics-items')); $('#agent-diagnostics-error').hidden=true; $('#diagnostics-older').hidden=true;
           agentSubscriptions=null; $('#agent-subscriptions').open=false; clearContent($('#agent-subscription-items')); $('#agent-subscriptions-error').hidden=true; $('#subscriptions-more').hidden=true;
           $('#agent-permissions').open=false;clearContent($('#permission-rules'));$('#permission-status').textContent='';
           $('#agent-subscription-count').textContent=''; clearContent($('#agent-coordination-warning')); $('#agent-coordination-warning').hidden=true;
           $('#agent-title').textContent = `Agent #${id}`;$('#agent-identity').textContent='';
-          document.querySelectorAll('[data-agent-fields]').forEach(root=>clearContent(root)); $('#agent-config').replaceChildren(); $('#agent-log').textContent = '';
+          document.querySelectorAll('[data-agent-fields]').forEach(root=>clearContent(root)); $('#agent-config').replaceChildren();
           $('#agent-detail-status').textContent = 'Loading…';
           agentTabs.select('overview',{notify:false});
           openDialog($('#agent-dialog'));
@@ -5517,7 +5737,7 @@
     });
 
     const agentTabs=window.acomNavigation.tabs($('#agent-tabs'), ['overview','activity','usage','coordination','configuration'].map(id=>({id,label:id.charAt(0).toUpperCase()+id.slice(1),panel:$(`#agent-section-${id}`)})), {
-      onSelect:id=>{ $('.agent-sections').scrollTop=0; if(id==='configuration' && permissionEntry()?.loaded)renderPermissionEditor(); if(id==='activity'&&$('#agent-log').dataset.viewed!=='true'){ $('#agent-log').scrollTop=$('#agent-log').scrollHeight;$('#agent-log').dataset.viewed='true'; } refreshAgentDetails(); syncHistoryPanels(); }
+      onSelect:id=>{ $('.agent-sections').scrollTop=0; if(id==='configuration' && permissionEntry()?.loaded)renderPermissionEditor(); refreshAgentDetails(); syncHistoryPanels(); }
     });
     window.acomNavigation.revealInvalid($('#agent-dialog form'),control=>{
       const panel=control.closest('[role=tabpanel]');

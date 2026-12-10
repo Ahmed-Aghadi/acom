@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const net = require('node:net');
-const { spawn } = require('node:child_process');
+const { spawn, spawnSync } = require('node:child_process');
 const binary = process.env.ACOM_BINARY || path.resolve(__dirname, '../target/debug/acom');
 const { scoped, projectHome } = require('./fixture-workspace.cjs');
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -86,7 +86,7 @@ async function fixture(run) {
     command(id, { frames: [...frames, checkpoint], side, session: nativeSession });
     await until(async () => side
       ? (await api('GET', `/agents/${id}`)).context === context
-      : (await api('GET', `/agents/${id}/log`)).text.includes(text), 'provider events applied');
+      : (await api('GET', `/agents/${id}/log`)).items.some(row => row.title.includes(text)), 'provider events applied');
     return api('GET', `/agents/${id}`);
   };
   const cli = async id => {
@@ -126,7 +126,7 @@ async function fixture(run) {
       await until(() => runs(id).length === before + 1, 'next synthetic turn ready');
       return api('GET', `/agents/${id}`);
     };
-    await run({ api, project, runs, emit, finish, launch, next, cli, view: id => api('GET', `/agents/${id}`), restart: async () => { await stop(); await start(); } });
+    await run({ api, project, root, projectDir, env, runs, emit, finish, launch, next, cli, view: id => api('GET', `/agents/${id}`), restart: async () => { await stop(); await start(); } });
   } finally {
     await stop();
     for (const name of runtimeHome ? fs.readdirSync(runtimeHome).filter(name => /^runs-\d+$/.test(name)) : []) {
@@ -428,4 +428,33 @@ test('Codex adopts a reported new session and resumes its absolute totals withou
   const latest = { input_tokens: 2, cached_input_tokens: 0, cache_write_input_tokens: 0, output_tokens: 1 };
   usage(await f.emit(id, [native(latest)], true), 'provisional', [10, 0, 0, 3], 13);
   usage(await f.finish(id, [{ type: 'turn.completed', usage: latest }]), 'final', [10, 0, 0, 3], 13);
+}));
+
+
+test('owner can recover a verified native transcript after the provider file disappears', async () => fixture(async f => {
+  const id = await f.launch('codex');
+  const {session,history} = f.runs(id)[0];
+  const original = fs.readFileSync(history);
+  await f.finish(id);
+  fs.unlinkSync(history);
+  function invoke(args, environment={}) {
+    return spawnSync(binary, ['--project', f.project, 'storage', ...args], {
+      cwd: f.projectDir, env: {...f.env, ...environment}, encoding:'utf8', timeout:10000,
+    });
+  }
+  const result=invoke(['backups',String(id)]);
+  assert.equal(result.status,0,result.stderr);
+  const page=JSON.parse(result.stdout);
+  assert.equal(page.items.length,1);
+  assert.equal(page.items[0].session,session);
+  assert.equal(page.items[0].status,'captured');
+  const out=path.join(f.root,'manual-restore');
+  const extracted=invoke(['recover',String(id),session,out]);
+  assert.equal(extracted.status,0,extracted.stderr);
+  const receipt=JSON.parse(extracted.stdout);
+  assert.deepEqual(fs.readFileSync(receipt.transcript),original);
+  assert.equal(fs.existsSync(history),false);
+  assert.notEqual(invoke(['recover',String(id),session,out]).status,0);
+  assert.notEqual(invoke(['backups',String(id)],{ACOM_ID:String(id)}).status,0);
+  await assert.rejects(() => f.api('GET', `/agents/${id}/backups?viewer=${id}`),/unknown query/);
 }));

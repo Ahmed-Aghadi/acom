@@ -184,7 +184,13 @@ test('all catalog models: tools, requested model, effort, and same-session reope
       }
       return stopped(a.id) && !['working'].includes(a.state) ? a : false;
     }, TURN_MS, `${row.harness}:${row.model} turn ${turn}`);
-    const raw = agent.output_log;
+    const journal = path.join(projectHome(state,row.project), 'logs', `${row.agent_id}.activity`);
+    const raw = path.join(row.project_path, '..', `captured-${row.project}-${row.agent_id}.jsonl`);
+    const output = fs.openSync(raw, 'w', 0o600);
+    try {
+      const exported = spawnSync(binary, ['export-output',journal], {env,stdio:['ignore',output,'pipe']});
+      assert.equal(exported.status,0,exported.stderr?.toString());
+    } finally { fs.closeSync(output); }
     const native = agent.conversation_history;
     const observed = evidence(row.harness, since(raw, offsets.stdout), since(native, offsets.native));
     const proof = path.join(row.project_path, 'proof.txt');
@@ -272,7 +278,7 @@ test('all catalog models: tools, requested model, effort, and same-session reope
         if (row.agent_id) {
           try {
             const a = await api(`/agents/${row.agent_id}`);
-            row.failure = { state: a.state, problem: a.problem, pause_reason: a.pause_reason, session: a.session, output_log: a.output_log, conversation_history: a.conversation_history, stderr_log: path.join(projectHome(state,row.project), 'logs', `${row.agent_id}.err`) };
+            row.failure = { state: a.state, problem: a.problem, pause_reason: a.pause_reason, session: a.session, activity_command: a.activity_command, conversation_history: a.conversation_history, stderr_log: path.join(projectHome(state,row.project), 'logs', `${row.agent_id}.err`) };
           } catch {}
         }
         if (error.fatal) throw error;

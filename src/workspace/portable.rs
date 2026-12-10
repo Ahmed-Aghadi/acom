@@ -66,46 +66,52 @@ impl Workspace {
                     .len(),
             ));
         }
-        if logs {
-            // Capture fixed prefixes, never follow an actively growing log forever.
-            for agent in agents {
-                for extension in ["jsonl", "txt", "err"] {
-                    let name = format!("logs/{}.{}", agent["id"], extension);
-                    let path = engine.home.join(&name);
-                    match archive::regular(&path) {
-                        Ok(file) => {
-                            files.push((name, path, file.metadata().map_err(io_error)?.len()))
+        let mut missing_backups = 0;
+        for agent in agents {
+            let agent_id = agent["id"].as_i64().unwrap();
+            if logs {
+                engine.activity.flush(agent_id)?;
+            }
+            for (enabled, directory, ext) in [
+                (logs, "logs", "activity"),
+                (logs, "logs", "err"),
+                (native, "native", "db"),
+            ] {
+                if !enabled {
+                    continue;
+                }
+                let name = format!("{directory}/{agent_id}.{ext}");
+                let source = engine.home.join(&name);
+                if !source.try_exists().map_err(io_error)? {
+                    if directory == "native" {
+                        missing_backups += 1;
+                        if warnings.len() < 50 {
+                            warnings.push(format!("agent {agent_id}: no native backup"));
                         }
-                        Err(_) if !path.try_exists().map_err(io_error)? => {}
-                        Err(error) => return Err(error),
                     }
+                    continue;
+                }
+                let input = archive::regular(&source)?;
+                if ext == "err" {
+                    files.push((name, source, input.metadata().map_err(io_error)?.len()));
+                } else {
+                    let db = rusqlite::Connection::open_with_flags(
+                        &source,
+                        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
+                            | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
+                    )?;
+                    let target = stage.0.join(format!("{directory}-{agent_id}.db"));
+                    archive::snapshot(&db, &target)?;
+                    let len = fs::metadata(&target).map_err(io_error)?.len();
+                    files.push((name, target, len));
                 }
             }
         }
-        if native {
-            for agent in agents {
-                let id = agent["id"].as_i64().unwrap();
-                let archived = engine.home.join(format!("native/{id}.jsonl"));
-                let source = agent["session_id"]
-                    .as_str()
-                    .and_then(|session| {
-                        crate::harness::history_file(agent["harness"].as_str().unwrap(), session)
-                    })
-                    .or_else(|| archived.is_file().then_some(archived));
-                if let Some(path) = source {
-                    let file = archive::regular(&path)?;
-                    files.push((
-                        format!("native/{id}.jsonl"),
-                        path,
-                        file.metadata().map_err(io_error)?.len(),
-                    ));
-                } else if warnings.len() < 50 {
-                    warnings.push(format!("agent {id}: no readable native transcript"));
-                }
-            }
-        }
-        if native && agents.len() > 50 && warnings.len() == 50 {
-            warnings.push("Additional missing native transcripts are not listed.".into());
+        if missing_backups > warnings.len() {
+            warnings.push(format!(
+                "{} more agents have no native backup",
+                missing_backups - warnings.len()
+            ));
         }
         let manifest = Manifest {
             format: "acom-project".into(),
@@ -137,7 +143,7 @@ impl Workspace {
         let mut warnings = manifest.warnings;
         warnings.extend(publication_warning);
         let receipt = json!({"exported":true,"project":id,"archive":destination,"files":files.len(),"snapshot_at":manifest.exported_at,"warnings":warnings,"metrics_error":manifest.metrics_error,
-            "notes":"Core state and effective settings are consistent snapshots. Logs/native transcripts are fixed prefixes, not provider-session backups. The archive contains private project data."});
+            "notes":"Core state and effective settings are consistent snapshots. Activity and native backups reflect the captured state at export. Recover native files explicitly to a separate directory. The archive contains private project data."});
         if let Err(error) = engine.lock().log(Some(1), by, "exported project snapshot") {
             let mut receipt = receipt;
             receipt["audit_warning"] = json!(error.1);
@@ -419,7 +425,15 @@ fn read_archive(
     validate_uuid(&manifest.source_instance)?;
     let database = crate::app::portable::validate_state(&destination.join("acom.db"))?;
     for name in &files {
-        if let Some((_, filename)) = name.split_once('/') {
+        if let Some((category, filename)) = name.split_once('/') {
+            let path = destination.join(name);
+            if category == "logs" && filename.ends_with(".activity") {
+                crate::activity::validate_snapshot(&path)
+                    .map_err(|e| bad(format!("invalid archived activity: {e}")))?;
+            } else if category == "native" {
+                crate::native_backup::validate_snapshot(&path)
+                    .map_err(|e| bad(format!("invalid archived native backup: {e}")))?;
+            }
             let id = filename
                 .split('.')
                 .next()
@@ -736,14 +750,16 @@ mod tests {
             })
             .unwrap();
         assert!(history_count > 0);
-        fs::write(engine.home.join("logs/1.txt"), b"Synthetic activity\n").unwrap();
-        fs::create_dir(engine.home.join("native")).unwrap();
-        fs::write(
-            engine.home.join("native/1.jsonl"),
-            b"{\"synthetic\":true}\n",
-        )
-        .unwrap();
-        let archive = fixture.root.join("project.tar");
+        fs::write(engine.home.join("logs/1.err"), b"Synthetic stderr\n").unwrap();
+        fs::create_dir_all(engine.home.join("native")).unwrap();
+        crate::native_backup::test_backup(&engine.home.join("native/1.db")).unwrap();
+        engine
+            .activity
+            .write(&engine.home, 1, crate::activity::START, b"1", 100)
+            .unwrap();
+        engine.activity.write(&engine.home, 1, crate::activity::CODEX,
+            br#"{"type":"item.completed","item":{"id":"sample","type":"agent_message","text":"Portable activity"}}"#, 101).unwrap();
+        let archive = fixture.root.join("project.tar.zst");
         let exported = fixture
             .workspace
             .export_project(&fixture.id, archive.to_str().unwrap(), true, true, "user")
@@ -841,8 +857,30 @@ mod tests {
             0
         );
         assert_eq!(
-            fs::read(restored.home.join("native/1.jsonl")).unwrap(),
-            b"{\"synthetic\":true}\n"
+            fs::read(restored.home.join("logs/1.err")).unwrap(),
+            b"Synthetic stderr\n"
+        );
+        assert!(
+            crate::activity::page(
+                &restored.home.join("logs/1.activity"),
+                None,
+                None,
+                20,
+                16000,
+                false,
+                None
+            )
+            .unwrap()["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row["title"] == "Portable activity")
+        );
+        let recovery_dir = fixture.root.join("manual-recovery");
+        crate::native_backup::recover(&restored.home, 1, "test-session", &recovery_dir).unwrap();
+        assert_eq!(
+            fs::read(recovery_dir.join("projects/-example/test-session.jsonl")).unwrap(),
+            b"synthetic native transcript\n"
         );
         target.tick().unwrap();
         assert!(restored.lock().procs.is_empty());

@@ -60,6 +60,16 @@ impl Directory {
     }
 }
 
+fn captured_file(directory: &str, name: &str) -> bool {
+    let base = name
+        .strip_suffix("-journal")
+        .or_else(|| name.strip_suffix("-wal"))
+        .or_else(|| name.strip_suffix("-shm"))
+        .unwrap_or(name);
+    (base == name || base.ends_with(".activity") || base.ends_with(".db"))
+        && crate::archive::allowed(&format!("{directory}/{base}"))
+}
+
 fn classify(relative: &Path, projects: &HashSet<String>, selected: Option<&str>) -> Class {
     let parts = relative
         .iter()
@@ -90,10 +100,7 @@ fn classify(relative: &Path, projects: &HashSet<String>, selected: Option<&str>)
             "metrics.db" => Kind::Metrics,
             _ => Kind::Other,
         }
-    } else if project.is_some()
-        && local.len() == 2
-        && crate::archive::allowed(&format!("{}/{}", local[0], local[1]))
-    {
+    } else if project.is_some() && local.len() == 2 && captured_file(local[0], local[1]) {
         match local[0] {
             "logs" => Kind::Logs,
             "native" => Kind::Native,
@@ -262,10 +269,7 @@ impl Workspace {
                 let entry = entry.map_err(crate::archive::io)?;
                 let metadata = fs::symlink_metadata(entry.path()).map_err(crate::archive::io)?;
                 if !metadata.is_file()
-                    || !crate::archive::allowed(&format!(
-                        "{category}/{}",
-                        entry.file_name().to_string_lossy()
-                    ))
+                    || !captured_file(category, &entry.file_name().to_string_lossy())
                 {
                     return Err(bad(
                         "captured directory has unexpected entries; nothing was removed",
@@ -371,9 +375,9 @@ mod tests {
         let f = Fixture::new();
         let core = f.write(&format!("projects/{PROJECT}/acom.db"));
         let metrics = f.write(&format!("projects/{PROJECT}/metrics.db"));
-        let logs = f.write(&format!("projects/{PROJECT}/logs/1.txt"));
-        let native = f.write(&format!("projects/{PROJECT}/native/1.jsonl"));
-        let peer = f.write(&format!("projects/{PEER}/logs/1.txt"));
+        let logs = f.write(&format!("projects/{PROJECT}/logs/1.err"));
+        let native = f.write(&format!("projects/{PROJECT}/native/1.db"));
+        let peer = f.write(&format!("projects/{PEER}/logs/1.err"));
         let global = f.write("global/shared.db");
         f.write("trash/removed/data");
         let report = f.scan();
@@ -406,8 +410,8 @@ mod tests {
         let f = Fixture::new();
         let outside = Fixture::new();
         outside.write("secret");
-        let path = f.0.join(format!("projects/{PROJECT}/logs/1.txt"));
-        f.write(&format!("projects/{PROJECT}/logs/1.txt"));
+        let path = f.0.join(format!("projects/{PROJECT}/logs/1.err"));
+        f.write(&format!("projects/{PROJECT}/logs/1.err"));
         File::options()
             .write(true)
             .open(&path)

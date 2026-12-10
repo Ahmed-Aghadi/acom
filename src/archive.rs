@@ -1,9 +1,9 @@
-//! A deliberately small, uncompressed ustar subset: regular, allowlisted files only.
+//! A regular-file ustar subset with optional streaming Zstandard compression.
 use crate::app::{Fail, R, bad};
 use std::collections::BTreeSet;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -22,8 +22,9 @@ impl Stage {
             ".acom-stage-{}",
             crate::harness::try_new_uuid().map_err(io)?
         ));
-        fs::create_dir(&path).map_err(io)?;
-        fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o700))
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&path)
             .map_err(io)?;
         Ok(Self(path))
     }
@@ -62,8 +63,8 @@ pub fn allowed(name: &str) -> bool {
         && id
             .parse::<u64>()
             .is_ok_and(|id| id > 0 && id.to_string() == name.split('.').next().unwrap())
-        && (directory == "native" && extension == "jsonl"
-            || directory == "logs" && matches!(extension, "txt" | "jsonl" | "err"))
+        && (directory == "native" && extension == "db"
+            || directory == "logs" && matches!(extension, "activity" | "err"))
 }
 
 fn octal(field: &[u8]) -> R<u64> {
@@ -111,6 +112,34 @@ pub fn write_archive(destination: &Path, entries: &[(String, PathBuf, u64)]) -> 
         .mode(0o600)
         .open(&temporary)
         .map_err(io)?;
+    if destination.extension().is_some_and(|ext| ext == "zst") {
+        let mut encoder = zstd::stream::Encoder::new(&mut output, 3).map_err(io)?;
+        encoder.include_checksum(true).map_err(io)?;
+        write_tar(&mut encoder, entries)?;
+        encoder.finish().map_err(io)?;
+    } else {
+        write_tar(&mut output, entries)?;
+    }
+    output.sync_all().map_err(io)?;
+    // A link publishes atomically without following or overwriting an existing destination.
+    fs::hard_link(&temporary, &destination).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::AlreadyExists {
+            bad("archive destination already exists; choose another filename")
+        } else {
+            io(e)
+        }
+    })?;
+    // Publication already succeeded. A durability warning must not invite a
+    // retry of an export whose destination now exists.
+    Ok(File::open(parent)
+        .and_then(|f| f.sync_all())
+        .err()
+        .map(|error| {
+            format!("Archive was published, but directory synchronization failed: {error}")
+        }))
+}
+
+fn write_tar(output: &mut impl Write, entries: &[(String, PathBuf, u64)]) -> R<()> {
     let started = Instant::now();
     let mut names = BTreeSet::new();
     let mut total = 0_u64;
@@ -137,29 +166,21 @@ pub fn write_archive(destination: &Path, entries: &[(String, PathBuf, u64)]) -> 
         put_octal(&mut header[148..156], sum)?;
         output.write_all(&header).map_err(io)?;
         let mut input = regular(path)?.take(*size);
-        copy(&mut input, &mut output, *size, started)?;
+        copy(&mut input, output, *size, started)?;
         output
             .write_all(&[0_u8; 512][..((512 - size % 512) % 512) as usize])
             .map_err(io)?;
     }
     output.write_all(&[0_u8; 1024]).map_err(io)?;
-    output.sync_all().map_err(io)?;
-    // A link publishes atomically without following or overwriting an existing destination.
-    fs::hard_link(&temporary, &destination).map_err(|e| {
-        if e.kind() == std::io::ErrorKind::AlreadyExists {
-            bad("archive destination already exists; choose another filename")
-        } else {
-            io(e)
-        }
-    })?;
-    // Publication already succeeded. A durability warning must not invite a
-    // retry of an export whose destination now exists.
-    Ok(File::open(parent)
-        .and_then(|f| f.sync_all())
-        .err()
-        .map(|error| {
-            format!("Archive was published, but directory synchronization failed: {error}")
-        }))
+    Ok(())
+}
+
+fn input_error(error: std::io::Error) -> Fail {
+    if error.raw_os_error().is_some() {
+        io(error)
+    } else {
+        bad(format!("invalid archive input: {error}"))
+    }
 }
 
 fn copy(input: &mut impl Read, output: &mut impl Write, size: u64, started: Instant) -> R<()> {
@@ -167,14 +188,11 @@ fn copy(input: &mut impl Read, output: &mut impl Write, size: u64, started: Inst
     let mut buffer = [0_u8; 65536];
     while left > 0 {
         if started.elapsed() > Duration::from_secs(MAX_SECONDS) {
-            return Err(Fail(
-                503,
-                "archive operation exceeded 15 minutes; nothing was imported".into(),
-            ));
+            return Err(Fail(503, "archive operation exceeded 15 minutes".into()));
         }
         let length = input
             .read(&mut buffer[..left.min(65536) as usize])
-            .map_err(io)?;
+            .map_err(input_error)?;
         if length == 0 {
             return Err(bad("archive entry was truncated"));
         }
@@ -212,8 +230,21 @@ pub fn extract_versioned(
     destination: &Path,
     expected_version: Option<&str>,
 ) -> R<(BTreeSet<String>, String)> {
-    let mut input = regular(source)?;
-    let version = file_version(&input.metadata().map_err(io)?);
+    let file = regular(source)?;
+    let version = file_version(&file.metadata().map_err(io)?);
+    let mut buffered = std::io::BufReader::new(&file);
+    use std::io::BufRead;
+    let mut input: Box<dyn Read + '_> = if buffered
+        .fill_buf()
+        .map_err(io)?
+        .starts_with(&[0x28, 0xb5, 0x2f, 0xfd])
+    {
+        let mut decoder = zstd::stream::Decoder::with_buffer(buffered).map_err(io)?;
+        decoder.window_log_max(26).map_err(io)?;
+        Box::new(decoder)
+    } else {
+        Box::new(buffered)
+    };
     if expected_version.is_some_and(|expected| expected != version) {
         return Err(crate::app::conflict(
             "archive differs from the inspected file; inspect it again before importing",
@@ -232,7 +263,7 @@ pub fn extract_versioned(
             (&mut input)
                 .take(10241)
                 .read_to_end(&mut trailer)
-                .map_err(io)?;
+                .map_err(input_error)?;
             if trailer.len() < 512 || trailer.len() > 10240 || trailer.iter().any(|b| *b != 0) {
                 return Err(bad("invalid archive trailer"));
             }
@@ -289,7 +320,7 @@ pub fn extract_versioned(
     if !names.contains("manifest.json") || !names.contains("acom.db") {
         return Err(bad("archive must contain manifest.json and acom.db"));
     }
-    if file_version(&input.metadata().map_err(io)?) != version {
+    if file_version(&file.metadata().map_err(io)?) != version {
         return Err(crate::app::conflict(
             "archive changed during inspection; inspect it again",
         ));
@@ -408,6 +439,18 @@ mod tests {
         let extracted = Stage::new(&root).unwrap();
         assert_eq!(extract(&archive, &extracted.0).unwrap().len(), 2);
         assert_eq!(fs::read(extracted.0.join("acom.db")).unwrap(), b"synthetic");
+        let compressed = root.join("project.tar.zst");
+        write_archive(&compressed, &files).unwrap();
+        let renamed = root.join("snapshot");
+        fs::rename(&compressed, &renamed).unwrap();
+        let restored = Stage::new(&root).unwrap();
+        assert_eq!(extract(&renamed, &restored.0).unwrap().len(), 2);
+        assert_eq!(fs::read(restored.0.join("acom.db")).unwrap(), b"synthetic");
+        let mut encoded = fs::read(&renamed).unwrap();
+        encoded.pop();
+        fs::write(&renamed, encoded).unwrap();
+        let incomplete = Stage::new(&root).unwrap();
+        assert_eq!(extract(&renamed, &incomplete.0).unwrap_err().0, 400);
         let mut bytes = fs::read(&archive).unwrap();
         bytes[0] = b'X';
         fs::write(root.join("bad.tar"), bytes).unwrap();
@@ -423,7 +466,7 @@ mod tests {
         ] {
             assert!(!allowed(name));
         }
-        drop((stage, extracted, rejected));
+        drop((stage, extracted, rejected, restored, incomplete));
         fs::remove_dir_all(root).unwrap();
     }
 }

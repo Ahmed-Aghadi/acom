@@ -42,7 +42,7 @@ Agents receive their identity, task, limits and the built-in [agent guide](src/g
 
 ![Project settings with explicit shared configuration scope and section navigation](docs/images/settings.png)
 
-Agent **Details** opens on its overview. Switch sections to inspect output, token history, threads and subscriptions, or edit its next-turn configuration and delegated controls. The header and close button stay accessible while content scrolls. **Usage history** in the sidebar explores project and account metrics; storage maintenance stays under **Manage stored history**.
+Agent **Details** opens on its overview. Switch sections to inspect timed tool activity, expand messages and results, view session backups, token history, threads and subscriptions, or edit its next-turn configuration and delegated controls. The header and close button stay accessible while content scrolls. **Usage history** in the sidebar explores project and account metrics; storage maintenance stays under **Manage stored history**.
 
 ![Agent details with separate sections for activity, usage, coordination and configuration](docs/images/agent.png)
 
@@ -109,11 +109,11 @@ Reported tokens and context appear alongside activity. Historical charts support
 
 acom stores state under `~/.acom`; set `ACOM_HOME` for an isolated installation. Projects have stable UUIDs and independent data directories; numeric agent, thread and message IDs may overlap between projects. Shared configurations and account observations live separately. No acom runtime state is written into your project source folder.
 
-**Storage & archives** calculates disk usage on demand. Optional metric history can be cleared or downsampled separately from core accounting. Project export/import uses uncompressed `.tar` snapshots, including applied settings and server-saved drafts, with optional captured logs and native transcripts. Imports start no agents and do not overwrite existing projects. Archives contain private data; keep them private.
+**Storage & archives** calculates disk usage on demand. Optional metric history can be cleared or downsampled separately from core accounting. Use `.tar.zst` for a compressed project snapshot or `.tar` for plain tar. Snapshots include applied settings and server-saved drafts, with optional activity and native session backups. Agent Details lists available backups and provides the command to recover provider files into a new directory. Imports start no agents and do not overwrite existing projects. Archives contain private data; keep them private.
 
 Ctrl-C or SIGTERM stops owned workers and tools, then releases their locks. Interrupted working turns become **restart-paused**; idle agents and existing pauses retain their state. Restarting the server does not resume interrupted turns automatically. Use **Resume restart-paused** when ready.
 
-Upgrading from the old shared-database format requires a fresh data directory, not an automatic migration. Stop the old server and back up its data first. See [storage, restarts and upgrades](docs/usage.md#storage-restarts-and-upgrades) and [project archives](docs/usage.md#project-archives).
+Use a fresh data directory for this storage format. If you keep an older installation, give the new server its own `ACOM_HOME`, executable and port. See [storage, restarts and upgrades](docs/usage.md#storage-restarts-and-upgrades) and [project archives](docs/usage.md#project-archives).
 
 ## Troubleshooting
 

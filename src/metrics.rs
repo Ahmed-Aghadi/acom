@@ -745,7 +745,7 @@ impl Metrics {
                     changed_at,
                     last_known.as_ref().map(encode).transpose()?,
                     sampled,
-                    pending.as_ref().map(encode).transpose()?,
+                    pending.as_ref().map(encode_envelope).transpose()?,
                 ],
             )
             .map_err(error)?;
@@ -1157,7 +1157,7 @@ impl Metrics {
                 )
                 .map_err(error)?
                 > 0;
-            changed |= tx.execute("UPDATE metric_latest SET pending=NULL WHERE series_id=?1 AND json_extract(pending,'$.first.observed_at')>=?2 AND json_extract(pending,'$.last.observed_at')<?3",
+            changed |= tx.execute("UPDATE metric_latest SET pending=NULL WHERE series_id=?1 AND json_extract(pending,'$.first.observed_at')>=?2 AND coalesce(json_extract(pending,'$.last.observed_at'),json_extract(pending,'$.first.observed_at'))<?3",
                 params![id,selection.from,selection.to]).map_err(error)? > 0;
         }
         if changed {
@@ -1615,7 +1615,7 @@ fn insert_sample(
             origin,
             envelope.first.observed_at,
             envelope.last.observed_at,
-            encode(envelope)?
+            encode_envelope(envelope)?
         ],
     )
     .map_err(error)?;
@@ -1754,8 +1754,62 @@ fn decode<T: serde::de::DeserializeOwned>(value: &str) -> Result<T> {
     serde_json::from_str(value).map_err(error)
 }
 
+// Single observations imply identical first/last/extrema and one quality.
+// Keep the API representation expanded and the SQL-filtered first/resolution keys stable.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SingleSample {
+    first: Point,
+    sampled_at: i64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    checkpoint: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    coverage_gap: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    has_correction: bool,
+    #[serde(default, skip_serializing_if = "zero_resolution")]
+    resolution_secs: u32,
+}
+
+fn zero_resolution(resolution: &u32) -> bool {
+    *resolution == 0
+}
+
+fn encode_envelope(envelope: &Envelope) -> Result<String> {
+    if envelope.observations != 1 {
+        return encode(envelope);
+    }
+    encode(&SingleSample {
+        first: envelope.first.clone(),
+        sampled_at: envelope.sampled_at,
+        checkpoint: envelope.checkpoint,
+        coverage_gap: envelope.coverage_gap,
+        has_correction: envelope.has_correction,
+        resolution_secs: envelope.resolution_secs,
+    })
+}
+
 fn decode_envelope(value: &str) -> Result<Envelope> {
-    let envelope: Envelope = decode(value)?;
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Stored {
+        Single(SingleSample),
+        Aggregate(Box<Envelope>),
+    }
+    let envelope = match decode(value)? {
+        Stored::Aggregate(envelope) => *envelope,
+        Stored::Single(s) => {
+            let mut envelope = Envelope::point(
+                s.first,
+                s.has_correction,
+                s.checkpoint,
+                s.sampled_at,
+                s.coverage_gap,
+            );
+            envelope.resolution_secs = s.resolution_secs;
+            envelope
+        }
+    };
     envelope.validate()?;
     Ok(envelope)
 }
@@ -1772,6 +1826,17 @@ fn error(error: impl std::fmt::Display) -> String {
 mod tests {
     use super::*;
 
+    #[test]
+    fn single_samples_store_each_observation_once_without_losing_flags() {
+        for value in [Some(u64::MAX), None] {
+            let mut e = Envelope::point(observation(9, value).point, true, true, 14, true);
+            e.resolution_secs = 60;
+            let stored = encode_envelope(&e).unwrap();
+            assert_eq!(stored.matches("observed_at\":").count(), 2);
+            assert!(stored.len() < encode(&e).unwrap().len());
+            assert_eq!(decode_envelope(&stored).unwrap(), e);
+        }
+    }
     fn metrics() -> Metrics {
         Metrics::memory().unwrap()
     }
@@ -2689,7 +2754,7 @@ mod tests {
         let mut metrics = metrics();
         put(&mut metrics, 10, Some(100));
         put(&mut metrics, 20, Some(200));
-        let mut payload: Envelope = decode(
+        let mut payload = decode_envelope(
             &metrics
                 .db
                 .query_row(

@@ -1,7 +1,10 @@
+mod activity;
 mod app;
 mod archive;
+mod compression;
 mod harness;
 mod metrics;
+mod native_backup;
 mod owner_cli;
 mod owner_watch;
 mod paging;
@@ -158,8 +161,8 @@ Agent commands (your ID comes from ACOM_ID; they act on your project):
   notices [ID]                            Retained notices / one full notice
   receipt <ID> [--global]                 Full saved command result; never repeats the action
   activity [ID]                           Project activity / one full activity record
-  log <ID> [--before BYTE | --after BYTE] [--through BYTE] [--version V] [--since R]
-           [--lines N] [--max-bytes N]    Bounded captured-activity chunks (JSON); agents only their own
+  log <ID> [--before ENTRY | --after REV] [--generation G] [--limit N] [--max-bytes N]
+  log <ID> --entry ENTRY [--offset BYTE --revision REV]   Read activity for you or a predecessor
   messages (--search TEXT | --id ID) [--thread TID | --threads IDs]
            [--sender ID] [--from UNIX] [--to UNIX]
                                           Search complete accessible message history (snippets)
@@ -188,6 +191,9 @@ User commands (they act on the project the current folder is in):
                                           Installation usage_poll_secs and metrics_sample_secs
   usage-check claude|codex                Request a provider refresh (does not wait for new usage)
   storage read [--all-projects] / storage cleanup logs|native [--confirm] [--permanent]
+  check-activity PATH / export-output FILE   Offline parser report / captured stdout
+  storage backups AGENT / storage recover AGENT SESSION NEW_DIRECTORY
+                                          List or extract verified provider-native session files
   metrics [--global] samples|series|latest|summary|maintain|reset ...
                                           Bounded history; maintenance previews until --confirm
   watch [--after ID] [--agents IDs --states STATES] [--messages --thread TID] [--lock NAME [--global]] [--timeout 60s]
@@ -236,7 +242,7 @@ Projects/configs: [--cursor C] [--revision R | --since R] [--limit N] [--max-byt
 Details (me, agent, read, notice ID, config, project read, lock read, receipt, limits, history ID, subscription):
   [--offset BYTE] [--version V] [--max-bytes N]
   Oversized records print a stub. Offset mode returns JSON chunks; retain the version.
-Limits: 1–200 items (log lines), 512–65536 JSON bytes; no automatic all-page drain.
+Limits: 1–200 items, 512–65536 JSON bytes; no automatic all-page drain.
 ";
 
 #[derive(Parser)]
@@ -791,7 +797,7 @@ mod cli_tests {
             ],
             vec!["acom", "lock", "read", "1", "--offset", "0"],
             vec!["acom", "subscription", "1", "--offset", "0"],
-            vec!["acom", "log", "1", "--after", "0", "--lines", "200"],
+            vec!["acom", "log", "1", "--after", "0", "--limit", "200"],
         ] {
             assert!(Cli::try_parse_from(args).is_ok());
         }
@@ -1090,7 +1096,21 @@ mod cli_tests {
             assert!(Cli::try_parse_from(["acom", command, "1", "--version", "v"]).is_err());
         }
         assert!(Cli::try_parse_from(["acom", "thread", "read", "1", "--version", "v"]).is_err());
-        assert!(Cli::try_parse_from(["acom", "log", "1", "--version", "v"]).is_ok());
+        assert!(Cli::try_parse_from(["acom", "log", "1", "--revision", "1"]).is_err());
+        assert!(
+            Cli::try_parse_from([
+                "acom",
+                "log",
+                "1",
+                "--entry",
+                "5",
+                "--offset",
+                "4",
+                "--revision",
+                "2"
+            ])
+            .is_ok()
+        );
     }
 }
 
@@ -1458,6 +1478,15 @@ fn percentage(value: &str) -> Result<f64, String> {
 enum Cmd {
     /// Print the user guide offline. For subscription usage, use limits.
     Usage,
+    /// Check parser coverage in stored activity databases (offline, contents are never printed).
+    CheckActivity {
+        /// Project log directory, installation home, or one .activity file.
+        path: std::path::PathBuf,
+    },
+    /// Write captured provider stdout to stdout (offline). Read one .activity file.
+    ExportOutput {
+        path: std::path::PathBuf,
+    },
     /// Print the compiled HTTP API reference for users/developers (offline).
     Api,
     /// Read/apply project settings. Saved configurations are managed with config.
@@ -1749,20 +1778,25 @@ enum Cmd {
         #[arg(long, requires_all = ["id", "offset"])]
         version: Option<String>,
     },
+    /// Read agent activity, or expand an entry by ID.
     Log {
+        #[arg(value_parser = clap::value_parser!(i64).range(1..))]
         id: i64,
-        #[arg(long, conflicts_with = "after", value_parser = clap::value_parser!(i64).range(0..))]
+        /// Continue reading the same captured journal after a refresh or cleanup.
+        #[arg(long)]
+        generation: Option<String>,
+        #[arg(long, value_parser = clap::value_parser!(i64).range(1..), conflicts_with_all=["before","after","limit"])]
+        entry: Option<i64>,
+        #[arg(long, requires="entry", value_parser = clap::value_parser!(i64).range(0..))]
+        offset: Option<i64>,
+        #[arg(long, requires="entry", value_parser = clap::value_parser!(i64).range(1..))]
+        revision: Option<i64>,
+        #[arg(long, conflicts_with = "after", value_parser = clap::value_parser!(i64).range(1..))]
         before: Option<i64>,
         #[arg(long, value_parser = clap::value_parser!(i64).range(0..))]
         after: Option<i64>,
-        #[arg(long, value_parser = clap::value_parser!(i64).range(0..))]
-        through: Option<i64>,
-        #[arg(long)]
-        version: Option<String>,
-        #[arg(long)]
-        since: Option<String>,
-        #[arg(long, default_value_t = 200, value_parser = clap::value_parser!(i64).range(1..=200))]
-        lines: i64,
+        #[arg(long, value_parser = clap::value_parser!(i64).range(1..=200))]
+        limit: Option<i64>,
         #[arg(long, default_value_t = 16000, value_parser = clap::value_parser!(i64).range(512..=65536))]
         max_bytes: i64,
     },
@@ -2727,7 +2761,7 @@ fn print_agent(a: &Value) {
     println!("Task:\n{}", a["task"].as_str().unwrap_or(""));
     for (label, key) in [
         ("Conversation history", "conversation_history"),
-        ("Output log", "output_log"),
+        ("Read activity", "activity_command"),
     ] {
         if let Some(path) = a[key].as_str() {
             println!("{label}: {path}");
@@ -2826,6 +2860,17 @@ fn main() {
             if !output_json(&json!({"usage":usage})) {
                 print!("{usage}");
             }
+        }
+        Cmd::ExportOutput { path } => {
+            owner_cli::require_owner();
+            let result = crate::activity::export_stdout(&path, &mut std::io::stdout().lock());
+            check_stdout(result, "cannot export captured output", 0);
+        }
+        Cmd::CheckActivity { path } => {
+            owner_cli::require_owner();
+            let stats = owner_cli::activity_coverage(&path)
+                .unwrap_or_else(|e| die(&format!("cannot check activity: {e}")));
+            println!("{stats}");
         }
         Cmd::Api => {
             let spec = include_str!("../SPEC.md");
@@ -3953,30 +3998,36 @@ fn main() {
         }
         Cmd::Log {
             id,
+            generation,
             before,
             after,
-            through,
-            version,
-            since,
-            lines,
+            limit,
+            entry,
+            offset,
+            revision,
             max_bytes,
         } => {
-            let mut query = format!("lines={lines}&max_bytes={max_bytes}");
-            for (key, value) in [("before", before), ("after", after), ("through", through)] {
-                if let Some(value) = value {
-                    query += &format!("&{key}={value}");
+            let mut path = format!("/agents/{id}/log");
+            if let Some(entry) = entry {
+                path += &format!("/{entry}");
+            }
+            let mut query = format!("max_bytes={max_bytes}");
+            if let Some(gen_id) = generation {
+                query += &format!("&generation={}", encode(&gen_id));
+            }
+            for (key, value) in [
+                ("before", before),
+                ("after", after),
+                ("limit", limit),
+                ("offset", offset),
+                ("revision", revision),
+                ("agent", my_id()),
+            ] {
+                if let Some(n) = value {
+                    query += &format!("&{key}={n}");
                 }
             }
-            for (key, value) in [("version", version), ("since", since)] {
-                if let Some(value) = value {
-                    query += &format!("&{key}={}", encode(&value));
-                }
-            }
-            if let Some(actor) = my_id() {
-                query += &format!("&agent={actor}");
-            }
-            // JSON preserves every byte of a partial line and all continuation metadata.
-            println!("{}", get(&format!("/agents/{id}/log?{query}")));
+            println!("{}", get(&format!("{path}?{query}")));
         }
         Cmd::Lock { cmd } => match cmd {
             LockCmd::Read {

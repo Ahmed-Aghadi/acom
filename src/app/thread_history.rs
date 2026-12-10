@@ -4,13 +4,7 @@ use super::*;
 // carry one description so the command line and the browser attribute actions alike.
 impl App {
     pub(super) fn attach_thread_history(st: &St, tid: i64, thread: &mut Value) -> R<()> {
-        let mut events = Self::event_rows(
-            st,
-            "SELECT * FROM events WHERE thread=?1 AND kind IN
-             ('thread.joined','thread.left','thread.owner-changed','thread.access-changed','thread.closed','thread.reopened')
-             ORDER BY id DESC LIMIT 51",
-            [tid],
-        )?;
+        let mut events = Self::thread_changes(st, tid, None, None, 51)?;
         thread["events_more"] = json!(events.len() > 50);
         events.truncate(50);
         events.reverse();
@@ -19,6 +13,62 @@ impl App {
         }
         thread["events"] = json!(events);
         Ok(())
+    }
+
+    fn thread_changes(
+        st: &St,
+        tid: i64,
+        before: Option<i64>,
+        after: Option<i64>,
+        limit: usize,
+    ) -> R<Vec<Value>> {
+        let (range, order) = match (before, after) {
+            (Some(_), _) => ("id<?2", "DESC"),
+            (_, Some(_)) => ("id>?2", "ASC"),
+            _ => ("?2 IS NULL", "DESC"),
+        };
+        Self::event_rows(
+            st,
+            &format!("SELECT * FROM events WHERE thread=?1 AND kind GLOB 'thread.*' AND kind IN
+                ('thread.joined','thread.left','thread.owner-changed','thread.access-changed','thread.closed','thread.reopened')
+                AND {range} ORDER BY id {order} LIMIT ?3"),
+            params![tid, before.or(after), limit as i64],
+        )
+    }
+
+    pub fn thread_changes_page(
+        &self,
+        tid: i64,
+        viewer: i64,
+        before: Option<i64>,
+        after: Option<i64>,
+        limit: usize,
+        max_bytes: usize,
+    ) -> R<Value> {
+        if before.is_some() && after.is_some() || before.or(after).is_some_and(|id| id <= 0) {
+            return Err(bad("use one positive before or after event ID"));
+        }
+        let st = self.lock();
+        Self::require_thread_read(&st, tid, viewer)?;
+        let changes = Self::thread_changes(&st, tid, before, after, limit + 1)?;
+        let mut page = Vec::new();
+        let mut bytes = 64;
+        let total = changes.len();
+        for event in changes.into_iter().take(limit) {
+            let row = json!({"id":event["id"],"at":event["at"],"kind":event["kind"],"summary":thread_event_summary(&event)});
+            bytes += row.to_string().len() + 1;
+            if bytes > max_bytes {
+                if page.is_empty() {
+                    return Err(bad("max_bytes is too small for this thread event"));
+                }
+                break;
+            }
+            page.push(row);
+        }
+        if after.is_none() {
+            page.reverse();
+        }
+        Ok(json!({"items":page, "has_more":page.len()<total}))
     }
 }
 

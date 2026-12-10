@@ -1617,7 +1617,7 @@ mod tests {
         assert_ne!(engine_a.home, engine_b.home);
         assert_eq!(engine_a.url, format!("http://127.0.0.1:0/p/{}", id(&a)));
         assert_eq!(workspace.project(id(&a)).unwrap()["agents"], 1);
-        assert!(!workspace.global.home.join("logs/1.txt").exists());
+        assert!(!workspace.global.home.join("logs/1.err").exists());
         assert!(workspace.remove(id(&a), "user").is_err());
         assert!(!engine_a.lock().shutting_down);
         workspace.shutdown().unwrap();

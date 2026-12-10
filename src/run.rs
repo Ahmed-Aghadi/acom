@@ -1,8 +1,8 @@
 // Starting turns, following their output, and stopping them.
 
+use crate::activity;
 use crate::app::{App, Fail, Proc, R, St};
 use crate::harness::{self, Event, Launch};
-use chrono::{DateTime, SecondsFormat, Utc};
 use rusqlite::params;
 use std::collections::{HashMap, HashSet};
 use std::fs::{File, OpenOptions};
@@ -14,7 +14,7 @@ use std::process::{Child, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 pub fn kill_group(pid: u32, sig: i32) {
     unsafe {
@@ -358,29 +358,43 @@ pub fn log_path(app: &App, id: i64, ext: &str) -> PathBuf {
     app.home.join("logs").join(format!("{id}.{ext}"))
 }
 
-fn append(path: &Path, line: &str) {
-    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(path) {
-        let _ = f.write_all(format!("{line}\n").as_bytes());
+fn capture(app: &App, id: i64, source: u8, line: impl AsRef<[u8]>, at: i64) -> bool {
+    match app.activity.write(&app.home, id, source, line.as_ref(), at) {
+        Ok(new_second) => new_second,
+        Err(e) => {
+            eprintln!("agent {id}: could not capture activity: {}", e.1);
+            true
+        }
     }
 }
 
-fn capture_time() -> String {
-    DateTime::<Utc>::from(SystemTime::now()).to_rfc3339_opts(SecondsFormat::Secs, true)
+fn flush_capture(app: &App, id: i64) {
+    if let Err(e) = app.activity.flush(id) {
+        eprintln!("agent {id}: could not flush activity: {}", e.1);
+    }
 }
 
-/// Only the first line of a logical entry has a capture timestamp and type.
-fn append_entry(path: &Path, at: &str, kind: &str, text: &str) {
-    append(path, &format!("[{at}] [{kind}] {text}"));
-}
-
-fn stdout_line(app: &Arc<App>, id: i64, harness: &str, model: &str, line: &str) {
-    let at = capture_time();
-    append(&log_path(app, id, "jsonl"), line);
-    if let Err(error) = app.record_output(id, crate::app::now()) {
+fn stdout_line(app: &Arc<App>, id: i64, harness: &str, model: &str, bytes: impl AsRef<[u8]>) {
+    let bytes = bytes.as_ref();
+    let at = crate::app::now();
+    let source = if harness == "claude" {
+        activity::CLAUDE
+    } else {
+        activity::CODEX
+    };
+    let (source, line) = bytes
+        .strip_suffix(b"\n")
+        .map_or((source.to_ascii_lowercase(), bytes), |line| (source, line));
+    if capture(app, id, source, line, at)
+        && let Err(error) = app.record_output(id, at)
+    {
         eprintln!("agent {id}: couldn't record output time: {}", error.1);
     }
+    let Ok(line) = std::str::from_utf8(line) else {
+        return;
+    };
     for event in harness::parse_line(harness, line) {
-        apply(app, id, harness, model, event, &at);
+        apply(app, id, harness, model, event);
     }
 }
 
@@ -662,15 +676,15 @@ pub(crate) fn activate_turn(app: &Arc<App>, st: &mut St, id: i64, mut turn: Prep
             failure: None,
             diagnostic: None,
             completed: false,
-            progress: std::collections::HashMap::new(),
         },
     );
     st.reaped.remove(&id);
-    append_entry(
-        &log_path(app, id, "txt"),
-        &capture_time(),
-        "turn-start",
-        &format!("turn {} started", turns + 1),
+    capture(
+        app,
+        id,
+        activity::START,
+        (turns + 1).to_string(),
+        crate::app::now(),
     );
     if let (Some(text), Some(mut stdin)) = (turn.input.take(), child.stdin.take()) {
         let app = app.clone();
@@ -704,34 +718,47 @@ pub(crate) fn activate_turn(app: &Arc<App>, st: &mut St, id: i64, mut turn: Prep
             let app = app.clone();
             thread::spawn(move || {
                 let ok = child.wait().map(|s| s.success()).unwrap_or(false);
-                let ended_at = capture_time();
+                let ended_at = crate::app::now();
                 cleanup_ended_turn(&app, id, pid, ok, false);
                 (ok, ended_at)
             })
         };
         if let Some(out) = out {
-            for line in BufReader::new(out).lines().map_while(Result::ok) {
-                let _events = events.lock().unwrap_or_else(|error| error.into_inner());
-                stdout_line(&app, id, &harness, &model, &line);
+            let mut reader = BufReader::new(out);
+            let mut line = Vec::new();
+            loop {
+                line.clear();
+                match reader.read_until(b'\n', &mut line) {
+                    Ok(0) => break,
+                    Ok(_) => {
+                        let _events = events.lock().unwrap_or_else(|e| e.into_inner());
+                        stdout_line(&app, id, &harness, &model, &line);
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(e) => {
+                        eprintln!("agent {id}: could not read harness output: {e}");
+                        break;
+                    }
+                }
             }
         }
-        let (ok, ended_at) = waiter.join().unwrap_or_else(|_| (false, capture_time()));
+        let (ok, ended_at) = waiter.join().unwrap_or_else(|_| (false, crate::app::now()));
         let exit_error = (!ok)
             .then(|| last_line(&log_path(&app, id, "err"), err_from))
             .flatten();
         done.store(true, Ordering::SeqCst);
         let _ = side.join();
         cleanup_ended_turn(&app, id, pid, ok, true);
-        append_entry(
-            &log_path(&app, id, "txt"),
-            &ended_at,
-            "turn-end",
-            &format!(
-                "turn {} ended{}",
-                turns + 1,
-                if ok { "" } else { " (exit with error)" }
-            ),
+        capture(
+            &app,
+            id,
+            activity::END,
+            if ok { "ended" } else { "ended with an error" },
+            ended_at,
         );
+        if let Err(e) = app.activity.finish(id) {
+            eprintln!("agent {id}: could not close activity log: {}", e.1);
+        }
         let mut last_error = None;
         while let Err(e) = app.turn_ended(id, pid, ok, exit_error.as_deref()) {
             if last_error.as_deref() != Some(e.1.as_str()) {
@@ -788,7 +815,7 @@ fn last_line(path: &PathBuf, from: u64) -> Option<String> {
     Some(line.chars().take(300).collect())
 }
 
-fn apply(app: &Arc<App>, id: i64, harness: &str, asked: &str, ev: Event, at: &str) {
+fn apply(app: &Arc<App>, id: i64, harness: &str, asked: &str, ev: Event) {
     let r = match ev {
         Event::Session(s) => app.set_session(id, &s),
         Event::Tokens(usage) => app.record_tokens(id, usage),
@@ -798,91 +825,13 @@ fn apply(app: &Arc<App>, id: i64, harness: &str, asked: &str, ev: Event, at: &st
             used_pct,
             resets_at,
         } => app.record_usage(harness, &win, used_pct, resets_at),
-        Event::Failed(reason) => {
-            append_entry(&log_path(app, id, "txt"), at, "error", &reason.message);
-            app.fail_turn_detail(id, reason)
-        }
-        Event::Diagnostic(reason) => {
-            append_entry(
-                &log_path(app, id, "txt"),
-                at,
-                "message",
-                &format!("notice: {}", reason.message),
-            );
-            app.diagnose_turn_detail(id, reason)
-        }
+        Event::Failed(reason) => app.fail_turn_detail(id, reason),
+        Event::Diagnostic(reason) => app.diagnose_turn_detail(id, reason),
         Event::TurnCompleted => app.complete_turn(id),
-        Event::ModelSwitched(reason) => {
-            append_entry(&log_path(app, id, "txt"), at, "error", &reason);
-            app.fail_and_stop(id, &reason)
-        }
+        Event::ModelSwitched(reason) => app.fail_and_stop(id, &reason),
         Event::LimitHit(text) => app.limit_hit(id, &text),
         Event::WindowLimitHit { win, text } => app.window_limit_hit(id, &win, &text),
         Event::Model(m) => app.check_model(id, asked, &m),
-        Event::Text(t) => {
-            append_entry(&log_path(app, id, "txt"), at, "message", &t);
-            Ok(())
-        }
-        Event::Tool(t) => {
-            append_entry(&log_path(app, id, "txt"), at, "tool", &t);
-            Ok(())
-        }
-        Event::Activity {
-            id: native_id,
-            kind,
-            phase,
-            text,
-        } => {
-            let activity = {
-                let mut st = app.lock();
-                st.procs.get_mut(&id).and_then(|worker| {
-                    if phase == "completed" {
-                        let previous = worker.progress.get(&native_id);
-                        if previous.is_some_and(|(_, phase, _)| phase == "completed")
-                            || previous.is_none() && kind == "block"
-                        {
-                            None
-                        } else {
-                            let (previous_kind, _, previous_text) = previous
-                                .cloned()
-                                .unwrap_or_else(|| (kind.clone(), String::new(), String::new()));
-                            let kind = if kind == "block" { previous_kind } else { kind };
-                            let text = if text.is_empty() { previous_text } else { text };
-                            worker.progress.insert(
-                                native_id.clone(),
-                                (kind.clone(), phase.clone(), text.clone()),
-                            );
-                            Some((kind, text))
-                        }
-                    } else {
-                        let next = (kind.clone(), phase.clone(), text.clone());
-                        if worker.progress.get(&native_id) == Some(&next) {
-                            None
-                        } else {
-                            worker.progress.insert(native_id.clone(), next);
-                            Some((kind, text))
-                        }
-                    }
-                })
-            };
-            let Some((kind, text)) = activity else {
-                return;
-            };
-            let kind = match (kind.as_str(), phase.as_str()) {
-                ("thinking", "started") => "thinking-start",
-                ("thinking", "completed") => "thinking-end",
-                (_, "started") => "tool-start",
-                (_, "completed") => "tool-end",
-                _ => "progress",
-            };
-            append_entry(
-                &log_path(app, id, "txt"),
-                at,
-                kind,
-                &format!("{text} [{native_id}]"),
-            );
-            Ok(())
-        }
     };
     if let Err(e) = r {
         eprintln!("agent {id}: {}", e.1);
@@ -902,8 +851,12 @@ fn follow_side_file(
 ) {
     let (mut path, mut pos) = initial.map_or((None, 0), |(p, pos)| (Some(p), pos));
     let mut partial = Vec::new();
+    let mut backup_at = None;
+    let mut backup_error = String::new();
+    let project_path = app.lock().project(1).ok().map(|(_, path)| path);
     'follow: loop {
         let finished = done.load(Ordering::SeqCst);
+        flush_capture(app, id);
         let current = match current_session(app, id) {
             Ok(session) => session,
             Err(error) => {
@@ -920,6 +873,7 @@ fn follow_side_file(
             path = None;
             pos = 0;
             partial.clear();
+            backup_at = None;
         }
         if path.is_none() {
             path = session
@@ -966,6 +920,28 @@ fn follow_side_file(
                 }
             }
         }
+        if let (Some(session), Some(project)) = (session.as_deref(), project_path.as_deref())
+            && (finished
+                || backup_at.is_none_or(|at: Instant| at.elapsed() >= Duration::from_secs(30)))
+        {
+            backup_at = Some(Instant::now());
+            match crate::native_backup::capture_session(
+                &app.home,
+                id,
+                harness,
+                session,
+                project,
+                path.as_deref(),
+                finished,
+            ) {
+                Ok(()) => backup_error.clear(),
+                Err(e) if e.to_string() != backup_error => {
+                    backup_error = e.to_string();
+                    eprintln!("agent {id}: native backup: {e}");
+                }
+                Err(_) => {}
+            }
+        }
         if finished {
             return;
         }
@@ -996,16 +972,28 @@ fn apply_side_line(
     if current_session(app, id)?.as_deref() != Some(session) {
         return Ok(false);
     }
-    let at = capture_time();
-    for ev in harness::parse_line(harness, line) {
-        if !matches!(ev, Event::Text(_) | Event::Tool(_) | Event::Session(_)) {
+    let events = harness::parse_line(harness, line);
+    if events.iter().any(|e| {
+        matches!(
+            e,
+            Event::Diagnostic(_)
+                | Event::ModelSwitched(_)
+                | Event::Failed(_)
+                | Event::WindowLimitHit { .. }
+                | Event::LimitHit(_)
+        )
+    }) {
+        capture(app, id, activity::SIDE, line, crate::app::now());
+    }
+    for ev in events {
+        if !matches!(ev, Event::Session(_)) {
             let asked = app
                 .lock()
                 .procs
                 .get(&id)
                 .map(|p| p.model.clone())
                 .unwrap_or_default();
-            apply(app, id, harness, &asked, ev, &at);
+            apply(app, id, harness, &asked, ev);
         }
     }
     Ok(true)
@@ -1018,72 +1006,37 @@ mod tests {
     use std::sync::Mutex;
 
     #[test]
-    fn readable_entries_preserve_multiline_text_with_one_utc_prefix() {
-        let home = std::env::temp_dir().join(format!("acom-log-test-{}", harness::new_uuid()));
-        std::fs::create_dir_all(&home).unwrap();
-        let path = home.join("output.txt");
-        append_entry(
-            &path,
-            "2026-10-15T12:34:56Z",
-            "message",
-            "first line\nsecond line ☃",
-        );
-        assert_eq!(
-            std::fs::read_to_string(&path).unwrap(),
-            "[2026-10-15T12:34:56Z] [message] first line\nsecond line ☃\n"
-        );
-        std::fs::remove_dir_all(home).unwrap();
-    }
-
-    #[test]
-    fn stdout_keeps_raw_lines_once_and_types_entries_at_capture_time() {
+    fn captured_activity_preserves_diagnostics_and_classifies_new_events() {
         let app = test_app(0);
         std::fs::create_dir_all(app.home.join("logs")).unwrap();
-        let lines = [
-            r#"{"timestamp":"2000-01-01T00:00:00Z","type":"assistant","message":{"content":[{"type":"text","text":"Bash: explanation, not a tool"},{"type":"tool_use","name":"Bash","input":{"command":"pwd"}}]}}"#,
-            r#"{"type":"item.completed","item":{"type":"agent_message","text":"shell: also a message"}}"#,
-            r#"{"type":"item.completed","item":{"type":"command_execution","command":"pwd"}}"#,
+        stdout_line(
+            &app,
+            1,
+            "codex",
+            "test",
             r#"{"type":"error","message":"captured failure"}"#,
-            r#"{"type":"unknown","text":"raw only"}"#,
-        ];
-        let before = now();
-        for (index, line) in lines.iter().enumerate() {
-            stdout_line(
-                &app,
-                1,
-                if index == 0 { "claude" } else { "codex" },
-                "gpt-6-sol",
-                line,
-            );
-        }
-        let after = now();
-        assert_eq!(
-            std::fs::read_to_string(log_path(&app, 1, "jsonl")).unwrap(),
-            format!("{}\n", lines.join("\n"))
         );
-        let output = std::fs::read_to_string(log_path(&app, 1, "txt")).unwrap();
-        let expected = [
-            "[message] Bash: explanation, not a tool",
-            "[tool] Bash: pwd",
-            "[message] shell: also a message",
-            "[tool] shell: pwd",
-            "[message] notice: captured failure",
-        ];
-        assert_eq!(output.lines().count(), expected.len());
-        for (line, expected) in output.lines().zip(expected) {
-            let (at, text) = line.strip_prefix('[').unwrap().split_once("] ").unwrap();
-            assert_eq!(at.len(), 20);
-            assert!(at.ends_with('Z'));
-            let captured = DateTime::parse_from_rfc3339(at).unwrap().timestamp();
-            assert!(captured >= before && captured <= after);
-            assert_eq!(text, expected);
-        }
+        stdout_line(
+            &app,
+            1,
+            "codex",
+            "test",
+            r#"{"type":"future.feature","text":"raw only"}"#,
+        );
+        flush_capture(&app, 1);
+        let path = activity::path(&app.home, 1);
+        let page = activity::page(&path, None, None, 40, 16000, false, None).unwrap();
+        assert_eq!(page["items"][0]["title"], "captured failure");
+        assert_eq!(page["items"][1]["kind"], "unknown");
+        assert!(
+            activity::coverage(&path)
+                .unwrap()
+                .to_string()
+                .contains("future.feature")
+        );
         assert_eq!(
-            app.lock().procs[&1]
-                .diagnostic
-                .as_ref()
-                .map(|failure| failure.message.as_str()),
-            Some("captured failure")
+            app.lock().procs[&1].diagnostic.as_ref().unwrap().message,
+            "captured failure"
         );
         std::fs::remove_dir_all(&app.home).unwrap();
     }
@@ -1192,29 +1145,31 @@ mod tests {
             "123"
         );
         assert_eq!(st.used_pct("codex").unwrap(), Some(98.0));
-        let output = std::fs::read_to_string(log_path(&app, 1, "txt")).unwrap();
-        assert_eq!(output.matches("[turn-start] turn 1 started").count(), 1);
+        let output = activity::page(
+            &activity::path(&app.home, 1),
+            None,
+            None,
+            100,
+            16000,
+            false,
+            None,
+        )
+        .unwrap();
+        let titles = output["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["title"].as_str().unwrap())
+            .collect::<Vec<_>>();
         assert_eq!(
-            output.matches("[message] current stdout message").count(),
-            1
-        );
-        assert_eq!(
-            output.matches("[tool] shell: current stdout tool").count(),
-            1
-        );
-        assert_eq!(output.matches("[turn-end] turn 1 ended").count(), 1);
-        assert_eq!(output.lines().count(), 4);
-        assert!(!output.contains("old text"));
-        assert!(!output.contains("old tool"));
-        for line in output.lines() {
-            let at = line.strip_prefix('[').unwrap().split_once(']').unwrap().0;
-            assert_eq!(at.len(), 20);
-            assert!(at.ends_with('Z'));
-            chrono::DateTime::parse_from_rfc3339(at).unwrap();
-        }
-        assert_eq!(
-            std::fs::read_to_string(log_path(&app, 1, "jsonl")).unwrap(),
-            format!("{session}\n{text}\n{tool}\n{tokens}\n")
+            titles,
+            [
+                "Turn 1 started",
+                "current stdout message",
+                "shell: current stdout tool",
+                "Provider reply finished",
+                "Turn 1 ended"
+            ]
         );
     }
 
@@ -1235,7 +1190,6 @@ mod tests {
                     failure: None,
                     diagnostic: None,
                     completed: false,
-                    progress: Default::default(),
                 },
             );
         }
@@ -1583,7 +1537,6 @@ mod tests {
                     failure: None,
                     diagnostic: None,
                     completed: false,
-                    progress: std::collections::HashMap::new(),
                 },
             );
         }
@@ -1659,14 +1612,7 @@ mod tests {
     fn structured_failure_is_retained_without_ending_the_worker() {
         let app = test_app(0);
         for reason in ["stream disconnected", "duplicate failure"] {
-            apply(
-                &app,
-                1,
-                "codex",
-                "gpt-6-sol",
-                Event::Failed(reason.into()),
-                &capture_time(),
-            );
+            apply(&app, 1, "codex", "gpt-6-sol", Event::Failed(reason.into()));
         }
         let st = app.lock();
         let worker = st.procs.get(&1).unwrap();
@@ -1695,7 +1641,7 @@ mod tests {
             let app = test_app(0);
             for line in lines {
                 for ev in harness::parse_line("codex", line) {
-                    apply(&app, 1, "codex", "gpt-6-sol", ev, &capture_time());
+                    apply(&app, 1, "codex", "gpt-6-sol", ev);
                 }
             }
             let st = app.lock();
@@ -1714,7 +1660,7 @@ mod tests {
             r#"{"type":"turn.failed","error":{"message":"terminal synthetic failure"}}"#,
         ] {
             for ev in harness::parse_line("codex", line) {
-                apply(&app, 1, "codex", "gpt-6-sol", ev, &capture_time());
+                apply(&app, 1, "codex", "gpt-6-sol", ev);
             }
         }
         assert_eq!(
@@ -1731,7 +1677,7 @@ mod tests {
         let app = test_app(0);
         let warning = r#"{"type":"item.completed","item":{"id":"item_0","type":"error","message":"`--dangerously-bypass-hook-trust` is enabled. Enabled hooks may run without review for this invocation."}}"#;
         for ev in harness::parse_line("codex", warning) {
-            apply(&app, 1, "codex", "gpt-6-sol", ev, &capture_time());
+            apply(&app, 1, "codex", "gpt-6-sol", ev);
         }
         assert!(app.lock().procs[&1].failure.is_none());
         for line in [
@@ -1739,7 +1685,7 @@ mod tests {
             r#"{"type":"turn.failed","error":{"message":"actual request rejected"}}"#,
         ] {
             for ev in harness::parse_line("codex", line) {
-                apply(&app, 1, "codex", "gpt-6-sol", ev, &capture_time());
+                apply(&app, 1, "codex", "gpt-6-sol", ev);
             }
         }
         assert_eq!(

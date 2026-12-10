@@ -132,8 +132,8 @@ test('recovered stdout and side-file diagnostics do not fail or retry a successf
   assert.equal(agent.state, 'idle'); assert.equal(agent.problem, null); assert.equal(agent.retry, null);
   assert.deepEqual(await f.failures(id), []);
   await delay(2200); assert.equal(f.runs(id).length, 1, 'reconnect diagnostics do not trigger configured recovery');
-  const log = (await f.api('GET', `/agents/${id}/log`)).text;
-  assert.ok(log.includes(diagnostic), 'recoverable diagnostics remain inspectable');
+  const log = (await f.api('GET', `/agents/${id}/log`)).items;
+  assert.ok(log.some(row => row.title.includes(diagnostic)), 'recoverable diagnostics remain inspectable');
 }));
 
 test('terminal cause wins over diagnostics in agent details, activity, history and automatic recovery', async () => fixture(async f => {

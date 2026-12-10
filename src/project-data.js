@@ -42,14 +42,14 @@
     const button=(box,label,run)=>{const input=node('button',label);input.type='button';input.addEventListener('click',run);box.append(input);return input;};
     const note=(box,text)=>box.append(node('p',text));
     const exportBox=group('Export a project snapshot');
-    note(exportBox,'The archive contains private core data and effective settings. It never overwrites an existing file. Logs and native conversation copies are optional.');
-    const destination=field(exportBox,'Archive destination');destination.placeholder='/absolute/path/project.tar';
+    note(exportBox,'The archive contains private core data and effective settings. It never overwrites an existing file. Use .tar.zst for a compressed archive or .tar for an uncompressed one. Activity and native backups are optional.');
+    const destination=field(exportBox,'Archive destination');destination.placeholder='/absolute/path/project.tar.zst';
     const logs=field(exportBox,'Include output logs','checkbox'),native=field(exportBox,'Include native conversation copies','checkbox');
     const exportButton=button(exportBox,'Export snapshot',exportProject);
     const cleanupBox=group('Clean captured files');
     note(cleanupBox,'Pause active agents and wait for their tools to stop first. Core accounting, messages, delivery state and metric history are not removed. Native copies means files inside acom, not provider histories elsewhere.');
     const categoryLabel=node('label','Captured files '),category=node('select');category.setAttribute('aria-label','Captured files');
-    for(const [value,label]of [['logs','Output logs'],['native','Imported native conversation copies']]){const item=node('option',label);item.value=value;category.append(item);}categoryLabel.append(category);cleanupBox.append(categoryLabel);
+    for(const [value,label]of [['logs','Output logs'],['native','Native session backups']]){const item=node('option',label);item.value=value;category.append(item);}categoryLabel.append(category);cleanupBox.append(categoryLabel);
     const permanent=field(cleanupBox,'Delete permanently instead of moving to trash','checkbox');
     button(cleanupBox,'Preview cleanup',previewCleanup);
     const cleanupPreview=node('p');cleanupPreview.setAttribute('role','status');cleanupBox.append(cleanupPreview);

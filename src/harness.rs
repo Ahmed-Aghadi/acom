@@ -143,17 +143,6 @@ pub enum Event {
         used_pct: f64,
         resets_at: Option<i64>,
     },
-    /// A short readable line for the agent's activity view.
-    Text(String),
-    /// A tool action, separate from ordinary assistant text.
-    Tool(String),
-    /// Explicit native progress, without retaining hidden reasoning content.
-    Activity {
-        id: String,
-        kind: String,
-        phase: String,
-        text: String,
-    },
     /// A provisional harness error; completion can resolve it without a crash.
     Diagnostic(Failure),
     /// An explicit successful native turn completion, not merely a process exit.
@@ -224,7 +213,7 @@ pub fn history_file(harness: &str, session: &str) -> Option<PathBuf> {
     let home = std::env::var_os("CLAUDE_CONFIG_DIR")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".claude")))?;
-    find_session(&home.join("projects"), session, 2)
+    find_session(&home.join("projects"), session, 2, false)
 }
 
 /// What `acom hook` prints so the text lands in the agent's context.
@@ -261,12 +250,6 @@ fn short(s: &str, n: usize) -> String {
     } else {
         format!("{}…", s.chars().take(n).collect::<String>())
     }
-}
-
-fn native_id(value: &Value) -> Option<&str> {
-    value
-        .as_str()
-        .filter(|id| !id.is_empty() && id.len() <= 256)
 }
 
 fn quote(p: &Path) -> String {
@@ -443,25 +426,6 @@ fn claude_events(v: &Value) -> Vec<Event> {
         },
         "stream_event" if v["parent_tool_use_id"].is_null() => {
             let event = &v["event"];
-            if let Some(index) = event["index"].as_u64() {
-                match event["type"].as_str() {
-                    Some("content_block_start") if event["content_block"]["type"] == "thinking" => {
-                        out.push(Event::Activity {
-                            id: format!("claude:block:{index}"),
-                            kind: "thinking".into(),
-                            phase: "started".into(),
-                            text: "Thinking".into(),
-                        });
-                    }
-                    Some("content_block_stop") => out.push(Event::Activity {
-                        id: format!("claude:block:{index}"),
-                        kind: "block".into(),
-                        phase: "completed".into(),
-                        text: String::new(),
-                    }),
-                    _ => {}
-                }
-            }
             let usage = match event["type"].as_str() {
                 Some("message_start") => event["message"]["id"]
                     .as_str()
@@ -510,53 +474,6 @@ fn claude_events(v: &Value) -> Vec<Event> {
                     TokenSource::ClaudeMessage(id.into()),
                     false,
                 ));
-            }
-            for b in v["message"]["content"].as_array().into_iter().flatten() {
-                match b["type"].as_str() {
-                    Some("text") => {
-                        out.push(Event::Text(short(b["text"].as_str().unwrap_or(""), 300)))
-                    }
-                    Some("tool_use") => {
-                        let input = &b["input"];
-                        let what = input["command"]
-                            .as_str()
-                            .or(input["file_path"].as_str())
-                            .or(input["pattern"].as_str());
-                        let name = b["name"].as_str().unwrap_or("tool");
-                        let text = match what {
-                            Some(w) => format!("{name}: {}", short(w, 200)),
-                            None => name.to_string(),
-                        };
-                        out.push(match native_id(&b["id"]) {
-                            Some(id) => Event::Activity {
-                                id: format!("claude:tool:{id}"),
-                                kind: "tool".into(),
-                                phase: "started".into(),
-                                text,
-                            },
-                            None => Event::Tool(text),
-                        });
-                    }
-                    _ => {}
-                }
-            }
-        }
-        "user" if v["parent_tool_use_id"].is_null() => {
-            for block in v["message"]["content"].as_array().into_iter().flatten() {
-                if block["type"] == "tool_result"
-                    && let Some(id) = native_id(&block["tool_use_id"])
-                {
-                    out.push(Event::Activity {
-                        id: format!("claude:tool:{id}"),
-                        kind: "tool".into(),
-                        phase: "completed".into(),
-                        text: if block["is_error"] == true {
-                            "Tool returned an error".into()
-                        } else {
-                            "Tool completed".into()
-                        },
-                    });
-                }
             }
         }
         // Reconcile this invocation, never add its totals to its live snapshots.
@@ -875,67 +792,6 @@ fn codex_events(v: &Value) -> Vec<Event> {
             .into_iter()
             .chain([Event::TurnCompleted])
             .collect(),
-        "item.started" | "item.updated" | "item.completed" => {
-            let item = &v["item"];
-            let phase = match v["type"].as_str() {
-                Some("item.started") => "started",
-                Some("item.updated") => "updated",
-                _ => "completed",
-            };
-            if let Some(id) = native_id(&item["id"]) {
-                let kind = item["type"].as_str().unwrap_or("");
-                let text = match kind {
-                    "command_execution" => item["command"]
-                        .as_str()
-                        .map(|command| format!("shell: {}", short(command, 200))),
-                    "mcp_tool_call" => item["tool"]
-                        .as_str()
-                        .map(|tool| format!("MCP: {}", short(tool, 200))),
-                    "web_search" => Some(match item["query"].as_str() {
-                        Some(query) => format!("search: {}", short(query, 200)),
-                        None => "Web search".into(),
-                    }),
-                    "file_change" => Some("Changed files".into()),
-                    "reasoning" if phase != "updated" => Some("Thinking".into()),
-                    _ => None,
-                };
-                if let Some(text) = text {
-                    return vec![Event::Activity {
-                        id: format!("codex:item:{id}"),
-                        kind: if kind == "reasoning" {
-                            "thinking".into()
-                        } else {
-                            "tool".into()
-                        },
-                        phase: phase.into(),
-                        text,
-                    }];
-                }
-            }
-            if phase != "completed" {
-                return vec![];
-            }
-            let event = match item["type"].as_str().unwrap_or("") {
-                "agent_message" => item["text"].as_str().map(|s| Event::Text(short(s, 300))),
-                "command_execution" => item["command"]
-                    .as_str()
-                    .map(|s| Event::Tool(format!("shell: {}", short(s, 200)))),
-                "mcp_tool_call" => item["tool"]
-                    .as_str()
-                    .map(|s| Event::Tool(format!("MCP: {s}"))),
-                "web_search" => item["query"]
-                    .as_str()
-                    .map(|s| Event::Tool(format!("search: {}", short(s, 200)))),
-                "file_change" => Some(Event::Tool("changed files".to_string())),
-                // Item-level warnings (including hook trust) are notices, not
-                // provisional turn errors or terminal failures.
-                "error" => item["message"]
-                    .as_str()
-                    .map(|s| Event::Text(format!("notice: {}", short(s, 300)))),
-                _ => None,
-            };
-            event.into_iter().collect()
-        }
         // Persisted rollout events. Current Codex writes context and rate-limit
         // data here, but does not include them in the --json stdout stream.
         "event_msg" if v["payload"]["type"] == "token_count" => {
@@ -982,27 +838,53 @@ fn codex_side_file(session: &str) -> Option<PathBuf> {
     let home = std::env::var_os("CODEX_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".codex")))?;
-    find_session(&home.join("sessions"), session, 4)
+    find_session(&home.join("sessions"), session, 4, true)
 }
 
-fn find_session(dir: &Path, session: &str, depth: usize) -> Option<PathBuf> {
+pub fn native_filename(name: &str, session: &str, codex: bool) -> bool {
+    if session.is_empty() {
+        return false;
+    }
+    let Some(stem) = name.strip_suffix(".jsonl") else {
+        return false;
+    };
+    if !codex {
+        return stem == session;
+    }
+    let Some(rollout) = stem.strip_prefix("rollout-") else {
+        return false;
+    };
+    rollout == session
+        || rollout
+            .strip_suffix(session)
+            .and_then(|p| p.strip_suffix('-'))
+            .is_some_and(|prefix| {
+                prefix.len() >= 19
+                    && prefix.contains('T')
+                    && prefix
+                        .bytes()
+                        .all(|c| c.is_ascii_digit() || b"T:-+.Z".contains(&c))
+            })
+}
+
+fn find_session(dir: &Path, session: &str, depth: usize, codex: bool) -> Option<PathBuf> {
     if depth == 0 {
         return None;
     }
-    let entries = std::fs::read_dir(dir).ok()?;
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_file()
-            && path.extension().and_then(|x| x.to_str()) == Some("jsonl")
-            && path
+    for entry in std::fs::read_dir(dir).ok()?.flatten() {
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        if kind.is_file()
+            && entry
                 .file_name()
-                .and_then(|x| x.to_str())
-                .is_some_and(|name| name.contains(session))
+                .to_str()
+                .is_some_and(|name| native_filename(name, session, codex))
         {
-            return Some(path);
+            return Some(entry.path());
         }
-        if path.is_dir()
-            && let Some(found) = find_session(&path, session, depth - 1)
+        if kind.is_dir()
+            && let Some(found) = find_session(&entry.path(), session, depth - 1, codex)
         {
             return Some(found);
         }
@@ -1032,14 +914,29 @@ mod tests {
         std::fs::write(&rollout, "{}").unwrap();
         std::fs::write(&transcript, "{}").unwrap();
         assert_eq!(
-            find_session(&root.join("sessions"), &session, 4),
+            find_session(&root.join("sessions"), &session, 4, true),
             Some(rollout)
         );
         assert_eq!(
-            find_session(&root.join("projects"), &session, 2),
-            Some(transcript)
+            find_session(&root.join("projects"), &session, 2, false),
+            Some(transcript.clone())
         );
-        assert_eq!(find_session(&root, &new_uuid(), 4), None);
+        assert_eq!(find_session(&root, &session[..8], 4, true), None);
+        std::fs::write(claude.join(format!("{session}.orphaned-old.jsonl")), "{}").unwrap();
+        assert_eq!(
+            find_session(&root.join("projects"), &session, 2, false),
+            Some(transcript.clone())
+        );
+        std::fs::remove_file(&transcript).unwrap();
+        let external = root.join("external");
+        std::fs::create_dir(&external).unwrap();
+        std::fs::write(external.join(format!("{session}.jsonl")), "{}").unwrap();
+        std::os::unix::fs::symlink(external, root.join("projects/link")).unwrap();
+        assert_eq!(
+            find_session(&root.join("projects"), &session, 2, false),
+            None
+        );
+        assert_eq!(find_session(&root, &new_uuid(), 4, true), None);
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -1532,52 +1429,6 @@ mod tests {
     }
 
     #[test]
-    fn tool_actions_are_typed_from_the_event_not_the_message_prefix() {
-        let events = parse_line(
-            "claude",
-            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Bash: this is an explanation"},{"type":"tool_use","name":"Bash","input":{"command":"pwd"}}]}}"#,
-        );
-        assert!(
-            matches!(events.as_slice(), [Event::Text(text),Event::Tool(tool)] if text == "Bash: this is an explanation" && tool == "Bash: pwd")
-        );
-        for (item, expected) in [
-            (
-                json!({"type":"command_execution","command":"pwd"}),
-                "shell: pwd",
-            ),
-            (
-                json!({"type":"mcp_tool_call","tool":"read_resource"}),
-                "MCP: read_resource",
-            ),
-            (
-                json!({"type":"web_search","query":"parser"}),
-                "search: parser",
-            ),
-            (json!({"type":"file_change"}), "changed files"),
-        ] {
-            let events = parse_line(
-                "codex",
-                &json!({"type":"item.completed","item":item}).to_string(),
-            );
-            assert!(matches!(events.as_slice(), [Event::Tool(text)] if text == expected));
-        }
-        let events = parse_line(
-            "codex",
-            r#"{"type":"item.completed","item":{"type":"agent_message","text":"shell: this is an explanation"}}"#,
-        );
-        assert!(
-            matches!(events.as_slice(), [Event::Text(text)] if text == "shell: this is an explanation")
-        );
-        assert!(
-            parse_line(
-                "codex",
-                r#"{"type":"item.started","item":{"type":"command_execution","command":"pwd"}}"#
-            )
-            .is_empty()
-        );
-    }
-
-    #[test]
     fn codex_rollout_has_context_and_rate_limits() {
         let line = r#"{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":100,"cached_input_tokens":40,"cache_write_input_tokens":0,"output_tokens":9},"last_token_usage":{"total_tokens":71}},"rate_limits":{"primary":{"used_percent":12.5,"window_minutes":300,"resets_at":123},"secondary":null}}}"#;
         let ev = parse_line("codex", line);
@@ -1890,10 +1741,7 @@ mod tests {
             "the safeguards flagged this request",
         ] {
             let line = json!({"type":"item.completed","item":{"id":"item_0","type":"error","message":message}}).to_string();
-            let events = parse_line("codex", &line);
-            assert!(
-                matches!(events.as_slice(), [Event::Text(text)] if text == &format!("notice: {message}"))
-            );
+            assert!(parse_line("codex", &line).is_empty());
         }
     }
 
@@ -2015,61 +1863,5 @@ mod tests {
         assert!(
             matches!(events.as_slice(), [Event::Failed(failure)] if failure.kind==FailureKind::Unknown && failure.code.as_deref()==Some("error_during_execution") && failure.source.as_deref()==Some("claude.result"))
         );
-    }
-
-    #[test]
-    fn progress_uses_native_lifecycle_without_revealing_reasoning_or_tool_output() {
-        for (phase, kind) in [
-            ("started", "tool"),
-            ("updated", "tool"),
-            ("completed", "tool"),
-        ] {
-            let events = parse_line("codex", &json!({"type":format!("item.{phase}"),"item":{"id":"command-1","type":"command_execution","command":"pwd","aggregated_output":"do not copy tool output"}}).to_string());
-            assert!(
-                matches!(events.as_slice(), [Event::Activity{id,kind:actual,phase:actual_phase,text}] if id=="codex:item:command-1" && actual==kind && actual_phase==phase && text=="shell: pwd")
-            );
-        }
-        for phase in ["started", "completed"] {
-            let events = parse_line("codex", &json!({"type":format!("item.{phase}"),"item":{"id":"reasoning-1","type":"reasoning","text":"do not copy reasoning","summary":["do not copy reasoning"]}}).to_string());
-            assert!(
-                matches!(events.as_slice(), [Event::Activity{id,kind,phase:actual,text}] if id=="codex:item:reasoning-1" && kind=="thinking" && actual==phase && text=="Thinking")
-            );
-        }
-        assert!(parse_line("codex", r#"{"type":"item.updated","item":{"id":"reasoning-1","type":"reasoning","text":"do not copy reasoning"}}"#).is_empty());
-        let events = parse_line(
-            "claude",
-            r#"{"type":"stream_event","event":{"type":"content_block_start","index":2,"content_block":{"type":"thinking","thinking":"do not copy reasoning"}}}"#,
-        );
-        assert!(
-            matches!(events.as_slice(), [Event::Activity{id,kind,phase,text}] if id=="claude:block:2" && kind=="thinking" && phase=="started" && text=="Thinking")
-        );
-        let events = parse_line(
-            "claude",
-            r#"{"type":"stream_event","event":{"type":"content_block_stop","index":2}}"#,
-        );
-        assert!(
-            matches!(events.as_slice(), [Event::Activity{id,kind,phase,text}] if id=="claude:block:2" && kind=="block" && phase=="completed" && text.is_empty())
-        );
-        let events = parse_line(
-            "claude",
-            r#"{"type":"assistant","message":{"content":[{"id":"tool-1","type":"tool_use","name":"Bash","input":{"command":"pwd"}}]}}"#,
-        );
-        assert!(
-            matches!(events.as_slice(), [Event::Activity{id,kind,phase,text}] if id=="claude:tool:tool-1" && kind=="tool" && phase=="started" && text=="Bash: pwd")
-        );
-        let events = parse_line(
-            "claude",
-            r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tool-1","is_error":true,"content":"do not copy tool output"}]}}"#,
-        );
-        assert!(
-            matches!(events.as_slice(), [Event::Activity{id,kind,phase,text}] if id=="claude:tool:tool-1" && kind=="tool" && phase=="completed" && text=="Tool returned an error")
-        );
-        for line in [
-            r#"{"type":"stream_event","event":{"type":"content_block_delta","index":2,"delta":{"type":"thinking_delta","thinking":"do not copy reasoning"}}}"#,
-            r#"{"type":"stream_event","parent_tool_use_id":"nested","event":{"type":"content_block_start","index":2,"content_block":{"type":"thinking"}}}"#,
-            r#"{"type":"user","message":{"content":[{"type":"text","text":"quoted tool_result example"}]}}"#,
-        ] {
-            assert!(parse_line("claude", line).is_empty(), "{line}");
-        }
     }
 }

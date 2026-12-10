@@ -1710,7 +1710,7 @@ mod tests {
             409
         );
         let engine = f.ws.lookup(id).unwrap();
-        std::fs::write(engine.home.join("logs/1.txt"), b"Synthetic output").unwrap();
+        std::fs::write(engine.home.join("logs/1.err"), b"Synthetic output").unwrap();
         let cleanup = format!("/projects/{id}/cleanup");
         let preview = f
             .request(
@@ -1721,7 +1721,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(preview["files"], 1);
-        assert!(engine.home.join("logs/1.txt").exists());
+        assert!(engine.home.join("logs/1.err").exists());
         assert!(
             f.request(
                 "POST",
@@ -1749,7 +1749,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(removed["deleted"], true);
-        assert!(!engine.home.join("logs/1.txt").exists());
+        assert!(!engine.home.join("logs/1.err").exists());
         assert_eq!(engine.agent_view(1).unwrap()["state"], "closed");
         assert_eq!(
             engine

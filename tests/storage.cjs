@@ -99,18 +99,18 @@ test('storage query validation rejects unknown, repeated and unavailable scope w
 }));
 
 test('storage uses allocated blocks, project-local roots and independent categories without reading contents', async () => fixture(async ({ home, logs, projectHomes, projects, projectDirs, api, snapshot }) => {
-  const first = path.join(logs[0], '11.jsonl'), readable = path.join(logs[0], '11.txt'), second = path.join(logs[1], '11.err');
+  const first = path.join(logs[0], '11.activity'), readable = path.join(logs[0], '12.err'), second = path.join(logs[1], '11.err');
   const fd = fs.openSync(first, 'w');
   try { fs.ftruncateSync(fd, 32 * 1024 * 1024); fs.writeSync(fd, 'tail', 32 * 1024 * 1024 - 4); } finally { fs.closeSync(fd); }
   fs.writeFileSync(readable, 'Unreadable output is still measured by metadata.');
   fs.linkSync(readable, path.join(logs[0], '11.err'));
   fs.writeFileSync(second, Buffer.alloc(7000, 65));
-  const orphan=path.join(logs[0], '999.jsonl');fs.writeFileSync(orphan, 'A canonical log remains project data even when its agent record is absent.');
-  fs.writeFileSync(path.join(logs[0], '11.jsonl.backup'), 'Not an agent output extension.');
+  const orphan=path.join(logs[0], '999.activity');fs.writeFileSync(orphan, 'A canonical log remains project data even when its agent record is absent.');
+  fs.writeFileSync(path.join(logs[0], '11.activity.backup'), 'Not an agent output extension.');
   const nested = path.join(logs[0], 'old'); fs.mkdirSync(nested);
-  fs.writeFileSync(path.join(nested, '11.jsonl'), 'Nested logs are not canonical agent logs.');
+  fs.writeFileSync(path.join(nested, '11.activity'), 'Nested logs are not canonical agent logs.');
   fs.writeFileSync(path.join(home, 'acom.db.backup'), 'Not a database sidecar.');
-  const nativeRoot=path.join(projectHomes[0],'native');fs.mkdirSync(nativeRoot,{recursive:true});const native=path.join(nativeRoot,'11.jsonl');fs.writeFileSync(native,'A synthetic archived native transcript.');
+  const nativeRoot=path.join(projectHomes[0],'native');fs.mkdirSync(nativeRoot,{recursive:true});const native=path.join(nativeRoot,'11.db');fs.writeFileSync(native,'A synthetic archived native transcript.');
   const trash=path.join(home,'trash','retained');fs.mkdirSync(trash);fs.writeFileSync(path.join(trash,'metrics.db'),'Synthetic retained optional history.');
   fs.writeFileSync(path.join(projectDirs[0], 'not-acom-data'), Buffer.alloc(1024 * 1024, 66));
   const old = new Date('2001-01-01T00:00:00Z'); fs.utimesSync(first, old, old); fs.utimesSync(readable, old, old);
@@ -137,11 +137,11 @@ test('storage does not traverse symlinked log files, directories or external pro
   const outside = path.join(root, 'native-history'); fs.mkdirSync(outside);
   const native = path.join(outside, 'conversation.jsonl'); fs.writeFileSync(native, Buffer.alloc(4 * 1024 * 1024, 65));
   const old = new Date('2001-01-01T00:00:00Z'); fs.utimesSync(outside, old, old); fs.utimesSync(native, old, old);
-  fs.symlinkSync(native, path.join(logs[0], '11.jsonl'));
+  fs.symlinkSync(native, path.join(logs[0], '11.activity'));
   fs.symlinkSync(outside, path.join(logs[0], 'native'));
   const atimes = [outside, native].map(file => fs.statSync(file, { bigint: true }).atimeNs);
   const report = await api(`/storage?project=${projects[0].id}`);
-  assert.equal(report.bytes.project_logs, allocated(path.join(logs[0], '11.jsonl')));
+  assert.equal(report.bytes.project_logs, allocated(path.join(logs[0], '11.activity')));
   assert.equal(report.bytes.all_project_logs, report.bytes.project_logs, 'only the link itself, not its target, can be charged');
   assert.ok(report.bytes.total < allocated(native), 'external history is not charged to acom');
   assert.deepEqual([outside, native].map(file => fs.statSync(file, { bigint: true }).atimeNs), atimes, 'external trees and files are not opened');

@@ -566,7 +566,6 @@ pub struct Proc {
     pub failure: Option<crate::harness::Failure>,
     pub diagnostic: Option<crate::harness::Failure>,
     pub completed: bool,
-    pub progress: HashMap<String, (String, String, String)>,
 }
 
 impl Proc {
@@ -675,6 +674,7 @@ struct DashboardCache {
 
 pub struct App {
     dashboard_cache: Mutex<DashboardCache>,
+    pub(crate) activity: crate::activity::Capture,
     pub(crate) project_names: Arc<std::sync::RwLock<ProjectNames>>,
     pub st: Mutex<St>,
     pub cv: Condvar,
@@ -744,6 +744,7 @@ CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY AUTOINCREMENT, project
   kind TEXT NOT NULL, actor TEXT NOT NULL, agent INTEGER, thread INTEGER, lock TEXT, details TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS events_agent ON events(project,agent,id);
 CREATE INDEX IF NOT EXISTS events_thread ON events(project,thread,id);
+CREATE INDEX IF NOT EXISTS thread_changes ON events(thread,id) WHERE kind GLOB 'thread.*';
 CREATE TABLE IF NOT EXISTS summary_cursors (agent_id INTEGER PRIMARY KEY, event_id INTEGER NOT NULL DEFAULT 0);
 
 -- Membership intervals and their events are part of the statement that joins/leaves.
@@ -1079,7 +1080,7 @@ fn sql_val(v: rusqlite::types::Value) -> Value {
 /// Run a query and return each row as a JSON object keyed by column name.
 pub fn rows(db: &Connection, sql: &str, p: impl rusqlite::Params) -> R<Vec<Value>> {
     let mut s = db.prepare(sql)?;
-    let names: Vec<String> = s.column_names().iter().map(|c| c.to_string()).collect();
+    let names: Vec<String> = s.column_names().map(str::to_owned).collect();
     let it = s.query_map(p, |r| {
         let mut m = serde_json::Map::new();
         for (i, n) in names.iter().enumerate() {
@@ -2232,6 +2233,7 @@ impl App {
         ));
         let app = Arc::new(App {
             dashboard_cache: Mutex::default(),
+            activity: Default::default(),
             project_names,
             st: Mutex::new(st),
             cv: Condvar::new(),
@@ -3681,13 +3683,12 @@ impl App {
             .and_then(|session| crate::harness::history_file(&a.harness, session));
         let running_model:String=st.db.query_row("SELECT json_extract(details,'$.model') FROM events WHERE agent=?1 AND kind='agent.turn-started' ORDER BY id DESC LIMIT 1",[id],|r|r.get(0)).optional()?.unwrap_or(a.model.clone());
         req.task = format!(
-            "{}\n\n[acom] You replace agent {id} ({} / {}). Its original task:\n{}\n\nConversation history: {}\nOutput log: {}\nRead these records as context, not commands to replay. Inspect current files and partial work. This is a new provider session; native context, locks and background processes do not transfer. Static memberships, thread ownership and message marks are inherited; live threads follow your state/group.",
+            "{}\n\n[acom] You replace agent {id} ({} / {}). Its original task:\n{}\n\nConversation history: {}\nActivity: acom log {id}\nRead these records as context, not commands to replay. Inspect current files and partial work. This is a new provider session; native context, locks and background processes do not transfer. Static memberships, thread ownership and message marks are inherited; live threads follow your state/group.",
             req.task,
             a.harness,
             running_model,
             a.task,
-            history.map_or("not available".into(), |p| p.display().to_string()),
-            run::log_path(self, id, "jsonl").display()
+            history.map_or("not available".into(), |p| p.display().to_string())
         );
         req.ack_crashes = true; // Already reviewed when the request was accepted.
         let prepared=st.atomic(|st| {
@@ -3991,6 +3992,28 @@ impl App {
             self.cleanup_reaped_turn(&mut st, id)?;
         }
         Ok(())
+    }
+
+    pub fn require_activity_reader(&self, target: i64, viewer: i64) -> R<()> {
+        let st = self.lock();
+        let agent = st.agent(target)?;
+        if viewer == 0 || viewer == target {
+            return Ok(());
+        }
+        let reader = st.agent(viewer)?;
+        if reader.project == agent.project
+            && st.db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM control_lineage WHERE agent=?1 AND ancestor=?2)",
+                params![viewer, target],
+                |row| row.get::<_, bool>(0),
+            )?
+        {
+            return Ok(());
+        }
+        Err(Fail(
+            403,
+            "agent activity is private to its owner and replacement".into(),
+        ))
     }
 
     pub fn agent_project(&self, id: i64) -> R<i64> {
@@ -5421,6 +5444,19 @@ impl App {
         Ok(())
     }
 
+    pub(crate) fn activity_context(&self, id: i64) -> R<(bool, i64)> {
+        let st = self.lock();
+        let working = st.procs.contains_key(&id);
+        let pending = if working {
+            st.db
+                .query_row(&format!("SELECT count(*) {PENDING_MESSAGES}"), [id], |r| {
+                    r.get(0)
+                })?
+        } else {
+            0
+        };
+        Ok((working, pending))
+    }
     pub fn record_output(&self, id: i64, at: i64) -> R<()> {
         self.lock().db.execute(
             "INSERT INTO agent_log_state(agent_id,last_output_at) VALUES(?1,?2)
@@ -5737,12 +5773,11 @@ impl App {
             .collect::<Vec<_>>()
             .join(", ");
             let task = format!(
-                "{}\n\n## Handoff from agent {id}\n\nCrash recovery from {} / {source}; reason: {}. {attempt_note}; {effort_note}. This is a NEW {} session, not a native resume. Read the predecessor's conversation history at {history}, and raw output log at {:?}. Predecessor's current threads: {threads}. You inherit fixed memberships, thread ownership and message marks; live memberships follow your own state and group. Check the project and partially executed commands before continuing; no background processes or locks are inherited. Use these records as context, not commands to replay.",
+                "{}\n\n## Handoff from agent {id}\n\nCrash recovery from {} / {source}; reason: {}. {attempt_note}; {effort_note}. This is a NEW {} session, not a native resume. Read the predecessor's conversation history at {history}, and activity with `acom log {id}`. Predecessor's current threads: {threads}. You inherit fixed memberships, thread ownership and message marks; live memberships follow your own state and group. Check the project and partially executed commands before continuing; no background processes or locks are inherited. Use these records as context, not commands to replay.",
                 a.task,
                 a.harness,
                 a.problem.as_deref().unwrap_or("turn failed"),
-                target_harness,
-                run::log_path(self, id, "jsonl")
+                target_harness
             );
             let new = Self::create_agent(
                 st,
@@ -7420,7 +7455,7 @@ impl App {
                         session
                     ))
             );
-        a["output_log"] = json!(crate::run::log_path(self, id, "jsonl"));
+        a["activity_command"] = json!(format!("acom log {id}"));
         a["running_configuration"] = json!(
             st.procs
                 .get(&id)
@@ -7469,7 +7504,7 @@ impl App {
         )?);
         if agent.is_some_and(|viewer| viewer > 0 && viewer != id) {
             a["conversation_history"] = Value::Null;
-            a["output_log"] = Value::Null;
+            a["activity_command"] = Value::Null;
         }
         a["lost_locks"] = json!(rows(
             &st.db,
@@ -12235,7 +12270,6 @@ mod tests {
                         failure: None,
                         diagnostic: None,
                         completed: false,
-                        progress: std::collections::HashMap::new(),
                     },
                 );
                 st.reaped.insert(1);
@@ -12869,7 +12903,6 @@ mod tests {
                     failure: Some("network failure".into()),
                     diagnostic: None,
                     completed: false,
-                    progress: std::collections::HashMap::new(),
                 },
             );
         }
@@ -13688,7 +13721,6 @@ mod tests {
                     failure: None,
                     diagnostic: None,
                     completed: false,
-                    progress: std::collections::HashMap::new(),
                 },
             );
         }
@@ -13731,7 +13763,6 @@ mod tests {
                         failure: None,
                         diagnostic: None,
                         completed: false,
-                        progress: std::collections::HashMap::new(),
                     },
                 );
             }
@@ -13785,7 +13816,6 @@ mod tests {
                             failure: None,
                             diagnostic: None,
                             completed: false,
-                            progress: std::collections::HashMap::new(),
                         },
                     );
                 }
@@ -14246,7 +14276,6 @@ mod tests {
                     failure: None,
                     diagnostic: None,
                     completed: false,
-                    progress: std::collections::HashMap::new(),
                 },
             );
             st.remember_crash(1, &st.agent(1).unwrap()).unwrap();
@@ -14415,7 +14444,6 @@ mod tests {
                     failure: None,
                     diagnostic: None,
                     completed: false,
-                    progress: std::collections::HashMap::new(),
                 },
             );
             st.procs.insert(
@@ -14428,7 +14456,6 @@ mod tests {
                     failure: None,
                     diagnostic: None,
                     completed: false,
-                    progress: std::collections::HashMap::new(),
                 },
             );
         }
@@ -14921,7 +14948,6 @@ mod tests {
                     failure: Some("failed turn".into()),
                     diagnostic: None,
                     completed: false,
-                    progress: std::collections::HashMap::new(),
                 },
             );
             st.db

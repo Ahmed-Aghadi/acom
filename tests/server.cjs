@@ -38,7 +38,7 @@ async function fixtureRead(base, method, route, body, status=200, project) {
     return value;
   };
   let value = await read(requested, method, body, status);
-  if (method !== 'GET' || status !== 200) return value;
+  if (method !== 'GET' || status !== 200 || /^\/agents\/\d+\/log$/.test(localPath)) return value;
   const fullRecord = async (url, value) => {
     if (!value.truncated || value.next_offset !== 0) return value;
     let offset=0, serialized='';
@@ -104,7 +104,6 @@ async function fixtureRead(base, method, route, body, status=200, project) {
     }
     value.messages=messages;
   }
-  if (/^\/agents\/\d+\/log$/.test(localPath)) value.lines=value.text.split('\n').filter(Boolean);
   if (requested.pathname === '/overview' && !value.unchanged) {
     const project=value.project?.id;
     const scope=project == null ? '' : `?project=${project}`;
@@ -233,7 +232,7 @@ test('CLI paths and agent details use caller context; negative API actors cannot
     assert.equal((await api('GET','/threads')).length,1);
     assert.equal((await api('GET','/agents/1')).effort,'medium');
     await t.test('preview leaves output logs in place and confirmed cleanup reports the recoverable batch',async()=>{
-      const logs=path.join(projectHome(home,a.id),'logs'),log=path.join(logs,'3.txt');
+      const logs=path.join(projectHome(home,a.id),'logs'),log=path.join(logs,'3.err');
       fs.mkdirSync(logs,{recursive:true});fs.writeFileSync(log,'fixture log',{flag:'wx'});
       const cleanup=(confirm,permanent=false)=>api('POST',`/projects/${a.id}/cleanup`,{category:'logs',confirm,permanent});
       assert.ok((await cleanup(false)).files>=1);assert.equal(fs.readFileSync(log,'utf8'),'fixture log');
@@ -241,7 +240,7 @@ test('CLI paths and agent details use caller context; negative API actors cannot
       assert.equal(path.dirname(batch),path.join(home,'trash'));
       assert.ok(path.basename(batch).startsWith(`${a.id}-logs-`),'the batch identifies the owning project and captured category');
       assert.equal(fs.existsSync(log),false);
-      const retained=path.join(batch,'3.txt');assert.equal(fs.readFileSync(retained,'utf8'),'fixture log');
+      const retained=path.join(batch,'3.err');assert.equal(fs.readFileSync(retained,'utf8'),'fixture log');
       fs.copyFileSync(retained,log,fs.constants.COPYFILE_EXCL);
       assert.equal((await cleanup(true,true)).deleted,true);
       assert.equal(fs.existsSync(log),false);
@@ -907,7 +906,7 @@ process.stdin.on('end', async () => {
     const beforeReopen=await api('GET',`/agents/${one.id}`);
     assert.ok(fs.existsSync(beforeReopen.conversation_history));
     assert.ok(beforeReopen.conversation_history.includes(beforeReopen.session));
-    assert.ok(fs.existsSync(beforeReopen.output_log));
+    assert.equal(beforeReopen.activity_command, `acom log ${one.id}`);
     await api('POST',`/agents/${one.id}/reopen`,{});
     await until(() => runs().filter(r => r.id === one.id).length === 2, 'resumed turn');
     assert.equal(runs().filter(r => r.id === one.id)[1].resume, true);
@@ -1025,14 +1024,11 @@ process.stdin.on('end', async () => {
     assert.equal((await api('GET',`/agents/${diagnostic.id}`)).problem,null);
     assert.equal(runs().filter(r=>r.id===diagnostic.id).length,1,'successful startup warnings do not trigger configured recovery');
     assert.deepEqual((await api('GET',`/history?project=${a.id}&agent=${diagnostic.id}&kind=agent.failed`)).events,[]);
-    const diagnosticLog=(await api('GET',`/agents/${diagnostic.id}/log`)).lines;
-    assert.equal(diagnosticLog.length,3,'one committed start, diagnostic message and observed end');
-    for(const line of diagnosticLog) assert.match(line,/^\[\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ\] \[(?:message|tool|error|turn-start|turn-end)\] /,'readable log entries carry capture UTC and a type');
-    assert.match(diagnosticLog[0],/\[turn-start\] turn 1 started$/);
-    assert.ok(diagnosticLog[1].includes(`[message] notice: ${startupDiagnostic.item.message}`),'startup diagnostics remain visible without becoming failures');
-    assert.match(diagnosticLog[2],/\[turn-end\] turn 1 ended$/);
-    const rawDiagnostic=fs.readFileSync(path.join(aHome,'logs',`${diagnostic.id}.jsonl`),'utf8').trim().split('\n').map(JSON.parse);
-    assert.equal(rawDiagnostic.filter(event=>event.item?.message===startupDiagnostic.item.message).length,1,'raw JSONL stays parseable and does not duplicate the diagnostic');
+    const diagnosticLog=(await api('GET',`/agents/${diagnostic.id}/log`)).items;
+    assert.equal(diagnosticLog.filter(entry=>entry.title.includes(startupDiagnostic.item.message)).length,1);
+    assert.ok(diagnosticLog.every(entry=>Number.isInteger(entry.at) && entry.at>0));
+    assert.ok(diagnosticLog.some(entry=>entry.kind==='turn' && entry.phase==='started'));
+    assert.ok(diagnosticLog.some(entry=>entry.kind==='turn' && entry.phase==='ended'));
     const diagnosticFailure=await api('POST','/agents',{project:b.id,harness:'codex',task:'STARTUP_DIAGNOSTIC_FAILURE_TEST'});
     await finished(diagnosticFailure.id,'crashed',b.id);
     assert.equal((await api.forProject(b.id)('GET',`/agents/${diagnosticFailure.id}`)).problem,'its process exited with an error','a warning alone is not invented as the cause of a nonzero exit');
@@ -1154,7 +1150,7 @@ process.stdin.on('end', async () => {
     assert.equal(replacementRun.args[replacementRun.args.indexOf('--effort')+1],'high');
     assert.equal((await api('GET',`/agents/${replacement}`)).effort,'high');
     assert.ok(replacementRun.prompt.includes(handed.conversation_history));
-    assert.ok(replacementRun.prompt.includes(handed.output_log));
+    assert.ok(replacementRun.prompt.includes(handed.activity_command));
     assert.match(replacementRun.prompt,new RegExp(`launched by agent ${handoff.id}`));
     assert.match(replacementRun.prompt,new RegExp(`thread #${handoffThread.id}`));
     assert.equal((await api('GET',`/agents/${replacement}`)).group,'reviewers');
@@ -1178,7 +1174,7 @@ process.stdin.on('end', async () => {
     assert.equal(unchangedPredecessor.session,predecessor.session);
     assert.equal(unchangedPredecessor.group,predecessor.group);
     assert.equal(unchangedPredecessor.status,predecessor.status);
-    assert.ok((await api('GET',`/agents/${handoff.id}/log`)).lines.length>0,'replaced output remains readable');
+    assert.ok((await api('GET',`/agents/${handoff.id}/log`)).items.length>0,'replaced output remains readable');
 
     // Ownership belongs to the committed successor even if its client is absent.
     fs.renameSync(path.join(bin,'claude'),path.join(bin,'claude-unavailable'));
@@ -2011,7 +2007,7 @@ async function followupChecks({api,cli,runs,finished,start,stop,root,home,bin,en
   assert.match(target.prompt,/Continue the deliberate handoff/);
   assert.match(target.prompt,new RegExp(`You replace agent ${replacement.id} \\(codex / gpt-6-luna\\)`),'handoff names the actual exited model, not its queued choice');
   assert.match(target.prompt,/Conversation history:.*rollout-/);
-  assert.match(target.prompt,/Output log:/); assert.match(target.prompt,/native context, locks and background processes do not transfer/);
+  assert.match(target.prompt,/acom log \d+/); assert.match(target.prompt,/native context, locks and background processes do not transfer/);
   assert.doesNotMatch(target.prompt,/## Continuation\n\nSuperseded by replacement/);
   assert.equal(target.membership_snapshot.state,'working');
   assert.ok(target.membership_snapshot.threads.includes(live.id));
@@ -2171,7 +2167,7 @@ async function followupChecks({api,cli,runs,finished,start,stop,root,home,bin,en
   assert.equal(restoredRun.prompt.split(`You replace agent ${restoredSource.id} `).length-1,1);
   assert.match(restoredRun.prompt,/NEXT_TURN_REPLACE restored initial startup/);
   assert.match(restoredRun.prompt,/Conversation history:.*rollout-/);
-  assert.match(restoredRun.prompt,/Output log:/);
+  assert.match(restoredRun.prompt,/acom log \d+/);
   await finished(restoredTarget,'done');
   assert.equal(captures(restoredTarget).length,1);
   assert.equal((await view(restoredTarget)).replacement,null);
@@ -2633,14 +2629,19 @@ async function browserMessageChecks(url, api, project, agent, thread, home) {
       return selection.toString();
     });
     await api('POST', `/agents/${agent}/status`, { text: 'Live status from the test harness' });
-    fs.appendFileSync(path.join(home, 'logs', `${agent}.txt`), `[${new Date().toISOString().replace(/\.\d{3}Z$/,'Z')}] [message] Live log line from the test harness\n`);
     await page.waitForFunction(() => document.querySelector('#agent-details').textContent.includes('Live status from the test harness'));
     assert.match(await page.locator('#agent-details').textContent(), /Live status from the test harness/);
     assert.equal(await page.evaluate(()=>getSelection().toString()),selectedTask,'live status and activity updates preserve task selection');
     assert.equal(await page.evaluate(()=>window.selectedTaskNode===document.querySelector('#agent-details dt[data-key="task"]').nextElementSibling),true,'task field remains the same DOM node');
     await page.evaluate(()=>getSelection().removeAllRanges());
     await page.locator('#agent-tabs-activity').click();
-    await page.waitForFunction(() => document.querySelector('#agent-log').textContent.includes('Live log line from the test harness'));
+    await page.waitForFunction(() => document.querySelector('#agent-log').textContent.includes('Turn '));
+    const reply=page.locator('#log-rows .log-row').filter({hasText:'Provider reply finished'}).last();
+    await reply.getByRole('button',{name:'Show details'}).click();
+    await reply.locator('.log-text').filter({hasText:'input_tokens'}).waitFor();
+    await page.locator('#agent-tabs-configuration').click();
+    await page.locator('#agent-backups > summary').click();
+    await page.locator('#backup-items code').filter({hasText:'acom storage recover'}).first().waitFor();
     await page.locator('#agent-dialog [data-close=agent-dialog]').click();
     await page.reload();
     assert.equal((await api('GET', `/threads/${thread}`)).unread, 0);
@@ -2672,10 +2673,8 @@ async function browserProjectDataChecks(page,project,folder) {
   await panel.getByRole('button',{name:'Preview cleanup',exact:true}).click();
   const preview=await(await previewed).json();assert.equal(preview.preview,true);assert.equal(preview.files,0);
   await page.waitForFunction(()=>document.querySelector('#project-data-host > section > [role=status]').textContent.includes('Cleanup preview ready'));
-  const cleaned=page.waitForResponse(response=>new URL(response.url()).pathname===`/projects/${project}/cleanup`&&response.request().postDataJSON().confirm===true);
-  page.once('dialog',dialog=>dialog.accept());await panel.getByRole('button',{name:'Move captured files to trash',exact:true}).click();
-  assert.equal((await(await cleaned).json()).removed,true);
-  await page.waitForFunction(()=>document.querySelector('#project-data-host > section > [role=status]').textContent.includes('cleanup completed'));
+  assert.equal(await panel.getByRole('button',{name:'Move captured files to trash',exact:true}).isDisabled(),true,
+    'an empty preview cannot move any files');
   await panel.getByText('Project archives and captured files',{exact:true}).click();
 }
 
@@ -2708,8 +2707,8 @@ async function browserDashboardChecks(browser, url, home, first, second) {
   const page = await browser.newPage();
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
-  const db = new DatabaseSync(path.join(projectHome(home, first), 'acom.db'));
-  const other = new DatabaseSync(path.join(projectHome(home, second), 'acom.db'));
+  const db = new DatabaseSync(path.join(projectHome(home, first), 'acom.db'), {timeout:5000});
+  const other = new DatabaseSync(path.join(projectHome(home, second), 'acom.db'), {timeout:5000});
   try {
     await page.goto(url);
     const emptyAgents = page.locator(`a[href="/?project=${first}#agents-all"]`);

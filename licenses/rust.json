@@ -1,7 +1,7 @@
 {
   "targets": ["aarch64-unknown-linux-gnu","x86_64-unknown-linux-gnu"],
-  "lock_sha256": "b09745ce6e116096be1be89f432131c2b717848ebecba4173e26de232215f0e9",
-  "manifest_sha256": "3f884ec674b08230b9292964995c03d02b33d50e927d91720f2dbb351a75d634",
+  "lock_sha256": "90b49f8f7319bd845ad252a212e64cfd45311e19106086609e0aac968b17bfed",
+  "manifest_sha256": "631258de7c9fa8adcf2756f87c1ce3fec5a4c3b23b2a70ab7e06af9a1c87e0cf",
   "packages": [
     {"name":"anstream","version":"1.0.0","license":"MIT OR Apache-2.0","selected":"MIT","files":["LICENSE-MIT"],"file_sha256":{"LICENSE-MIT":"6efb0476a1cc085077ed49357026d8c173bf33017278ef440f222fb9cbcb66e6"}},
     {"name":"anstyle","version":"1.0.14","license":"MIT OR Apache-2.0","selected":"MIT","files":["LICENSE-MIT"],"file_sha256":{"LICENSE-MIT":"6efb0476a1cc085077ed49357026d8c173bf33017278ef440f222fb9cbcb66e6"}},
@@ -34,12 +34,13 @@
     {"name":"httpdate","version":"1.0.3","license":"MIT OR Apache-2.0","selected":"MIT","files":["LICENSE-MIT"],"file_sha256":{"LICENSE-MIT":"934887691e05d69d7c86ad3f2c360980fa30c15b035e351f3c9865e99da4debc"}},
     {"name":"is_terminal_polyfill","version":"1.70.2","license":"MIT OR Apache-2.0","selected":"MIT","files":["LICENSE-MIT"],"file_sha256":{"LICENSE-MIT":"6efb0476a1cc085077ed49357026d8c173bf33017278ef440f222fb9cbcb66e6"}},
     {"name":"itoa","version":"1.0.18","license":"MIT OR Apache-2.0","selected":"MIT","files":["LICENSE-MIT"],"file_sha256":{"LICENSE-MIT":"23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"}},
+    {"name":"jobserver","version":"0.1.35","license":"MIT OR Apache-2.0","selected":"MIT","files":["LICENSE-MIT"],"file_sha256":{"LICENSE-MIT":"378f5840b258e2779c39418f3f2d7b2ba96f1c7917dd6be0713f88305dbda397"}},
     {"name":"libc","version":"0.2.190","license":"MIT OR Apache-2.0","selected":"MIT","files":["LICENSE-MIT"],"file_sha256":{"LICENSE-MIT":"123a331b5dbf04c30097fa43b8f858bc85df671fe776de498d01f3d6b7c1f69e"}},
-    {"name":"libsqlite3-sys","version":"0.38.2","license":"MIT","selected":"MIT","files":["LICENSE"],"file_sha256":{"LICENSE":"c10c1f27337546471e5f7e4e97fdd398b35b9d4e126115dcd22de8d8e65abf6f"},
+    {"name":"libsqlite3-sys","version":"0.39.1","license":"MIT","selected":"MIT","files":["LICENSE"],"file_sha256":{"LICENSE":"c10c1f27337546471e5f7e4e97fdd398b35b9d4e126115dcd22de8d8e65abf6f"},
       "headers": [
         {"file":"sqlite3/sqlite3.c","start":32,"end":45,"sha256":"49cf7bcb103eb3244150a23bb23d840370a4762914faf1b450072a4b03c14670"}
       ],
-      "note": "Rust wrapper: MIT. Bundled SQLite 3.53.2: public domain. SQLCipher is not enabled."
+      "note": "Rust wrapper: MIT. Bundled SQLite 3.54.1: public domain. SQLCipher is not enabled."
     },
     {"name":"log","version":"0.4.34","license":"MIT OR Apache-2.0","selected":"MIT","files":["LICENSE-MIT"],"file_sha256":{"LICENSE-MIT":"6485b8ed310d3f0340bf1ad1f47645069ce4069dcc6bb46c7d5c6faf41de1fdb"}},
     {"name":"memchr","version":"2.8.3","license":"Unlicense OR MIT","selected":"MIT","files":["LICENSE-MIT"],"file_sha256":{"LICENSE-MIT":"0f96a83840e146e43c0ec96a22ec1f392e0680e6c1226e6f3ba87e0740af850f"}},
@@ -126,7 +127,7 @@
       ],
       "note": "Includes Apache/ISC source headers, fiat-crypto Apache notice and the bundled once_cell MIT license. Identical headers are represented once; coverage conservatively includes source for other architectures and build tools."
     },
-    {"name":"rusqlite","version":"0.40.2","license":"MIT","selected":"MIT","files":["LICENSE"],"file_sha256":{"LICENSE":"c10c1f27337546471e5f7e4e97fdd398b35b9d4e126115dcd22de8d8e65abf6f"}},
+    {"name":"rusqlite","version":"0.41.1","license":"MIT","selected":"MIT","files":["LICENSE"],"file_sha256":{"LICENSE":"c10c1f27337546471e5f7e4e97fdd398b35b9d4e126115dcd22de8d8e65abf6f"}},
     {"name":"rustls","version":"0.23.46","license":"Apache-2.0 OR ISC OR MIT","selected":"MIT","files":["LICENSE-MIT"],"file_sha256":{"LICENSE-MIT":"709e3175b4212f7b13aa93971c9f62ff8c69ec45ad8c6532a7e0c41d7a7d6f8c"}},
     {"name":"rustls-pki-types","version":"1.15.1","license":"MIT OR Apache-2.0","selected":"MIT","files":["LICENSE-MIT"],"file_sha256":{"LICENSE-MIT":"9117d922e667125508dde62b02c1f57ed22f5ad21eb536aa2e2d99e1c796e639"}},
     {"name":"rustls-webpki","version":"0.103.16","license":"ISC","selected":"ISC","files":["LICENSE"],"file_sha256":{"LICENSE":"5b698ca13897be3afdb7174256fa1574f8c6892b8bea1a66dd6469d3fe27885a"},
@@ -138,10 +139,10 @@
         {"file":"src/time.rs","start":1,"end":13,"sha256":"7abd9b6960dcf7d4d0a48606a5b71bfe37d472db68d70637f3a58a56785f1621"}
       ]
     },
-    {"name":"serde","version":"1.0.229","license":"MIT OR Apache-2.0","selected":"MIT","files":["LICENSE-MIT"],"file_sha256":{"LICENSE-MIT":"23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"}},
-    {"name":"serde_core","version":"1.0.229","license":"MIT OR Apache-2.0","selected":"MIT","files":["LICENSE-MIT"],"file_sha256":{"LICENSE-MIT":"23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"}},
-    {"name":"serde_derive","version":"1.0.229","license":"MIT OR Apache-2.0","selected":"MIT","files":["LICENSE-MIT"],"file_sha256":{"LICENSE-MIT":"23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"}},
-    {"name":"serde_json","version":"1.0.151","license":"MIT OR Apache-2.0","selected":"MIT","files":["LICENSE-MIT"],"file_sha256":{"LICENSE-MIT":"23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"}},
+    {"name":"serde","version":"1.0.230","license":"MIT OR Apache-2.0","selected":"MIT","files":["LICENSE-MIT"],"file_sha256":{"LICENSE-MIT":"23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"}},
+    {"name":"serde_core","version":"1.0.230","license":"MIT OR Apache-2.0","selected":"MIT","files":["LICENSE-MIT"],"file_sha256":{"LICENSE-MIT":"23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"}},
+    {"name":"serde_derive","version":"1.0.230","license":"MIT OR Apache-2.0","selected":"MIT","files":["LICENSE-MIT"],"file_sha256":{"LICENSE-MIT":"23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"}},
+    {"name":"serde_json","version":"1.0.157","license":"MIT OR Apache-2.0","selected":"MIT","files":["LICENSE-MIT"],"file_sha256":{"LICENSE-MIT":"23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"}},
     {"name":"shlex","version":"2.0.1","license":"MIT OR Apache-2.0","selected":"MIT","files":["LICENSE-MIT"],"file_sha256":{"LICENSE-MIT":"4455bf75a91154108304cb283e0fea9948c14f13e20d60887cf2552449dea3b1"}},
     {"name":"smallvec","version":"1.16.2","license":"MIT OR Apache-2.0","selected":"MIT","files":["LICENSE-MIT"],"file_sha256":{"LICENSE-MIT":"0b28172679e0009b655da42797c03fd163a3379d5cfa67ba1f1655e974a2a1a9"}},
     {"name":"strsim","version":"0.11.1","license":"MIT","selected":"MIT","files":["LICENSE"],"file_sha256":{"LICENSE":"1e697ce8d21401fbf1bddd9b5c3fd4c4c79ae1e3bdf51f81761c85e11d5a89cd"}},
@@ -161,6 +162,9 @@
     {"name":"vcpkg","version":"0.2.15","license":"MIT/Apache-2.0","selected":"MIT","files":["LICENSE-MIT"],"file_sha256":{"LICENSE-MIT":"016d20f335060a70e79d9fcf8dfaa6201114d65d592211f4bdfb8ae9ca2bc1dc"}},
     {"name":"webpki-roots","version":"1.0.10","license":"CDLA-Permissive-2.0","selected":"CDLA-Permissive-2.0","files":["LICENSE"],"file_sha256":{"LICENSE":"e271993808fec50ab29350b39539cdec611a9103f827e0aa26d61da70e2d33f8"}},
     {"name":"zeroize","version":"1.9.1","license":"Apache-2.0 OR MIT","selected":"MIT","files":["LICENSE-MIT"],"file_sha256":{"LICENSE-MIT":"8c7516d4b27b1e495be5e38b612298b63de48d05f49cdac94f70f3cd70f8864b"}},
-    {"name":"zmij","version":"1.0.23","license":"MIT","selected":"MIT","files":["LICENSE-MIT"],"file_sha256":{"LICENSE-MIT":"23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"}}
+    {"name":"zmij","version":"1.0.23","license":"MIT","selected":"MIT","files":["LICENSE-MIT"],"file_sha256":{"LICENSE-MIT":"23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"}},
+    {"name":"zstd","version":"0.14.5","license":"BSD-3-Clause","selected":"BSD-3-Clause","files":["LICENSE"],"file_sha256":{"LICENSE":"ce4868c8e4ebe47a7d4b3c93dbf6b802033e5ae2fa7638098173f80836daac60"}},
+    {"name":"zstd-safe","version":"8.4.0","license":"BSD-3-Clause","selected":"BSD-3-Clause","files":["LICENSE"],"file_sha256":{"LICENSE":"ce4868c8e4ebe47a7d4b3c93dbf6b802033e5ae2fa7638098173f80836daac60"}},
+    {"name":"zstd-sys","version":"2.2.0+zstd.1.6.0","license":"BSD-3-Clause AND BSD-2-Clause","selected":"BSD-3-Clause AND BSD-2-Clause","files":["LICENSE","LICENSE.BSD-3-Clause","LICENSE.BSD-2-Clause","zstd/LICENSE"],"file_sha256":{"LICENSE":"ce4868c8e4ebe47a7d4b3c93dbf6b802033e5ae2fa7638098173f80836daac60","LICENSE.BSD-3-Clause":"bf7017a73a95ea63bf3716b13ec2bcd79c92942356e3408c6fb66332bad6d977","LICENSE.BSD-2-Clause":"982cd76c8a6b5c597aa999be672c4f16b953eb6d074fe29c0a931d7aae2c8fc2","zstd/LICENSE":"7055266497633c9025b777c78eb7235af13922117480ed5c674677adc381c9d8"},"note":"Bundled Zstandard uses its BSD option. Includes upstream binding and legacy decoder notices.","headers":[{"file":"zstd/lib/common/xxhash.h","start":1,"end":10,"sha256":"305a98499dcac175386474653b2355032da0105a4c78ebbbf3fe7d318151b6ea"}]}
   ]
 }

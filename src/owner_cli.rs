@@ -86,6 +86,24 @@ pub enum GlobalCommand {
 
 #[derive(Subcommand)]
 pub enum StorageCommand {
+    /// List verified copies of an agent's native session files (timestamps are Unix seconds).
+    Backups {
+        #[arg(value_parser = clap::value_parser!(i64).range(1..))]
+        agent: i64,
+        #[arg(long, value_parser = clap::value_parser!(i64).range(0..))]
+        after: Option<i64>,
+        #[arg(long, default_value_t=20, value_parser=clap::value_parser!(i64).range(1..=100))]
+        limit: i64,
+        #[arg(long, default_value_t=16000, value_parser=clap::value_parser!(i64).range(512..=65536))]
+        max_bytes: i64,
+    },
+    /// Verify and extract a saved session into a new directory for manual recovery.
+    Recover {
+        #[arg(value_parser = clap::value_parser!(i64).range(1..))]
+        agent: i64,
+        session: String,
+        destination: String,
+    },
     /// Calculate allocated disk usage now. Concurrent writes can affect the estimate.
     Read {
         /// Report installation totals without selecting a project.
@@ -321,6 +339,28 @@ pub fn global(cmd: GlobalCommand) {
 pub fn storage(cmd: StorageCommand) {
     require_owner();
     match cmd {
+        StorageCommand::Backups {
+            agent,
+            after,
+            limit,
+            max_bytes,
+        } => {
+            let mut route = format!("/agents/{agent}/backups?limit={limit}&max_bytes={max_bytes}");
+            if let Some(after) = after {
+                add(&mut route, "after", after)
+            }
+            emit(get(&route));
+        }
+        StorageCommand::Recover {
+            agent,
+            session,
+            destination,
+        } => {
+            emit(post(
+                &format!("/agents/{agent}/backups/recover"),
+                json!({"session":session,"destination":absolute_path(&destination)}),
+            ));
+        }
         StorageCommand::Read { all_projects } => {
             if all_projects && explicit_project().is_some() {
                 die("--all-projects conflicts with --project");
@@ -476,4 +516,60 @@ pub fn metrics(cmd: MetricsCommand, global: bool) {
     } else {
         call(method, &path, body)
     });
+}
+
+/// Scan only exact journal locations; do not follow links or inspect unrelated project files.
+pub fn activity_coverage(path: &std::path::Path) -> std::io::Result<Value> {
+    use std::{collections::BTreeMap, fs, io};
+    let mut dirs = Vec::new();
+    let mut files = Vec::new();
+    let is_dir = |p: &std::path::Path| fs::symlink_metadata(p).is_ok_and(|m| m.is_dir());
+    let metadata = fs::symlink_metadata(path)?;
+    if metadata.is_file() {
+        files.push(path.to_owned());
+    } else if !metadata.is_dir() {
+        return Err(io::Error::other(
+            "expected a regular activity file or directory",
+        ));
+    } else if is_dir(&path.join("projects")) {
+        for project in fs::read_dir(path.join("projects"))? {
+            let project = project?;
+            if project.file_type()?.is_dir() && is_dir(&project.path().join("logs")) {
+                dirs.push(project.path().join("logs"));
+            }
+        }
+    } else {
+        dirs.push(if is_dir(&path.join("logs")) {
+            path.join("logs")
+        } else {
+            path.to_owned()
+        });
+    }
+    for dir in dirs {
+        for file in fs::read_dir(dir)? {
+            let file = file?;
+            if file.file_type()?.is_file()
+                && file.path().extension().is_some_and(|ext| ext == "activity")
+            {
+                files.push(file.path());
+            }
+        }
+    }
+    let mut totals: BTreeMap<String, [u64; 3]> = BTreeMap::new();
+    for file in &files {
+        for row in crate::activity::coverage(file)?
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
+            let count = totals
+                .entry(row["event"].as_str().unwrap_or("unknown").into())
+                .or_default();
+            for (i, key) in ["displayed", "omitted", "unknown"].iter().enumerate() {
+                count[i] += row[key].as_u64().unwrap_or(0);
+            }
+        }
+    }
+    let events: Vec<_> = totals.into_iter().map(|(event,[displayed,omitted,unknown])|json!({ "event":event,"displayed":displayed,"omitted":omitted,"unknown":unknown })).collect();
+    Ok(json!({"files":files.len(),"events":events}))
 }

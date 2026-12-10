@@ -147,6 +147,25 @@ test('thread access and removal remain consistent across API, CLI and restart', 
       assert.equal((await api('GET', `/messages/${message.id}?agent=0`)).text.startsWith(secret), true);
     });
 
+    await t.test('thread change pages retain order, bounds and access checks',async()=>{
+      const thread=await create({private:true});
+      for(let i=0;i<4;i++){
+        await members(thread.id,[2]);
+        await members(thread.id,[2],0,true);
+      }
+      const route=`/threads/${thread.id}/events?agent=1&limit=3&max_bytes=512`;
+      const expected=(await metadata(thread.id,1)).events.map(event=>event.id);
+      let page=await api('GET',route),seen=page.items;
+      assert.ok(page.has_more);
+      while(page.has_more){page=await api('GET',route+'&before='+seen[0].id);seen=[...page.items,...seen];}
+      assert.deepEqual(seen.map(event=>event.id),expected);
+      page=await api('GET',route+'&after='+seen.at(-3).id);
+      assert.deepEqual(page.items.map(event=>event.id),expected.slice(-2));
+      assert.ok(page.items.every(event=>typeof event.summary==='string'));
+      await denied('GET',`/threads/${thread.id}/events?agent=3`);
+      await api('GET',route+'&before=1&after=1',undefined,400);
+    });
+
     await t.test('public closed threads remain readable without silently joining on send', async () => {
       const thread = await create({ joinable: false });
       const message = await send(thread.id, 'readable public message');
@@ -474,17 +493,17 @@ test('thread access and removal remain consistent across API, CLI and restart', 
       assert.equal((await api('GET', `/receipts/${receipt}?agent=1`)).details.response.private_note, 'private receipt marker');
       const peer = await api('GET', '/agents/1?agent=2');
       assert.ok(!peer.threads.some(item => item.id === thread.id));
-      assert.equal(peer.output_log, null);
+      assert.equal(peer.activity_command, null);
       assert.equal(peer.conversation_history, null);
       assert.ok((await api('GET', '/agents/1?agent=1')).threads.some(item => item.id === thread.id));
       assert.ok((await api('GET', '/agents/1?agent=0')).threads.some(item => item.id === thread.id));
     });
 
-    await t.test('peer output logs are owner/self only', async () => {
-      fs.writeFileSync(path.join(f.home, 'logs', '1.txt'), 'private output log marker\n');
+    await t.test('activity reads check identity even when the journal is empty', async () => {
       await denied('GET', '/agents/1/log?agent=2');
-      assert.match((await api('GET', '/agents/1/log?agent=1')).text, /private output log marker/);
-      assert.match((await api('GET', '/agents/1/log?agent=0')).text, /private output log marker/);
+      await denied('GET', '/agents/1/log/1?agent=2');
+      assert.deepEqual((await api('GET', '/agents/1/log?agent=1')).items, []);
+      assert.deepEqual((await api('GET', '/agents/1/log?agent=0')).items, []);
     });
 
     await t.test('live removals persist through state/group changes and restart; owner restores only matching agents', async () => {

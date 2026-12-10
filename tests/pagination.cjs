@@ -20,7 +20,7 @@ async function cli(args, { cwd, env }, { closedStdout = false, stdout: destinati
     ? ['-c', 'read -r acom_ready; exec "$@"', 'acom-output-test', binary, ...args]
     : args, { cwd, env, stdio: [closedStdout ? 'pipe' : 'ignore', destination, 'pipe'] });
   let stdout = '', stderr = '';
-  child.stdout?.on('data', chunk => stdout += chunk);
+  child.stdout?.setEncoding('utf8').on('data', chunk => stdout += chunk);
   child.stderr.on('data', chunk => stderr += chunk);
   const timeout = setTimeout(() => child.kill('SIGKILL'), 15000);
   const finished = new Promise((resolve, reject) => {
@@ -1709,7 +1709,7 @@ test('runtime waits invalidate agent views and remain visible in bounded stubs',
 });
 
 test('large detail types and agent logs remain recoverable without providers', async t => {
-  await isolated(async ({ api, db, home, project, projectDir }) => {
+  await isolated(async ({ api, db, env, home, project, projectDir }) => {
     const longText='漢🙂"\\\n'.repeat(2000);
     await t.test('agent and lock details retain omitted large fields', async () => {
       db(connection=>connection.prepare('UPDATE agents SET task=? WHERE id=1').run(longText));
@@ -1787,44 +1787,45 @@ test('large detail types and agent logs remain recoverable without providers', a
       await api('GET',params('/folders',{path:projectDir,after:first.next_after,revision:first.revision,limit:3,max_bytes:1024}),undefined,409);
       await api('GET',params('/folders',{path:projectDir,after:first.next_after,limit:3,max_bytes:1024}),undefined,400);
     });
-    await t.test('log byte cursors reconstruct escaped UTF-8 and pin append ceilings', async () => {
-      const log=path.join(home,'logs','1.txt');
-      const original=longText+'\nsecond line\n';
-      fs.mkdirSync(path.dirname(log),{recursive:true});
-      fs.writeFileSync(log,original);
-      const first=await api('GET','/agents/1/log?after=0&max_bytes=512&lines=200',undefined,200,512);
-      const through=first.through, version=first.version;
-      fs.appendFileSync(log,'new arrival 漢🙂\n');
-      let page=first, text=page.text, count=0;
-      while(page.has_more) {
-        const previous=page.next_after;
-        page=await api('GET',params('/agents/1/log',{after:previous,through,version,max_bytes:512,lines:200}),undefined,200,512);
-        assert.equal(page.start,previous);
-        assert.equal(page.next_after,page.end);
-        assert.ok(page.end>page.start);
-        text+=page.text;
-        assert.ok(++count<1000);
-      }
-      assert.equal(text,original);
-      page=await api('GET',params('/agents/1/log',{through,version,max_bytes:512,lines:200}),undefined,200,512);
-      const older=[page.text];
-      count=0;
-      while(page.has_more) {
-        const previous=page.next_before;
-        page=await api('GET',params('/agents/1/log',{before:previous,through,version,max_bytes:512,lines:200}),undefined,200,512);
-        assert.equal(page.end,previous);
-        assert.ok(page.end>page.start);
-        older.unshift(page.text);
-        assert.ok(++count<1000);
-      }
-      assert.equal(older.join(''),original,'backward byte pages must recover the same full log');
-      const arrival=await api('GET',params('/agents/1/log',{after:through,version,max_bytes:512}),undefined,200,512);
-      assert.equal(arrival.text,'new arrival 漢🙂\n');
-      await api('GET',params('/agents/1/log',{after:1,version,max_bytes:512}),undefined,400);
-      await api('GET',params('/agents/1/log',{before:1,version,max_bytes:512}),undefined,400);
-      fs.renameSync(log,path.join(home,'logs','old-owned-log.txt'));
-      fs.writeFileSync(log,'replacement log\n');
-      await api('GET',params('/agents/1/log',{after:0,version,max_bytes:512}),undefined,409);
+    await t.test('activity pages and expanded UTF-8 payloads use independent stable cursors', async () => {
+      const fake = path.join(env.PATH, 'codex');
+      const event = {type:'item.completed',item:{type:'agent_message',id:'message',text:longText}};
+      fs.writeFileSync(fake, '#!' + process.execPath + '\nconsole.log(' + JSON.stringify(JSON.stringify(event)) + ');\n', {mode:0o700});
+      try {
+        const agent=await api('POST','/agents',{project:project.id,harness:'codex',task:'Synthetic output'});
+        const route='/agents/'+agent.id+'/log';
+        await until(async()=> (await api('GET',route)).items.some(row=>row.kind==='turn'&&row.phase==='ended'),'activity flush');
+        let page=await api('GET',params(route,{limit:1,max_bytes:512}),undefined,200,512);
+        const entries=[...page.items];
+        while(page.has_more) {
+          page=await api('GET',params(route,{before:page.next_before,generation:page.generation,limit:1,max_bytes:512}),undefined,200,512);
+          entries.unshift(...page.items);
+        }
+        assert.equal(new Set(entries.map(row=>row.id)).size,entries.length);
+        const body=route+'/'+entries.find(row=>row.kind==='message').id;
+        let detail=await api('GET',params(body,{max_bytes:512}),undefined,200,512),result=detail.text;
+        while(detail.has_more){
+          detail=await api('GET',params(body,{offset:detail.next_offset,revision:detail.revision,generation:detail.generation,max_bytes:512}),undefined,200,512);
+          result+=detail.text;
+        }
+        assert.equal(result,longText);
+        const journal=path.join(home,'logs',agent.id+'.activity');
+        const output=await cli(['export-output',journal],{env,cwd:projectDir});
+        assert.equal(output.status,0,output.stderr);
+        assert.equal(output.stdout,JSON.stringify(event)+'\n');
+        const report=await cli(['check-activity',env.ACOM_HOME],{env,cwd:projectDir});
+        assert.equal(report.status,0,report.stderr);
+        const stats=JSON.parse(report.stdout);
+        assert.ok(stats.files>=1 && stats.events.some(event=>event.displayed>0));
+        assert.equal(report.stdout.includes(longText.slice(0,12)),false);
+        for(const args of [['export-output',journal],['check-activity',journal]]) {
+          const denied=await cli(args,{env:{...env,ACOM_ID:String(agent.id)},cwd:projectDir});
+          assert.notEqual(denied.status,0);
+          assert.equal(denied.stdout,'');
+        }
+        await api('GET',params(body,{offset:1}),undefined,400);
+        await api('GET',params(body,{offset:1,revision:detail.revision+1}),undefined,409);
+      } finally {fs.unlinkSync(fake);}
     });
   });
 });

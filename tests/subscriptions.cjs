@@ -186,6 +186,10 @@ test('watch requests reject typos, malformed filters, and unknown queries withou
   db(connection => connection.exec("UPDATE agents SET state='done' WHERE id=2"));
   const receipt = await api('POST', '/wait/1', { timeout: 1 });
   assert.ok(receipt.delivery_id > 0);
+  // Creating the successful receipt can append an event for the next subscription tick.
+  await until(() => db(connection => connection.prepare(
+    'SELECT cursor=(SELECT max(id) FROM events) AS caught_up FROM subscriptions WHERE id=?'
+  ).get(subscription.id).caught_up), 'subscription processes the fixture receipt');
   for (const [route, body] of [
     ['/subscriptions', { agent: 1, agents: [2], state: ['done'] }],
     ['/subscriptions', { agent: 1, agents: [2], states: 'done' }],

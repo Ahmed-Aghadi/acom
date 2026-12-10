@@ -534,23 +534,35 @@ async function fixture(run) {
       if(lock) Object.assign(lock,{holder:null,holder_name:null,acquired_at:null,expires_at:null});
       return send({});
     }
-    if (req.method==='GET' && /^\/agents\/\d+(\/log)?$/.test(pathname)) {
+    if(req.method==='GET' && /^\/agents\/\d+\/backups$/.test(pathname)) {
+      const all=data.backups||[], rows=all.filter(row=>row.id>Number(params.get('after')||0)),items=rows.slice(0,Number(params.get('limit')||10));
+      return send({items,has_more:rows.length>items.length,next_after:items.at(-1)?.id||null});
+    }
+    if (req.method==='GET' && /^\/agents\/\d+(\/log(\/\d+)?)?$/.test(pathname)) {
       const id = Number(pathname.split('/')[2]);
       data.detailRequests.push(req.url);
       let value;
-      if(pathname.endsWith('/log')) {
-        const text=(data.projectLogs?.[`${scopeProject}:${id}`]??data.agentLogs[id]??[]).join('\n'), raw=Buffer.from(text), total=raw.length, version=data.logVersions?.[id] || `log:${scopeProject}:${id}`,rev=hash([version,text]);
-        if(params.has('version') && params.get('version')!==version)return send({status:409,error:'log changed'});
-        if(Number(params.get('after'))>total)return send({status:409,error:'log truncated'});
-        if(params.get('since')===rev && (!params.has('after') || Number(params.get('after'))===total))return send({unchanged:true,revision:rev,version,next_after:total,total_bytes:total});
-        const ceiling=params.has('through')?Math.min(total,Number(params.get('through'))):total;
-        let start=params.has('after')?Number(params.get('after')):0,end=params.has('before')?Number(params.get('before')):ceiling;
-        if(!params.has('after') && !params.has('before'))start=total-Buffer.byteLength(text.split('\n').slice(-Number(params.get('lines') || 100)).join('\n'));
-        const budget=Number(params.get('max_bytes') || 16000)-400;
-        if(params.has('after'))end=Math.min(ceiling,start+budget);else start=Math.max(start,end-budget);
-        while(start<end && (raw[start]&0xc0)===0x80)start++;
-        while(end>start && end<total && (raw[end]&0xc0)===0x80)end--;
-        value={text:raw.subarray(start,end).toString('utf8'),start,end,total_bytes:ceiling,next_before:start,next_after:end,has_more:params.has('after')?end<ceiling:start>0,eof:end===ceiling,version,revision:rev,start_partial:false,end_partial:false};
+      if(pathname.includes('/log')) {
+        const generation=data.logVersions?.[id]||'capture-1';
+        if(params.has('generation') && params.get('generation')!==generation)return send({status:409,error:'activity capture changed'});
+        const logs=data.projectLogs?.[`${scopeProject}:${id}`]??data.agentLogs[id]??[];
+        const rows=logs.map((raw,i)=> typeof raw==='string'?{id:i+1,revision:i+1,kind:'message',phase:'info',at:1720000000+i,updated_at:1720000000+i,title:raw,has_detail:false}:raw);
+        if(pathname.split('/')[4]) {
+          const row=rows.find(row=>row.id===Number(pathname.split('/')[4]));
+          if(!row)return send({status:404,error:'Unknown activity entry'});
+          const bytes=Buffer.from(row.detail||''),start=Number(params.get('offset')||0);
+          if(start>0&&Number(params.get('revision'))!==row.revision)return send({status:409,error:'activity entry changed'});
+          let end=Math.min(start+Math.min(data.detailBytes||16000,Number(params.get('max_bytes')||16000))-32,bytes.length);
+          while(end<bytes.length&&(bytes[end]&0xc0)===0x80)end--;
+          return send({revision:row.revision,text:bytes.subarray(start,end).toString(),next_offset:end,has_more:end<bytes.length});
+        }
+        const last=Math.max(0,...rows.map(row=>row.revision));
+        if(params.has('after')&&Number(params.get('after'))>last)return send({status:409,error:'activity cursor changed'});
+        const after=params.has('after');
+        const selected=rows.filter(row=>(!after||row.revision>Number(params.get('after')))&&(!params.has('before')||row.id<Number(params.get('before')))).sort((a,b)=>after?a.revision-b.revision:b.id-a.id);
+        const raw=selected.slice(0,Math.min(data.logPageLimit||200,Number(params.get('limit')||100)));
+        const items=raw.map(({detail,...row})=>row).sort((a,b)=>a.id-b.id);
+        value={generation,items,has_more:items.length<selected.length,next_before:items[0]?.id??null,next_after:after?(raw.at(-1)?.revision??last):last,latest_revision:last,summary:data.activitySummary?.[id]||{}};
       } else {
         const agent={...agentFor(id)};
         agent.subscriptions ||= {active:data.subscriptions.filter(item=>item.agent===id&&item.state==='active'&&(!item.project||item.project===scopeProject)).length,pending:data.subscriptionPending?.[id] || 0};
@@ -571,7 +583,16 @@ async function fixture(run) {
       if(!t)return send({status:404,error:'No such thread'});
       if(req.method==='GET') {
         const metadata={...t,owner:t.owner ?? t.created_by ?? 0,messages:undefined,last_read:readOf(t),unread:unread(t),latest_message:Math.max(0,...t.messages.map(m=>m.id)),first_unread:unread(t)>0?t.messages.find(m=>m.sender!==0&&!m.outside_membership&&m.id>readOf(t)).id:null};
-        if(pathname.endsWith('/metadata'))return send(bounded(metadata,params));
+        if(pathname.endsWith('/metadata')){
+          if(t.allEvents){metadata.events=t.allEvents.slice(-3);metadata.events_more=t.allEvents.length>3;}
+          return send(bounded(metadata,params));
+        }
+        if(pathname.endsWith('/events')){
+          const after=params.has('after'),rows=(t.allEvents||t.events||[]).filter(e=>after?e.id>Number(params.get('after')):!params.has('before')||e.id<Number(params.get('before')));
+          const limit=Math.min(data.eventPageLimit||200,Number(params.get('limit')||50));
+          const items=after?rows.slice(0,limit):rows.slice(-limit);
+          return send({items,has_more:rows.length>items.length});
+        }
         if(pathname.endsWith('/message-receipts')) {
           const ids=params.get('ids').split(',').map(Number);
           const revision=hash([ids,t.receipts_revision]);
@@ -983,7 +1004,7 @@ test('late details and log responses cannot overwrite another project’s same l
     await page.locator('[data-action=details]').click();await page.locator('#agent-tabs-activity').click();await page.waitForFunction(()=>document.querySelector('#agent-title').textContent==='Second worker · #1');
     held.release();await held.remove();await page.waitForTimeout(100);
     assert.equal(await page.locator('#agent-title').textContent(),'Second worker · #1');
-    assert.equal(await page.locator('#agent-log').textContent(),'Second project output');
+    assert.equal(await page.locator('#log-rows .log-title').textContent(),'Second project output');
     assert.ok((await page.locator('#agent-details').textContent()).includes(projectId(2)));
   } finally {held.release();await held.remove();}
 }));
@@ -2460,7 +2481,7 @@ test('live threads expose escaped membership history and mark outside-membership
   assert.match(await page.locator('#unread-total').textContent(), /1 unread/);
   await openThreadDetails(page); await page.locator('#thread-history summary').click();
   assert.match(await page.locator('#thread-events').textContent(), /agent 1 joined.*group <review> matched/);
-  assert.match(await page.locator('#thread-events').textContent(), /Earlier thread events are not shown/);
+  assert.equal(await page.locator('#thread-events-older').isVisible(),true);
   assert.equal(await page.locator('#thread-events review').count(), 0);
   data.threads[0].events.push({id:2,at:2,kind:'thread.left',agent:1,actor:'system',summary:'agent 1 left · state changed',details:{reason:'state changed'}});
   data.threads[0].members = [0];
@@ -3505,7 +3526,7 @@ test('closing pending details and opening another agent ignores old responses', 
   await page.waitForFunction(() => document.querySelector('#agent-title').textContent === 'Worker 2 · #2');
   await page.waitForTimeout(1200);
   assert.equal(await page.locator('#agent-title').textContent(), 'Worker 2 · #2');
-  assert.equal(await page.locator('#agent-log').textContent(), 'New log');
+  assert.equal(await page.locator('#log-rows .log-title').textContent(), 'New log');
   assert.equal(await page.locator('#agent-dialog').isVisible(), true);
   await page.locator('#agent-dialog [data-close=agent-dialog]').click();
   data.detailDelay = 800;
@@ -3987,7 +4008,7 @@ test('details show queued cross-provider replacements and link the explicit succ
 
 test('replaced agents expose history and replacement details without restart or configure controls', async () => fixture(async (page, data) => {
   data.agents = [
-    {id:1,project:projectId(1),name:'Predecessor',state:'replaced',harness:'codex',model:'gpt-6.1-sol',effort:'high',conversation_history:'/history/old.jsonl',output_log:'/logs/old.jsonl',retry:{source:'gpt-6.1-sol',handled:1,replacement:2,blocked:null,same_model_attempts:0,effort:'high'}},
+    {id:1,project:projectId(1),name:'Predecessor',state:'replaced',harness:'codex',model:'gpt-6.1-sol',effort:'high',conversation_history:'/history/old.jsonl',activity_command:'acom log 1',retry:{source:'gpt-6.1-sol',handled:1,replacement:2,blocked:null,same_model_attempts:0,effort:'high'}},
     {id:2,project:projectId(1),name:'Replacement',state:'working',harness:'claude',model:'claude-sonnet-5-5',effort:'high'},
   ];
   data.agentLogs[1] = ['Retained predecessor history'];
@@ -3999,7 +4020,7 @@ test('replaced agents expose history and replacement details without restart or 
   await page.waitForFunction(()=>agentLog&&!agentLoading);
   assert.match(await page.locator('#agent-field-conversation_history').textContent(), /\/history\/old.jsonl/);
   assert.match(await page.locator('#agent-field-replacement').textContent(), /Replacement agent #2/);
-  assert.equal(await page.locator('#agent-log').textContent(), 'Retained predecessor history');
+  assert.equal(await page.locator('#log-rows .log-title').textContent(), 'Retained predecessor history');
   assert.equal(await page.locator('#agent-config').textContent(), '');
   await page.locator('#agent-dialog [data-close=agent-dialog]').click();
   await page.locator('[data-agent="2"] [data-action=details]').click();await page.locator('#agent-tabs-activity').click();
@@ -4288,12 +4309,12 @@ test('thread identifiers are visible and copyable for references in another conv
   assert.equal(data.threads[1].messages[0].text, 'See thread #1');
 }));
 
-test('agent details expose native history and output paths; closed behavior is explained', async () => fixture(async (page, data) => {
-  data.agents = [{id:1,project:projectId(1),name:'Worker',state:'closed',harness:'claude',conversation_history:'/home/example/.claude/projects/-work/session.jsonl',output_log:'/home/example/.acom/logs/1.jsonl'}];
+test('agent details expose native history and the activity command; closed behavior is explained', async () => fixture(async (page, data) => {
+  data.agents = [{id:1,project:projectId(1),name:'Worker',state:'closed',harness:'claude',conversation_history:'/home/example/.claude/projects/-work/session.jsonl',activity_command:'acom log 1'}];
   await reloadPage(page); await page.locator('[data-action=details]').click();
   await page.waitForFunction(() => document.querySelector('#agent-details').textContent.includes('conversation history'));
   assert.match(await page.locator('#agent-details').textContent(), /\/home\/example\/\.claude\/projects\/-work\/session.jsonl/);
-  assert.match(await page.locator('#agent-details').textContent(), /\/home\/example\/\.acom\/logs\/1.jsonl/);
+  assert.match(await page.locator('#agent-details').textContent(), /acom log 1/);
   await page.locator('#agent-dialog [data-close=agent-dialog]').click();
   await page.locator('[data-page=settings]').click();
   assert.match(await page.locator('[name=done_closes]').locator('..').locator('..').textContent(), /require explicit Reopen/);
@@ -4985,18 +5006,35 @@ test('bounded log tails load older content, append deltas once and recover from 
   data.agentLogs[1]=Array.from({length:300},(_,i)=>`Log line ${i}`);
   await manualPolling(page); await reloadPage(page); await page.locator('[data-action=details]').click();await page.locator('#agent-tabs-activity').click();
   await page.waitForFunction(()=>!agentLoading && document.querySelector('#agent-detail-status').textContent.startsWith('Live'));
-  assert.ok((await page.locator('#agent-log').textContent()).startsWith('Log line 200'));
-  await (await visibleControl(page,'#log-older')).click(); await page.waitForFunction(()=>document.querySelector('#agent-log').textContent.startsWith('Log line 0'));
+  assert.equal(await page.locator('#log-rows .log-title').first().textContent(),'Log line 200');
+  while(await page.locator('#log-older').isVisible()){await page.locator('#log-older').click();await page.waitForFunction(()=>!logLoading);}
   data.agentLogs[1].push('New activity'); const start=data.getRequests.length;
   await page.evaluate(()=>refresh());
-  assert.equal(await page.locator('#agent-log').textContent(),data.agentLogs[1].join('\n'));
+  assert.deepEqual(await page.locator('#log-rows .log-title').allTextContents(),data.agentLogs[1]);
   assert.ok(data.getRequests.slice(start).some(url=>url.startsWith('/agents/1/log?after=')));
   await page.evaluate(()=>refresh());
-  assert.equal(await page.locator('#agent-log').textContent(),data.agentLogs[1].join('\n'));
-  data.logVersions={1:'rotated'}; data.agentLogs[1]=['Replacement log'];
+  assert.deepEqual(await page.locator('#log-rows .log-title').allTextContents(),data.agentLogs[1]);
+  data.logVersions={1:'rotated'}; data.agentLogs[1]=[{id:1,revision:data.agentLogs[1].length,kind:'message',phase:'info',at:1720000050,updated_at:1720000050,title:'Replacement log',has_detail:false}];
   await page.evaluate(()=>refresh());
-  assert.equal(await page.locator('#agent-log').textContent(),'Replacement log');
+  assert.equal(await page.locator('#log-rows .log-title').textContent(),'Replacement log');
   assert.equal(await page.locator('#log-older').isHidden(),true);
+}));
+
+test('following live activity bounds the rendered window and pages back to discarded rows', async () => fixture(async (page,data) => {
+  data.agents=[{id:1,project:projectId(1),name:'Worker',state:'working'}];
+  data.agentLogs[1]=['First entry'];
+  await manualPolling(page);await reloadPage(page);
+  await page.locator('[data-action=details]').click();await page.locator('#agent-tabs-activity').click();
+  const titles=page.locator('#log-rows .log-title');
+  await titles.first().waitFor();
+  data.agentLogs[1].push(...Array.from({length:400},(_,i)=>`Activity ${i+2}`));
+  for(let i=0;i<4;i++)await page.evaluate(()=>refresh());
+  assert.equal(await titles.last().textContent(),'Activity 401');
+  assert.ok(await titles.count()<=300);
+  while(await page.locator('#log-older').isVisible()){
+    await page.locator('#log-older').click();await page.waitForFunction(()=>!logLoading);
+  }
+  assert.deepEqual(await titles.allTextContents(),data.agentLogs[1]);
 }));
 
 test('truncated mutation results expose lossless receipts and receipt failures remain completed actions', async () => fixture(async (page,data) => {
@@ -5818,24 +5856,36 @@ test('slow chunked waiting details stay version-stable and calibrate their timeo
   assert.equal(data.requests.length,0);
 }));
 
-test('typed log timestamps render locally while raw bytes, multiline chunks and selections remain intact', async () => fixture(async (page,data) => {
+test('structured activity renders local time and preserves selection, revisioned details and full multiline content', async () => fixture(async (page,data) => {
   data.agents=[{id:1,project:projectId(1),name:'Logged',state:'idle'}];
-  data.agentLogs[1]=Array.from({length:30},(_,i)=>`[2026-10-15T12:34:${String(i).padStart(2,'0')}Z] [${i%2?'tool':'message'}] Entry ${i} ${'☃ text '.repeat(130)}\nContinuation ${i}`);
-  await manualPolling(page); await reloadPage(page); await page.locator('[data-action=details]').click();await page.locator('#agent-tabs-activity').click(); await page.locator('#agent-log').filter({hasText:'Entry 29'}).waitFor();
-  while(await page.locator('#log-older').isVisible()) {await (await visibleControl(page,'#log-older')).click();await page.waitForFunction(()=>!logLoading&&!document.querySelector('#log-older').disabled);}
-  const raw=data.agentLogs[1].join('\n');
-  assert.equal(await page.evaluate(()=>agentLog.text),raw);
-  assert.equal(await page.evaluate(()=>agentLog.end),Buffer.byteLength(raw));
-  const expected=await page.evaluate(raw=>raw.replace(/^\[(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)\] /gm,(_,iso)=>`[${new Date(iso).toLocaleString()}] `),raw);
-  assert.equal(await page.locator('#agent-log').textContent(),expected);
-  assert.match(await page.locator('#agent-log').textContent(),/\[tool\] Entry 29.*\nContinuation 29/);
-  const selected=await selectText(page,'#agent-log');
-  data.agentLogs[1].push('[2026-10-15T12:35:00Z] [error] Later failure'); await page.evaluate(()=>refresh());
+  const full='☃ tool result <img onerror=unsafe()>\n'.repeat(20);
+  data.agentLogs[1]=[{id:1,revision:1,kind:'tool',phase:'progress',at:1720000000,updated_at:1720000010,title:'Reading output',has_detail:true,detail:full}];
+  data.detailBytes=180;
+  await manualPolling(page); await reloadPage(page); await page.locator('[data-action=details]').click();await page.locator('#agent-tabs-activity').click();
+  const row=page.locator('[data-activity-id="1"]');
+  await row.waitFor();
+  assert.equal(await row.locator('time').textContent(),await page.evaluate(()=>new Date(1720000010000).toLocaleString()));
+  assert.equal(data.getRequests.some(url=>url.includes('/log/1?')),false);
+  await row.getByRole('button',{name:'Show details'}).click();
+  while(true){
+    await page.waitForFunction(()=>!agentLog.details.get(1)?.loading);
+    const more=row.getByRole('button',{name:'Load more details'});
+    if(!await more.count())break;
+    await more.click();
+  }
+  assert.equal(await row.locator('.log-text').textContent(),full);
+  assert.equal(await row.locator('img').count(),0);
+  const selected=await selectText(page,'#log-rows .log-title');
+  data.agentLogs[1][0]={...data.agentLogs[1][0],title:'Completed',phase:'completed',revision:2,updated_at:1720000020};
+  await page.evaluate(()=>refresh());
   assert.equal(await page.evaluate(()=>getSelection().toString()),selected);
-  assert.equal(await page.locator('#agent-log').textContent(),expected);
-  await page.evaluate(()=>getSelection().removeAllRanges()); await page.evaluate(()=>refresh());
-  assert.match(await page.locator('#agent-log').textContent(),/\[error\] Later failure$/);
-  assert.equal((await page.locator('#agent-log').textContent()).split('Entry 0 ').length-1,1);
+  assert.equal(await row.locator('.log-title').textContent(),'Reading output');
+  await page.evaluate(()=>getSelection().removeAllRanges());
+  await row.locator('.log-title').filter({hasText:'Completed'}).waitFor();
+  assert.equal(await page.locator('[data-activity-id]').count(),1);
+  assert.equal(await row.locator('.log-text').textContent(),full);
+  await row.getByRole('button',{name:'Update details'}).click();
+  await row.getByRole('button',{name:'Load more details'}).waitFor();
 }));
 
 test('current-project bulk counts ignore search and paging, reset on project switches, and disable unknown or zero totals', async () => fixture(async (page,data) => {
@@ -9140,4 +9190,99 @@ test('on phones Escape dismisses a loading conversation and gives a navigation d
     assert.equal(await row.evaluate(node=>document.activeElement===node),true);
     assert.equal(await page.locator('#message-form').count(),0);
   } finally {held.release();await held.remove();}
+}));
+
+for(const width of [375,1280])test(`activity shows reported work, pages on upward scroll and keeps the reading position at ${width}px`,async()=>fixture(async(page,data)=>{
+  const stamp=1720000000;
+  const shot=async name=>{
+    if(!process.env.ACOM_UI_SCREENSHOT_DIR)return;
+    fs.mkdirSync(process.env.ACOM_UI_SCREENSHOT_DIR,{recursive:true});
+    await page.screenshot({path:path.join(process.env.ACOM_UI_SCREENSHOT_DIR,`${name}-${width}.png`)});
+  };
+  data.agents=[{id:1,name:'Coordinator',state:'working',harness:'claude',model:'sample',project:projectId(1)}];
+  await manualPolling(page);await page.setViewportSize({width,height:850});await reloadPage(page);
+  await page.locator('[data-action=details]').click();await page.locator('#agent-tabs-activity').click();
+  await page.locator('#log-state').filter({hasText:'No activity yet.'}).waitFor();await shot('activity-empty');
+  data.logPageLimit=12;
+  data.agentLogs[1]=Array.from({length:35},(_,i)=>({id:i+1,revision:i+1,at:stamp+i*10,updated_at:stamp+i*10+3,kind:i%3===0?'tool':'message',phase:i%3===0?'completed':'info',title:i%3===0?'Read local file':'Checked the dependency list',has_detail:i%3===0,detail:'Reading completed.'}));
+  data.activitySummary={1:{reply_finished:true,background_task_count:1,pending_messages:4}};
+  await page.locator('#agent-dialog .dialog-close').click();await page.locator('[data-action=details]').click();await page.locator('#agent-tabs-activity').click();
+  await page.locator('#log-summary').filter({hasText:'Reply finished · 1 background task · 4 pending messages'}).waitFor();
+  assert.equal(await page.locator('.log-row[data-activity-id]').count(),12);
+  assert.equal(await page.locator('#agent-log').evaluate(box=>box.scrollWidth<=box.clientWidth),true);
+  assert.equal(await page.locator('#log-summary').evaluate(el=>el.scrollWidth<=el.clientWidth),true);
+  await shot('activity-populated');
+  const marker=page.locator('[data-activity-id="25"]');
+  await page.locator('#agent-log').evaluate(box=>box.scrollTop=60);
+  await page.waitForFunction(()=>document.querySelectorAll('[data-activity-id]').length===24);
+  assert.equal(await page.locator('[data-activity-id="1"]').count(),0);
+  const baseline=await marker.boundingBox();
+  data.agentLogs[1].push({id:36,revision:36,at:stamp+500,updated_at:stamp+500,kind:'task',phase:'completed',title:'Background task completed',has_detail:false});
+  await page.evaluate(()=>refresh());
+  assert.equal(await page.locator('[data-activity-id="36"]').count(),1);
+  assert.ok(Math.abs((await marker.boundingBox()).y-baseline.y)<2);
+  await page.locator('#agent-tabs-configuration').click();await page.locator('#agent-permissions > summary').click();
+  const group=await openGrantScope(page,'launched'),heading=group.locator('.permission-head'),row=group.locator('[data-action-row=pause]');
+  await heading.waitFor();assert.equal(await heading.textContent(),'Allowed actionWhen the target agent is');
+  const aligned=await row.evaluate(row=>{
+    const states=row.querySelector('.permission-states'),h=row.parentElement.querySelector('.permission-head > :last-child');
+    return states.getBoundingClientRect().left===h.getBoundingClientRect().left && parseInt(getComputedStyle(states).borderLeftWidth)>0 && row.scrollWidth<=row.clientWidth;
+  });assert.equal(aligned,true);
+  await row.scrollIntoViewIfNeeded();await shot('delegated-states');
+  data.backups=[{id:1,session:'sample-session',provider:'claude',provider_version:'test',files:2,bytes:2540,captured_at:stamp,status:'captured'}];
+  await page.locator('#agent-backups > summary').click();
+  await page.locator('#backup-items').getByText(/acom storage recover/).waitFor();
+  assert.match(await page.locator('#backup-items').textContent(),/sample-session/);
+  assert.match(await page.locator('#backup-help').textContent(),/claude --resume SESSION/);
+}));
+
+test('native backups refresh from the first page after cleanup and copy a project-scoped recovery command',async()=>fixture(async(page,data)=>{
+  data.agents=[{id:1,name:'Worker',state:'idle',harness:'codex',project:projectId(1)}];
+  data.backups=Array.from({length:13},(_,i)=>({id:i+1,session:'test-'+(i+1),provider:'codex',files:1,bytes:150,captured_at:1720000010,status:'captured'}));
+  await manualPolling(page);await reloadPage(page);
+  await page.locator('[data-action=details]').click();await page.locator('#agent-tabs-configuration').click();
+  await page.locator('#agent-backups > summary').click();
+  const commands=page.locator('#backup-items [data-copy-target]');
+  await page.locator('#backups-more').click();
+  await page.waitForFunction(()=>document.querySelectorAll('#backup-items [data-copy-target]').length===13);
+  data.backups=data.backups.slice(2);
+  await page.locator('#backups-refresh').click();await page.locator('#backup-command-3').waitFor();
+  assert.equal(await commands.count(),10);assert.equal(await page.locator('#backup-command-13').count(),0);
+  await page.locator('#backups-more').click();await page.locator('#backup-command-13').waitFor();
+  await page.evaluate(()=>{navigator.clipboard.writeText=async value=>{window.copiedCommand=value;};});
+  await commands.last().click();
+  const origin=new URL(page.url()).origin;
+  assert.equal(await page.evaluate(()=>window.copiedCommand),`acom storage recover --server '${origin}' --project '${projectId(1)}' -- 1 'test-13' "$HOME"/'acom-recovered-test-13'`);
+  data.backups=[];
+  await page.locator('#backups-refresh').click();
+  await page.locator('#backup-status').filter({hasText:'No native session backup available.'}).waitFor();
+  assert.equal(await commands.count(),0);assert.equal(await page.locator('#backups-more').isHidden(),true);
+  assert.equal(await page.locator('#backup-help').isHidden(),true);
+}));
+
+test('thread history scrolls back without duplicating events or losing changes between polls',async()=>fixture(async(page,data)=>{
+  data.eventPageLimit=3;
+  const events=Array.from({length:22},(_,i)=>({id:i+1,at:1720000000+i,kind:'thread.joined',summary:`Agent #${i+1} joined`}));
+  data.threads=[conversation([],{allEvents:[],watch:['working']})];
+  await manualPolling(page);await reloadPage(page);await page.locator('[data-page=threads]').click();
+  await page.locator('[data-thread="1"]').click();await openThreadDetails(page);await page.locator('#thread-history > summary').click();
+  await page.locator('#thread-events-empty').waitFor();
+  data.threads[0].allEvents=events;await page.evaluate(()=>refresh());
+  const older=page.locator('#thread-events-older');
+  await older.waitFor();
+  // Keyboard activation without scrolling the button into view isolates the manual path.
+  await older.evaluate(button=>button.focus({preventScroll:true}));
+  await page.keyboard.press('Enter');
+  const list=page.locator('#thread-event-rows .event');
+  await page.waitForFunction(()=>document.querySelectorAll('#thread-event-rows .event').length===6);
+  await page.locator('#thread-events').evaluate(el=>{el.scrollTop=el.scrollHeight});
+  await page.waitForFunction(()=>{const box=document.querySelector('#thread-events');return box.scrollTop>2&&box._timelineTop===box.scrollTop;});
+  await page.locator('#thread-events').evaluate(el=>el.scrollTop=2);
+  await page.waitForFunction(()=>document.querySelectorAll('#thread-event-rows .event').length===9);
+  data.threads[0].allEvents.push(...Array.from({length:8},(_,i)=>({id:i+23,at:1720000030+i,kind:'thread.left',summary:`Agent #${i+23} left`})));
+  for(let i=0;i<4;i++) {
+    await page.evaluate(()=>refresh());
+    await page.waitForFunction(()=>!document.querySelector('#thread-events')._history.loading);
+  }
+  assert.deepEqual(await list.evaluateAll(nodes=>nodes.map(n=>Number(n.dataset.viewKey))),Array.from({length:17},(_,i)=>i+14));
 }));

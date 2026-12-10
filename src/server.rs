@@ -9,9 +9,8 @@ use crate::harness::catalog;
 use crate::workspace::Workspace;
 use serde_json::{Value, json};
 use std::hash::{Hash, Hasher};
-use std::io::{Read, Seek, SeekFrom};
+use std::io::Read;
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::MetadataExt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
@@ -575,14 +574,13 @@ fn validate_request(method: &str, p: &[&str], q: &Query, b: &Value) -> R<()> {
         ),
         ("GET", ["messages", _]) => ("", "agent thread", RECORD),
         ("GET", ["agents", _] | ["receipts", _]) => ("", "agent", RECORD),
+        ("GET", ["agents", _, "backups"]) => ("", "after limit max_bytes", ""),
+        ("POST", ["agents", _, "backups", "recover"]) => ("session destination", "", ""),
         ("GET", ["agents", _, "permissions"]) => ("", "viewer", RECORD),
         ("PUT", ["agents", _, "permissions"]) => ("grants version via", "", ""),
         ("POST", ["controls"]) => ("agent action agents if_states limit after through", "", ""),
-        ("GET", ["agents", _, "log"]) => (
-            "",
-            "agent lines before after through version since limit max_bytes",
-            "",
-        ),
+        ("GET", ["agents", _, "log"]) => ("", "agent before after limit max_bytes generation", ""),
+        ("GET", ["agents", _, "log", _]) => ("", "agent offset revision max_bytes generation", ""),
         ("GET", ["subscriptions"]) => ("", "agent viewer", PAGE),
         ("GET", ["subscriptions", _]) => ("", "viewer", RECORD),
         ("GET", ["threads"]) => (
@@ -591,6 +589,7 @@ fn validate_request(method: &str, p: &[&str], q: &Query, b: &Value) -> R<()> {
             PAGE,
         ),
         ("GET", ["threads", _]) => ("", "agent offset version", PAGE),
+        ("GET", ["threads", _, "events"]) => ("", "agent before after limit max_bytes", ""),
         ("GET", ["threads", _, "metadata"]) => ("", "agent", RECORD),
         ("GET", ["threads", _, "draft"]) => ("", "", RECORD),
         ("PUT", ["threads", _, "draft"]) => ("text version via", "", ""),
@@ -729,13 +728,6 @@ fn validate_request(method: &str, p: &[&str], q: &Query, b: &Value) -> R<()> {
         && q.get("offset").is_none()
     {
         return Err(bad("version requires an explicit record offset"));
-    }
-    if method == "GET"
-        && matches!(p, ["agents", _, "log"])
-        && q.get("lines").is_some()
-        && q.get("limit").is_some()
-    {
-        return Err(bad("use lines or limit, not both"));
     }
     if method == "POST"
         && matches!(
@@ -1020,6 +1012,37 @@ fn route(app: &Arc<App>, method: &str, p: &[&str], q: &Query, b: &Value) -> R<Re
             app.agent_view_for(id(a)?, q.int("agent")?)?,
             q,
         )?),
+        ("GET", ["agents", a, "backups"]) => {
+            let agent = id(a)?;
+            app.agent_project(agent)?;
+            J(crate::native_backup::list(
+                &app.home,
+                agent,
+                q.int("after")?.unwrap_or(0),
+                usize::try_from(q.int("limit")?.unwrap_or(20)).map_err(|_| bad("invalid limit"))?,
+                usize::try_from(q.int("max_bytes")?.unwrap_or(16000))
+                    .map_err(|_| bad("invalid max_bytes"))?,
+            )?)
+        }
+        ("POST", ["agents", a, "backups", "recover"]) => {
+            let agent = id(a)?;
+            app.agent_project(agent)?;
+            let session = text(b, "session")?;
+            let mut result = crate::native_backup::recover(
+                &app.home,
+                agent,
+                &session,
+                std::path::Path::new(&text(b, "destination")?),
+            )?;
+            if let Err(error) = app.lock().log_for(
+                agent,
+                "user",
+                &format!("recovered native session {session} for agent {agent}"),
+            ) {
+                result["audit_warning"] = json!(error.1);
+            }
+            J(result)
+        }
         ("GET", ["agents", a, "permissions"]) => {
             J(record(app, app.permissions(id(a)?, q.int("viewer")?)?, q)?)
         }
@@ -1042,19 +1065,34 @@ fn route(app: &Arc<App>, method: &str, p: &[&str], q: &Query, b: &Value) -> R<Re
             J(app.save_user_draft(id(thread)?, &text(b, "text")?, &text(b, "version")?)?)
         }
         ("GET", ["agents", a, "project"]) => J(json!({"project":app.agent_project(id(a)?)?})),
-        ("GET", ["agents", a, "log"]) => {
+        ("GET", ["agents", a, "log"] | ["agents", a, "log", _]) => {
             let aid = id(a)?;
-            app.agent_project(aid)?;
-            if let Some(viewer) = q.int("agent")?.filter(|a| *a > 0) {
-                app.agent_project(viewer)?;
-                if viewer != aid {
-                    return Err(Fail(
-                        403,
-                        "agents can only read their own output log".into(),
-                    ));
-                }
+            app.require_activity_reader(aid, q.int("agent")?.unwrap_or(0))?;
+            let path = crate::activity::path(&app.home, aid);
+            let (limit, budget) = response_bounds(q, 50)?;
+            if let Some(entry) = p.get(3) {
+                J(crate::activity::detail(
+                    &path,
+                    id(entry)?,
+                    q.int("offset")?.unwrap_or(0),
+                    q.int("revision")?,
+                    budget,
+                    q.get("generation").as_deref(),
+                )?)
+            } else {
+                let (working, pending) = app.activity_context(aid)?;
+                let mut result = crate::activity::page(
+                    &path,
+                    q.int("before")?,
+                    q.int("after")?,
+                    limit,
+                    budget.saturating_sub(32),
+                    working,
+                    q.get("generation").as_deref(),
+                )?;
+                result["summary"]["pending_messages"] = json!(pending);
+                J(result)
             }
-            J(log_page(&crate::run::log_path(app, aid, "txt"), q)?)
         }
         ("POST", ["agents"]) => {
             let by = opt_int(b, "agent").unwrap_or(0);
@@ -1227,6 +1265,17 @@ fn route(app: &Arc<App>, method: &str, p: &[&str], q: &Query, b: &Value) -> R<Re
             let tid = id(t)?;
             let source = app.thread_page(tid, actor, page(q)?)?;
             message_reply(app, actor, source, Some((format!("thread:{tid}"), q)))?
+        }
+        ("GET", ["threads", t, "events"]) => {
+            let (limit, bytes) = response_bounds(q, 50)?;
+            J(app.thread_changes_page(
+                id(t)?,
+                q.int("agent")?.unwrap_or(0),
+                q.int("before")?,
+                q.int("after")?,
+                limit,
+                bytes,
+            )?)
         }
         ("GET", ["threads", t, "metadata"]) => J(record(
             app,
@@ -1623,166 +1672,6 @@ fn fingerprint(value: &str) -> String {
     format!("{:016x}", hash.finish())
 }
 
-fn log_page(path: &std::path::Path, q: &Query) -> R<Value> {
-    let (_, budget) = response_bounds(q, 200)?;
-    let lines = q.int("lines")?.or(q.int("limit")?).unwrap_or(200);
-    if !(1..=200).contains(&lines) {
-        return Err(bad("lines must be 1–200"));
-    }
-    let before = q.int("before")?;
-    let after = q.int("after")?;
-    if before.is_some() && after.is_some()
-        || before.is_some_and(|n| n < 0)
-        || after.is_some_and(|n| n < 0)
-    {
-        return Err(bad("use one nonnegative before or after byte offset"));
-    }
-    if before.or(after).is_some_and(|n| n > 0) && q.get("version").is_none() {
-        return Err(bad("version is required to continue an agent log"));
-    }
-    let mut file = match std::fs::File::open(path) {
-        Ok(file) => Some(file),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-        Err(e) => return Err(Fail(500, format!("cannot read agent log: {e}"))),
-    };
-    let metadata = file
-        .as_ref()
-        .map(|f| f.metadata())
-        .transpose()
-        .map_err(|e| Fail(500, e.to_string()))?;
-    let size = metadata.as_ref().map_or(0, |m| m.len());
-    let version = metadata
-        .as_ref()
-        .map_or_else(|| "missing".into(), |m| format!("{}:{}", m.dev(), m.ino()));
-    let revision = metadata.as_ref().map_or_else(
-        || "missing".into(),
-        |m| format!("{version}:{}:{}:{}", m.len(), m.mtime(), m.mtime_nsec()),
-    );
-    if q.get("version").is_some_and(|v| v != version) {
-        return Err(Fail(
-            409,
-            "agent log changed; reload its latest page".into(),
-        ));
-    }
-    let through = q.int("through")?;
-    if through.is_some_and(|n| n < 0 || n as u64 > size) {
-        return Err(Fail(
-            409,
-            "agent log changed or was truncated; reload its latest page".into(),
-        ));
-    }
-    let total = through.map_or(size, |n| n as u64);
-    if before.is_some_and(|n| n as u64 > total) || after.is_some_and(|n| n as u64 > total) {
-        return Err(Fail(
-            409,
-            "agent log changed or was truncated; reload its latest page".into(),
-        ));
-    }
-    if q.get("since").as_deref() == Some(&revision)
-        && before.is_none()
-        && after.is_none_or(|n| n as u64 == total)
-    {
-        return Ok(
-            json!({"unchanged":true,"revision":revision,"version":version,"next_after":total,"total_bytes":total}),
-        );
-    }
-    let forward = after.is_some();
-    let mut start = after.map_or_else(
-        || {
-            before
-                .map_or(total, |n| n as u64)
-                .saturating_sub(budget as u64)
-        },
-        |n| n as u64,
-    );
-    let mut end = if forward {
-        total.min(start + budget as u64)
-    } else {
-        before.map_or(total, |n| n as u64)
-    };
-    let mut bytes = vec![0; (end - start) as usize];
-    if let Some(file) = file.as_mut() {
-        file.seek(SeekFrom::Start(start))
-            .and_then(|_| file.read_exact(&mut bytes))
-            .map_err(|e| Fail(500, format!("cannot read agent log: {e}")))?;
-    }
-    // A tail can begin inside a UTF-8 codepoint; move only that boundary.
-    // An explicit cursor must already be a codepoint boundary.
-    let leading = bytes.iter().take_while(|b| (**b & 0xc0) == 0x80).count();
-    if forward && leading > 0 {
-        return Err(bad("after must be a UTF-8 byte boundary"));
-    }
-    start += leading as u64;
-    bytes.drain(..leading);
-    let mut previous = [0];
-    if start > 0
-        && let Some(file) = file.as_mut()
-    {
-        file.seek(SeekFrom::Start(start - 1))
-            .and_then(|_| file.read_exact(&mut previous))
-            .map_err(|e| Fail(500, format!("cannot read agent log: {e}")))?;
-    }
-    if before.is_some() && std::str::from_utf8(&bytes).is_err_and(|e| e.error_len().is_none()) {
-        return Err(bad("before must be a UTF-8 byte boundary"));
-    }
-    while std::str::from_utf8(&bytes).is_err_and(|e| e.error_len().is_none()) {
-        bytes.pop();
-        end -= 1;
-    }
-    let text = std::str::from_utf8(&bytes).map_err(|_| bad("agent log is not valid UTF-8"))?;
-    let mut lo = 0;
-    let mut hi = text.len();
-    let newlines: Vec<usize> = text.match_indices('\n').map(|(i, _)| i + 1).collect();
-    if forward {
-        if let Some(&cut) = newlines.get(lines as usize - 1) {
-            hi = cut;
-        }
-    } else {
-        let count = newlines.len() + usize::from(!text.ends_with('\n') && !text.is_empty());
-        if count > lines as usize {
-            lo = newlines[count - lines as usize - 1];
-        }
-    }
-    let envelope = |lo: usize, hi: usize| {
-        let a = start + lo as u64;
-        let b = start + hi as u64;
-        json!({"text":&text[lo..hi],"start":a,"end":b,"total_bytes":total,"through":total,"version":version,"revision":revision,
-            "next_before":if a>0 {Some(a)} else {None},"next_after":b,"has_more":if forward {b<total} else {a>0},"eof":b==total,
-            "start_partial":a>0 && (if lo==0 {previous[0]!=b'\n'} else {text.as_bytes()[lo-1]!=b'\n'}),"end_partial":b<total && (hi==0 || text.as_bytes()[hi-1]!=b'\n')})
-    };
-    if envelope(lo, hi).to_string().len() > budget {
-        let mut boundaries: Vec<usize> = text[lo..hi].char_indices().map(|(n, _)| lo + n).collect();
-        boundaries.push(hi);
-        let (mut a, mut b) = (0, boundaries.len() - 1);
-        if forward {
-            while a < b {
-                let mid = (a + b).div_ceil(2);
-                if envelope(lo, boundaries[mid]).to_string().len() <= budget {
-                    a = mid;
-                } else {
-                    b = mid - 1;
-                }
-            }
-            hi = boundaries[a];
-        } else {
-            while a < b {
-                let mid = (a + b) / 2;
-                if envelope(boundaries[mid], hi).to_string().len() <= budget {
-                    b = mid;
-                } else {
-                    a = mid + 1;
-                }
-            }
-            lo = boundaries[a];
-        }
-    }
-    let response = envelope(lo, hi);
-    if response.to_string().len() > budget || (start < end && lo == hi) {
-        return Err(bad("max_bytes too small for agent log metadata"));
-    }
-    Ok(response)
-}
-
 fn folders(path: Option<&str>, hidden: bool, q: &Query) -> R<Value> {
     let (limit, budget) = response_bounds(q, 50)?;
     let before = q.get("before");
@@ -2081,7 +1970,7 @@ mod tests {
             (
                 "GET",
                 vec!["agents", "1", "log"],
-                "after=0&version=missing&since=missing&lines=100",
+                "after=0&limit=100",
                 Value::Null,
             ),
             (
@@ -2431,43 +2320,6 @@ mod tests {
                 assert_eq!(error.0, 400);
                 assert_eq!(error.1, format!("{key} must be true or false"));
             }
-        }
-    }
-
-    #[test]
-    fn log_cursors_reject_partial_utf8_boundaries() {
-        let path = std::env::temp_dir().join(format!(
-            "acom-log-boundary-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        struct OwnedFile(std::path::PathBuf);
-        impl Drop for OwnedFile {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_file(&self.0);
-            }
-        }
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-            .unwrap();
-        let _owned = OwnedFile(path.clone());
-        std::io::Write::write_all(&mut file, "漢🙂\n".as_bytes()).unwrap();
-        drop(file);
-        let version = super::log_page(&path, &super::Query("max_bytes=512")).unwrap()["version"]
-            .as_str()
-            .unwrap()
-            .to_string();
-        for key in ["before", "after"] {
-            let query = format!("{key}=1&version={version}&max_bytes=512");
-            assert_eq!(
-                super::log_page(&path, &super::Query(&query)).unwrap_err().0,
-                400
-            );
         }
     }
 
