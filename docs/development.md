@@ -30,7 +30,7 @@ After a harness upgrade, run `acom check-activity PATH` against an installation,
 
 Large tool payloads are indexed inside the compressed activity stream. Native recovery has independent retention and works when activity is excluded from an archive or deleted. A synthetic comparison of 2,048 paired tool records with 128 KiB frames found that replacing shared text with references saved 20% of the compressed bytes at 25% overlap and 42% at 75% overlap. Expanding a referenced result required a second frame lookup. This comparison assumes a matching native payload is already durable. Independent stores also handle stdout-only records and provider rewrites without dangling references.
 
-The Claude background-input probe uses the installed CLI, a private temporary home and a loopback HTTP server with synthetic responses. Run `ACOM_CLAUDE_PROTOCOL_TEST=1 node --test tests/claude-streaming.cjs` to check a new CLI version without model usage. On 2.1.296, a second streaming input produced a reply before the background Bash task completed. The deployed launch protocol closes stdin after writing the initial prompt. Switching it to a persistent channel also requires single-consumer receipt handling, quota/accounting tests across multiple provider replies, and a reliable close when there is no further work.
+The Claude background-input probe uses the installed CLI, a private temporary home and a loopback HTTP server with synthetic responses. Run `ACOM_CLAUDE_PROTOCOL_TEST=1 node --test tests/claude-streaming.cjs` to check a new CLI version without model usage. A separate live check with Claude Code 2.1.296 and Haiku 4.5 received a reply to a second streaming input while the original background Bash process was still running. The probe exercises the provider protocol directly. acom closes stdin after writing the initial prompt, so this path does not deliver queued messages in a running acom turn. Switching it to a persistent channel also requires single-consumer receipt handling, quota/accounting tests across multiple provider replies, and a reliable close when there is no further work.
 
 ## Licenses and releases
 
@@ -50,7 +50,7 @@ The reviewed dependency graphs are the default aarch64 and x86_64 GNU Linux buil
 
 Deterministic regression tests use fake clients and require Node with `node:sqlite` (Node 24+ is a suitable choice).
 
-When developing beside a running instance, use a separate `CARGO_TARGET_DIR` and point `ACOM_BINARY` at that build; do not replace binaries used by live agents. Test fixtures use isolated data directories.
+When developing beside a running instance, use a separate `CARGO_TARGET_DIR` and point `ACOM_BINARY` at that build; do not replace binaries used by live agents. Test fixtures use isolated data directories. Direct SQLite fixture connections sharing a running server need a busy timeout. For delivery receipts recorded after a response flush, wait for the receipt with a bounded deadline.
 
 Compare historical revisions in a separate worktree and target directory. Returning to a branch restores its source, not its built executable.
 
