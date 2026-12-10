@@ -306,7 +306,7 @@ async function fixture(run) {
     }
     if (pathname === '/dashboard') {
       const rows=projectRows().map(p=>({...p, ...Object.fromEntries(['working','idle','paused','crashed'].map(state=>[state,data.agents.filter(a=>a.project===p.id&&a.state===state).length])),starts_held:!!data.holdExceptions&&!data.holdExceptions.includes(p.id)}));
-      return send({items:rows,total:rows.length,total_projects:rows.length,total_agents:data.agents.length,total_working:rows.reduce((n,p)=>n+p.working,0),total_paused:rows.reduce((n,p)=>n+p.paused,0),revision:hash([rows,data.holdExceptions]),has_more:false,next_cursor:null,
+      return send({items:rows,total:rows.length,total_projects:rows.length,total_agents:data.agents.length,...Object.fromEntries(['working','idle','paused','crashed','unread'].map(key=>['total_'+key,rows.reduce((n,p)=>n+p[key],0)])),revision:hash([rows,data.holdExceptions]),has_more:false,next_cursor:null,
         ...globalEligible(),restart_paused:data.agents.filter(a=>a.state==='paused'&&a.pause_reason==='restart').length,startup_hold:{active:!!data.holdExceptions,project_held:false}});
     }
     if (req.url.startsWith('/overview')) {

@@ -912,6 +912,8 @@ mod tests {
         assert_eq!(first["total_agents"], 2);
         assert_eq!(first["items"][0]["id"], f.ids[0]);
         assert_eq!(first["items"][0]["unread"], 1);
+        let unread = first["total_unread"].as_i64().unwrap();
+        assert_eq!(unread, f.ws.unread_total().unwrap());
         assert_eq!(first["items"][0]["starts_held"], false);
         assert_eq!(poll("limit=1", &first)["unchanged"], true);
         let next_query = format!("limit=1&cursor={}", first["next_cursor"].as_str().unwrap());
@@ -931,6 +933,8 @@ mod tests {
         let updated = poll("limit=1", &first);
         assert_eq!(updated["pause_eligible"], 1);
         assert_eq!(updated["items"][0]["idle"], 1);
+        assert_eq!(updated["total_idle"], 1);
+        assert_eq!(get("search=TWO")["total_unread"], unread - 1);
         assert_eq!(updated["items"][0]["unread"], 0);
         one.lock()
             .db
@@ -980,6 +984,11 @@ mod tests {
         assert_eq!(filtered["total_paused"], 1);
         assert_eq!(filtered["total_working"], 1);
         assert_eq!(filtered["items"][0]["id"], f.ids[1]);
+        one.lock()
+            .db
+            .execute("UPDATE agents SET state='crashed'", [])
+            .unwrap();
+        assert_eq!(get("search=TWO")["total_crashed"], 1);
         assert_eq!(get("search=%25")["total"], 0);
         assert_eq!(get("search=workspace-api-test")["total"], 2);
         let path = f.root.join("ANew");

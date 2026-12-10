@@ -41,7 +41,7 @@ test('dashboard keeps a stable visible page as counts, queries and layouts chang
         const revision = [window.rev, cursor, search].join('/');
         if (query.get('since') === revision) return {unchanged: true, revision};
         return {items, total: rows.length, total_projects: entries.length, total_agents: entries.reduce((sum, x) => sum + x.agents, 0),
-          total_working: 0, total_paused: 0, has_more: cursor + items.length < rows.length, next_cursor: String(cursor + items.length), revision, startup_hold: {active: false}};
+          total_working: 0, total_idle: entries.length, total_paused: 0, total_crashed: 0, total_unread: 0, has_more: cursor + items.length < rows.length, next_cursor: String(cursor + items.length), revision, startup_hold: {active: false}};
       }
     });
     await dash.refresh();
@@ -50,7 +50,7 @@ test('dashboard keeps a stable visible page as counts, queries and layouts chang
   const rows = page.locator('#dashboard-rows tr');
   const totals = () => page.locator('.dashboard-table th [data-total]').allTextContents();
   const search = page.locator('#dashboard-search');
-  assert.deepEqual(await totals(), ['30','33','0','0']);
+  assert.deepEqual(await totals(), ['30','33','0','30','0','0','0']);
   assert.equal(await rows.count(), 25);
   assert.equal(await rows.first().locator('.dashboard-name').getAttribute('href'), '/?project=1');
   const agents = rows.first().locator('[data-metric="agents"]');
@@ -97,7 +97,7 @@ test('dashboard keeps a stable visible page as counts, queries and layouts chang
   await page.waitForFunction(() => document.querySelectorAll('#dashboard-rows tr').length === 1);
   await page.evaluate(() => window.release());
   assert.equal(await rows.first().locator('.dashboard-name').textContent(), 'Project 30');
-  assert.deepEqual(await totals(), ['30','33','0','0']);
+  assert.deepEqual(await totals(), ['30','33','0','30','0','0','0']);
   for (const width of [320,390,768,1024,1440]) {
     await page.setViewportSize({width,height:800});
     assert.ok(await page.locator('.dashboard-table thead [data-total]').evaluateAll(fields => fields.every(field => {
@@ -107,10 +107,10 @@ test('dashboard keeps a stable visible page as counts, queries and layouts chang
   }
   await search.fill('no such project');
   await page.getByText('No matching projects.', {exact: true}).waitFor();
-  assert.deepEqual(await totals(), ['30','33','0','0']);
+  assert.deepEqual(await totals(), ['30','33','0','30','0','0','0']);
   assert.equal(await page.locator('th [data-total=total_agents]').isVisible(),true);
   await page.evaluate(() => { window.entries = []; window.rev++; });
   await search.fill('');
   await page.getByText('No projects yet.', {exact: true}).waitFor();
-  assert.deepEqual(await totals(), ['0','0','0','0']);
+  assert.deepEqual(await totals(), ['0','0','0','0','0','0','0']);
 });

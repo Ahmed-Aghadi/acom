@@ -6,7 +6,7 @@ Give agents tasks, follow their work, and talk to them in threads. Agents can me
 
 ![Dark-mode overview with grouped agents, usage, activity and shared locks](docs/images/overview.png)
 
-Screenshots show the actual UI with synthetic sample data. Account usage is unknown; no model turns were run to capture them.
+Screenshots use synthetic projects and account readings. Capturing them does not run model turns.
 
 [Quickstart](#quickstart) · [Conversations](#conversations) · [Search](#search) · [Limits and recovery](#limits-and-recovery) · [Documentation](#documentation)
 

@@ -354,7 +354,7 @@ impl Workspace {
         self.engines()
             .into_iter()
             .try_fold(0_i64, |total, (_, engine)| {
-                Ok(total.saturating_add(engine.project_view(1)?["unread"].as_i64().unwrap_or(0)))
+                Ok(total.saturating_add(engine.dashboard_counts()?.1))
             })
     }
 

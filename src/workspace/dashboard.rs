@@ -76,15 +76,21 @@ impl Workspace {
         let total_projects = engines.len();
         let mut total_agents = 0;
         let mut total_working = 0;
+        let mut total_idle = 0;
         let mut total_paused = 0;
+        let mut total_crashed = 0;
+        let mut total_unread = 0;
         let mut pause = 0;
         let mut resume = 0;
         let mut restart = 0;
         for (id, engine) in engines {
             let index = indexes.get(&id);
-            let (counts, unread, held) = engine.dashboard_counts(index.is_some())?;
+            let (counts, unread, held) = engine.dashboard_counts()?;
             total_agents += counts["agents"].as_i64().unwrap();
             total_working += counts["working"].as_i64().unwrap();
+            total_idle += counts["idle"].as_i64().unwrap();
+            total_crashed += counts["crashed"].as_i64().unwrap();
+            total_unread += unread;
             total_paused += counts["paused"].as_i64().unwrap();
             pause += counts["pause_eligible"].as_i64().unwrap();
             if !held {
@@ -102,7 +108,8 @@ impl Workspace {
         }
         let mut page = json!({
             "items":[], "total":total, "total_projects":total_projects, "total_agents":total_agents,
-            "total_working":total_working, "total_paused":total_paused,
+            "total_working":total_working, "total_idle":total_idle, "total_paused":total_paused,
+            "total_crashed":total_crashed, "total_unread":total_unread,
             "pause_eligible":pause,"resume_eligible":resume,"restart_paused":restart,
             "startup_hold":self.startup_hold(None)?, "revision":"0000000000000000",
             "has_more":false,"next_cursor":null

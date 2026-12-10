@@ -6455,7 +6455,7 @@ impl App {
 
     /// Each workspace engine contains one project. Polls read revision counters;
     /// a message never forces a rescan of agents, or vice versa.
-    pub(crate) fn dashboard_counts(&self, visible: bool) -> R<(Value, Option<i64>, bool)> {
+    pub(crate) fn dashboard_counts(&self) -> R<(Value, i64, bool)> {
         let st = self.lock();
         let (agents_version, unread_version): (i64, i64) = st.db.query_row(
             "SELECT (SELECT value FROM view_revisions WHERE name='agents'), sum(value)
@@ -6478,7 +6478,7 @@ impl App {
             ), [])?.pop().unwrap();
             cache.agents = Some((agents_version, counts));
         }
-        if visible && cache.unread.map(|(version, _)| version) != Some(unread_version) {
+        if cache.unread.map(|(version, _)| version) != Some(unread_version) {
             let unread = st.db.query_row(
                 &format!("SELECT unread FROM ({}) WHERE id=1", Self::project_sql()),
                 [],
@@ -6488,7 +6488,7 @@ impl App {
         }
         Ok((
             cache.agents.as_ref().unwrap().1.clone(),
-            cache.unread.map(|(_, n)| n),
+            cache.unread.unwrap().1,
             st.starts_held,
         ))
     }

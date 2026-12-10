@@ -278,7 +278,6 @@
       .dashboard-table thead { display:block; }
       .dashboard-table thead tr { display:flex; flex-wrap:wrap; gap:4px 14px; padding:8px 12px; border-top:1px solid var(--line); background:var(--surface); }
       .dashboard-table th, .dashboard-table th:first-child { width:auto; padding:0; border:0; }
-      .dashboard-table th:not(:has([data-total])) { position:absolute; clip-path:inset(50%); width:1px; height:1px; overflow:hidden; }
       .dashboard-table table, .dashboard-table tbody { display: block; }
       .dashboard-table tbody tr { display: flex; flex-wrap: wrap; column-gap:14px; padding:14px 16px; border-top:1px solid var(--line); background: var(--panel); }
       .dashboard-table td { display: block; padding: 0; border: 0; }
@@ -775,9 +774,9 @@
               <th scope="col" title="Projects across the installation">Projects (<span data-total="total_projects">—</span>)</th>
               <th scope="col" title="Agents across all projects">Agents (<span data-total="total_agents">—</span>)</th>
               <th scope="col" title="Working agents across all projects">Working (<span data-total="total_working">—</span>)</th>
-              <th scope="col">Idle</th>
+              <th scope="col" title="Idle agents across all projects">Idle (<span data-total="total_idle">—</span>)</th>
               <th scope="col" title="Paused agents across all projects">Paused (<span data-total="total_paused">—</span>)</th>
-              <th scope="col">Crashed</th><th scope="col">Unread</th>
+              <th scope="col" title="Crashed agents across all projects">Crashed (<span data-total="total_crashed">—</span>)</th><th scope="col" title="Unread messages across all projects">Unread (<span data-total="total_unread">—</span>)</th>
             </tr></thead>
             <tbody id="dashboard-rows" role="rowgroup"></tbody>
           </table>
