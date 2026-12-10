@@ -7446,16 +7446,6 @@ impl App {
         let (name, path) = st.project(project)?;
         a["project_name"] = json!(name);
         a["project_path"] = json!(path);
-        a["conversation_history"] =
-            json!(
-                a["session"]
-                    .as_str()
-                    .and_then(|session| crate::harness::history_file(
-                        a["harness"].as_str().unwrap(),
-                        session
-                    ))
-            );
-        a["activity_command"] = json!(format!("acom log {id}"));
         a["running_configuration"] = json!(
             st.procs
                 .get(&id)
@@ -7502,15 +7492,23 @@ impl App {
             ),
             params![id, agent.unwrap_or(0)]
         )?);
-        if agent.is_some_and(|viewer| viewer > 0 && viewer != id) {
-            a["conversation_history"] = Value::Null;
-            a["activity_command"] = Value::Null;
-        }
         a["lost_locks"] = json!(rows(
             &st.db,
             "SELECT at, text FROM notices WHERE agent_id=?1 AND text LIKE 'You no longer hold lock %' ORDER BY id DESC LIMIT 20",
             [id],
         )?);
+        drop(st);
+        // Provider directories can be large. Resolve private paths only for their readers,
+        // after releasing the project lock needed by workers and other requests.
+        let private = agent.is_none_or(|viewer| viewer == 0 || viewer == id);
+        a["activity_command"] = json!(private.then(|| format!("acom log {id}")));
+        a["conversation_history"] = if private {
+            json!(a["session"].as_str().and_then(|session| {
+                crate::harness::history_file(a["harness"].as_str().unwrap(), session)
+            }))
+        } else {
+            Value::Null
+        };
         Ok(a)
     }
 

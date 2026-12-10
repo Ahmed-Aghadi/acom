@@ -884,38 +884,34 @@ fn follow_side_file(
             && let Ok(mut f) = File::open(p)
             && f.seek(SeekFrom::Start(pos)).is_ok()
         {
-            let mut buf = Vec::new();
-            if let Ok(n) = f.read_to_end(&mut buf) {
-                pos += n as u64;
-                partial.extend_from_slice(&buf);
-                while let Some(i) = partial.iter().position(|&c| c == b'\n') {
-                    let applied = match session.as_deref() {
-                        Some(session) => apply_side_line(
-                            app,
-                            id,
-                            harness,
-                            session,
-                            String::from_utf8_lossy(&partial[..=i]).trim_end(),
-                            events,
-                        ),
-                        None => Ok(false),
-                    };
-                    match applied {
-                        Ok(true) => {
-                            partial.drain(..=i);
+            let mut reader = BufReader::new(f);
+            while native_line_ready(&mut reader, &mut partial, &mut pos, finished) {
+                let applied = match session.as_deref() {
+                    Some(session) => apply_side_line(
+                        app,
+                        id,
+                        harness,
+                        session,
+                        String::from_utf8_lossy(&partial).trim_end(),
+                        events,
+                    ),
+                    None => Ok(false),
+                };
+                match applied {
+                    Ok(true) => {
+                        partial.clear();
+                    }
+                    Ok(false) => {
+                        partial.clear();
+                        continue 'follow;
+                    }
+                    Err(error) => {
+                        eprintln!("agent {id}: couldn't check native session: {}", error.1);
+                        if finished {
+                            return;
                         }
-                        Ok(false) => {
-                            partial.clear();
-                            continue 'follow;
-                        }
-                        Err(error) => {
-                            eprintln!("agent {id}: couldn't check native session: {}", error.1);
-                            if finished {
-                                return;
-                            }
-                            thread::sleep(Duration::from_secs(1));
-                            continue 'follow;
-                        }
+                        thread::sleep(Duration::from_secs(1));
+                        continue 'follow;
                     }
                 }
             }
@@ -947,6 +943,24 @@ fn follow_side_file(
         }
         thread::sleep(Duration::from_secs(1));
     }
+}
+
+// Keep an unfinished line across polls and a finished line until it has been applied.
+fn native_line_ready(
+    reader: &mut impl BufRead,
+    line: &mut Vec<u8>,
+    pos: &mut u64,
+    finished: bool,
+) -> bool {
+    if !line.ends_with(b"\n") {
+        let before = line.len();
+        let result = reader.read_until(b'\n', line);
+        *pos += (line.len() - before) as u64;
+        if result.is_err() {
+            return false;
+        }
+    }
+    line.ends_with(b"\n") || (finished && !line.is_empty())
 }
 
 fn current_session(app: &App, id: i64) -> R<Option<String>> {
@@ -1004,6 +1018,34 @@ mod tests {
     use super::*;
     use crate::app::now;
     use std::sync::Mutex;
+
+    #[test]
+    fn native_lines_resume_partial_reads_and_retry_delivery_without_skipping() {
+        let (mut line, mut pos) = (Vec::new(), 0);
+        let mut first = b"one\ntw".as_slice();
+        assert!(native_line_ready(&mut first, &mut line, &mut pos, false));
+        assert_eq!((&line[..], pos), (&b"one\n"[..], 4));
+        assert!(native_line_ready(&mut first, &mut line, &mut pos, false));
+        assert_eq!(first, b"tw");
+        line.clear();
+        assert!(!native_line_ready(&mut first, &mut line, &mut pos, false));
+        assert_eq!(pos, 6);
+        let mut next = b"o\nthree\n".as_slice();
+        for expected in [b"two\n".as_slice(), b"three\n"] {
+            assert!(native_line_ready(&mut next, &mut line, &mut pos, false));
+            assert_eq!(line, expected);
+            line.clear();
+        }
+        assert!(!native_line_ready(&mut next, &mut line, &mut pos, false));
+        assert_eq!(pos, 14);
+
+        let mut tail = b"final".as_slice();
+        assert!(!native_line_ready(&mut tail, &mut line, &mut pos, false));
+        assert!(native_line_ready(&mut tail, &mut line, &mut pos, true));
+        assert_eq!((&line[..], pos), (&b"final"[..], 19));
+        line.clear();
+        assert!(!native_line_ready(&mut tail, &mut line, &mut pos, true));
+    }
 
     #[test]
     fn captured_activity_preserves_diagnostics_and_classifies_new_events() {

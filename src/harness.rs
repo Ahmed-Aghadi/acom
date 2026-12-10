@@ -871,6 +871,17 @@ fn find_session(dir: &Path, session: &str, depth: usize, codex: bool) -> Option<
     if depth == 0 {
         return None;
     }
+    if !codex && depth == 1 {
+        // Claude uses the exact session ID as the filename in each project directory.
+        if Path::new(session).file_name()? != std::ffi::OsStr::new(session) {
+            return None;
+        }
+        let path = dir.join(format!("{session}.jsonl"));
+        return std::fs::symlink_metadata(&path)
+            .ok()?
+            .is_file()
+            .then_some(path);
+    }
     for entry in std::fs::read_dir(dir).ok()?.flatten() {
         let Ok(kind) = entry.file_type() else {
             continue;
@@ -928,6 +939,11 @@ mod tests {
             Some(transcript.clone())
         );
         std::fs::remove_file(&transcript).unwrap();
+        let external_file = root.join("elsewhere.jsonl");
+        std::fs::write(&external_file, "{}").unwrap();
+        std::os::unix::fs::symlink(&external_file, &transcript).unwrap();
+        assert_eq!(find_session(&claude, &session, 1, false), None);
+        assert_eq!(find_session(&claude, "../../elsewhere", 1, false), None);
         let external = root.join("external");
         std::fs::create_dir(&external).unwrap();
         std::fs::write(external.join(format!("{session}.jsonl")), "{}").unwrap();

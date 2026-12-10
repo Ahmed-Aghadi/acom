@@ -171,6 +171,10 @@ fn db_at(path: &Path, writable: bool) -> io::Result<Connection> {
     db.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA foreign_keys=ON")
         .map_err(invalid)?;
     if writable {
+        // Returning freed pages at commit also bounds the on-disk and exported
+        // backup when a provider truncates a transcript or removes sidecars.
+        db.execute_batch("PRAGMA auto_vacuum=FULL")
+            .map_err(invalid)?;
         db.execute_batch(SCHEMA).map_err(invalid)?;
     }
     Ok(db)
@@ -297,17 +301,17 @@ fn capture_file(
 
     let mut buf = vec![0; CHUNK];
     let mut pos = 0;
+    let mut signature = Context::new(&SHA256);
+    let mut previous_hash =
+        sql(tx.prepare("SELECT hash FROM chunks WHERE session=? AND path=? AND seq=?"))?;
     while pos < size {
         let len = (size - pos).min(CHUNK as u64) as usize;
         f.read_exact(&mut buf[..len])?;
         let hash = digest(&SHA256, &buf[..len]);
+        signature.update(hash.as_ref());
         let seq = pos / CHUNK as u64;
-        let prior = sql(tx
-            .query_row(
-                "SELECT hash FROM chunks WHERE session=? AND path=? AND seq=?",
-                params![sid, name, seq],
-                |r| r.get::<_, Vec<u8>>(0),
-            )
+        let prior = sql(previous_hash
+            .query_row(params![sid, name, seq], |r| r.get::<_, Vec<u8>>(0))
             .optional())?;
         if prior.as_deref() != Some(hash.as_ref()) {
             let z = crate::compression::compress(&buf[..len], 3)?;
@@ -331,14 +335,8 @@ fn capture_file(
         "DELETE FROM chunks WHERE session=? AND path=? AND seq>=?",
         params![sid, name, size.div_ceil(CHUNK as u64)],
     ))?;
-    let mut hashes =
-        sql(tx.prepare("SELECT hash FROM chunks WHERE session=? AND path=? ORDER BY seq"))?;
-    let mut sig = Context::new(&SHA256);
-    for hash in sql(hashes.query_map(params![sid, name], |r| r.get::<_, Vec<u8>>(0)))? {
-        sig.update(&sql(hash)?)
-    }
     sql(tx.execute("UPDATE files SET size=?,dev=?,ino=?,modified=?,nanos=?,changed=?,changed_nanos=?,signature=? WHERE session=? AND path=?",
-        params![size,before.1,before.2,before.3,before.4,before.5,before.6,sig.finish().as_ref(),sid,name]))?;
+        params![size,before.1,before.2,before.3,before.4,before.5,before.6,signature.finish().as_ref(),sid,name]))?;
     Ok(true)
 }
 
@@ -622,15 +620,6 @@ pub fn validate_snapshot(path: &Path) -> io::Result<()> {
     if schema(&db)? != schema(&expected)? {
         return Err(invalid("unexpected native backup schema"));
     }
-    if sql(db.query_row("PRAGMA quick_check(1)", [], |r| r.get::<_, String>(0)))? != "ok"
-        || sql(db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM pragma_foreign_key_check)",
-            [],
-            |r| r.get::<_, bool>(0),
-        ))?
-    {
-        return Err(invalid("native backup failed integrity check"));
-    }
     let invalid_metadata: bool=sql(db.query_row(
         "SELECT EXISTS(SELECT 1 FROM sessions WHERE id<=0
             OR typeof(session)!='text' OR length(CAST(session AS BLOB)) NOT BETWEEN 1 AND 128
@@ -645,6 +634,15 @@ pub fn validate_snapshot(path: &Path) -> io::Result<()> {
         params![MAX_SESSION,CHUNK,CHUNK*2,MAX_FILES],|r|r.get(0)))?;
     if invalid_metadata {
         return Err(invalid("invalid native backup metadata"));
+    }
+    if sql(db.query_row("PRAGMA quick_check(1)", [], |r| r.get::<_, String>(0)))? != "ok"
+        || sql(db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_foreign_key_check)",
+            [],
+            |r| r.get::<_, bool>(0),
+        ))?
+    {
+        return Err(invalid("native backup failed integrity check"));
     }
     let mut stmt = sql(db.prepare("SELECT id,session,provider,transcript,complete FROM sessions"))?;
     let sessions = sql(stmt.query_map([], manifest))?;
@@ -968,6 +966,33 @@ mod tests {
                 .join(results)
                 .join("output/part")
                 .is_file()
+        );
+    }
+
+    #[test]
+    fn removed_native_artifacts_release_disk_space() {
+        let f = Fixture::new("claude");
+        fs::write(f.provider_home.join(&f.main), b"conversation").unwrap();
+        let artifacts = f.provider_home.join(Path::new(&f.main).with_extension(""));
+        fs::create_dir(&artifacts).unwrap();
+        let side = artifacts.join("large-result");
+        let mut bytes = vec![0; CHUNK * 4];
+        File::open("/dev/urandom")
+            .unwrap()
+            .read_exact(&mut bytes)
+            .unwrap();
+        fs::write(&side, bytes).unwrap();
+        f.capture(true).unwrap();
+        let db = path(&f.home, 1);
+        let initial = fs::metadata(&db).unwrap().len();
+        assert!(initial >= (CHUNK * 4) as u64);
+
+        fs::remove_file(&side).unwrap();
+        f.capture(true).unwrap();
+        assert!(fs::metadata(&db).unwrap().len() < initial / 4);
+        assert_eq!(
+            fs::read(f.extract("recovered").join(f.main)).unwrap(),
+            b"conversation"
         );
     }
 
