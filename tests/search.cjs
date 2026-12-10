@@ -117,7 +117,12 @@ test('real server search, membership discovery and deep links preserve project s
       await browserPage.waitForFunction(id=>state.threads[0]?.project===id && !state.pages.threads.revalidate,projects[0].id);
       assert.deepEqual(pageErrors,[]);
     }
-    for(const project of projects){const db=new DatabaseSync(path.join(projectHome(home,project.id),'acom.db'),{readOnly:true});try{assert.equal(db.prepare('SELECT count(*) n FROM agents WHERE pid IS NOT NULL OR session_id IS NOT NULL').get().n,0);}finally{db.close();}}
+    for (const project of projects) {
+      const db = new DatabaseSync(path.join(projectHome(home,project.id),'acom.db'), {readOnly:true,timeout:5000});
+      try {
+        assert.equal(db.prepare('SELECT count(*) n FROM agents WHERE pid IS NOT NULL OR session_id IS NOT NULL').get().n, 0);
+      } finally { db.close(); }
+    }
   }finally{
     try{if(browser)await browser.close();}
     finally{
