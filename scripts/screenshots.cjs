@@ -130,7 +130,7 @@ async function main() {
     await page.setViewportSize({ width: 1600, height: await page.evaluate(() => document.documentElement.scrollHeight) });
     await page.screenshot({ path: path.join(images, 'overview.png'), fullPage: true, animations: 'disabled' });
     await page.setViewportSize({ width: 1600, height: 1000 });
-    await page.locator('[data-agent="1"] [data-action=details]').click();
+    await page.locator('[data-agent="3"] [data-action=details]').click();
     await page.locator('#agent-field-task').waitFor();
     await page.locator('#agent-dialog').screenshot({path:path.join(images,'agent.png'),animations:'disabled'});
     await page.locator('[data-close=agent-dialog]').click();
