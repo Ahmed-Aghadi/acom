@@ -2442,9 +2442,19 @@ fn text_or_stdin(words: Vec<String>) -> String {
     if !words.is_empty() {
         return words.join(" ");
     }
-    let mut s = String::new();
-    let _ = std::io::stdin().read_to_string(&mut s);
-    s
+    read_input_text(std::io::stdin().lock(), "text on stdin")
+}
+
+fn read_input_text(input: impl Read, label: &str) -> String {
+    let mut bytes = Vec::new();
+    input
+        .take((server::MAX_REQUEST_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)
+        .unwrap_or_else(|e| die(&format!("cannot read {label}: {e}")));
+    if bytes.len() > server::MAX_REQUEST_BYTES {
+        die(&format!("{label} exceeds 16 MiB"));
+    }
+    String::from_utf8(bytes).unwrap_or_else(|_| die(&format!("{label} must be valid UTF-8")))
 }
 
 fn t(v: &Value) -> String {
@@ -2803,8 +2813,8 @@ fn print_agent(a: &Value) {
 }
 
 fn hook() {
-    let mut stdin = String::new();
-    let _ = std::io::stdin().read_to_string(&mut stdin);
+    // Drain the provider's tool result without retaining a copy in the hook process.
+    let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
     let (Some(id), Ok(url)) = (my_id(), std::env::var("ACOM_URL")) else {
         return;
     };

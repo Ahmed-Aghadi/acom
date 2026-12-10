@@ -54,9 +54,14 @@ async function fixture(run) {
     const projects = [];
     for (const project of projectDirs) projects.push(await api('/projects', 200, { path: project }));
     const projectHomes=projects.map(project=>path.join(home,'projects',project.id));
-    const cores=projectHomes.map(projectHome=>{const db=new DatabaseSync(path.join(projectHome,'acom.db'));databases.push(db);return db;});
-    const shared=new DatabaseSync(path.join(home,'global','shared.db'));databases.push(shared);
-    const registry=new DatabaseSync(path.join(home,'global','acom.db'));databases.push(registry);
+    const open = file => {
+      const db = new DatabaseSync(file, { timeout: 5000 });
+      databases.push(db);
+      return db;
+    };
+    const cores = projectHomes.map(projectHome => open(path.join(projectHome, 'acom.db')));
+    const shared = open(path.join(home, 'global', 'shared.db'));
+    const registry = open(path.join(home, 'global', 'acom.db'));
     cores[0].prepare('INSERT INTO agents(id,project,name,task,harness,model,effort,state,launched_by,launched_at) VALUES(11,1,?,?,?,?,?,?,0,0)').run('First','Never launched','codex','gpt-6-sol','medium','closed');
     cores[1].prepare('INSERT INTO agents(id,project,name,task,harness,model,effort,state,launched_by,launched_at) VALUES(11,1,?,?,?,?,?,?,0,0)').run('Second','Never launched','claude','claude-opus-5-5','high','closed');
     const logs=projectHomes.map(projectHome=>path.join(projectHome,'logs'));

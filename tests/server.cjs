@@ -864,6 +864,8 @@ process.stdin.on('end', async () => {
       {args:['send','--thread',String(cliThread.id),'--stdin'],input:multiline,error:/unexpected argument.*--stdin/},
       {args:['send','--thread',String(cliThread.id),'--invented-input'],input:multiline,error:/unexpected argument.*--invented-input/},
       {args:['send','--thread',String(cliThread.id)],input:' \n\t',error:/message is empty/},
+      {args:['send','--thread',String(cliThread.id)],input:Buffer.from([97,255]),error:/stdin must be valid UTF-8/},
+      {args:['send','--thread',String(cliThread.id)],input:Buffer.alloc(16*1024*1024+1,97),error:/stdin exceeds 16 MiB/},
       {args:['send','--thread','99999'],input:multiline,error:/no thread/},
     ]) {
       const failed=spawnSync(binary,failure.args,{cwd:first,env:{...env,...actor},encoding:'utf8',input:failure.input});

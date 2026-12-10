@@ -23,7 +23,7 @@ const NAVIGATION: &str = include_str!("ui-navigation.js");
 const CHARTS: &str = include_str!("charts.js");
 const PROJECT_DATA: &str = include_str!("project-data.js");
 const MARKDOWN_NOTICES: &str = include_str!("vendor/NOTICES.txt");
-const MAX_REQUEST_BYTES: usize = 16 * 1024 * 1024;
+pub(crate) const MAX_REQUEST_BYTES: usize = 16 * 1024 * 1024;
 mod metrics_api;
 mod workspace_api;
 static STOP_REQUESTED: AtomicBool = AtomicBool::new(false);

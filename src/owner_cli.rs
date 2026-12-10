@@ -224,8 +224,7 @@ pub fn project() -> String {
 }
 
 pub fn read_json(file: &str) -> Value {
-    const MAX: u64 = 16 * 1024 * 1024;
-    let mut input: Box<dyn Read> = if file == "-" {
+    let input: Box<dyn Read> = if file == "-" {
         Box::new(std::io::stdin())
     } else {
         Box::new(
@@ -233,17 +232,8 @@ pub fn read_json(file: &str) -> Value {
                 .unwrap_or_else(|e| die(&format!("can't read JSON file: {e}"))),
         )
     };
-    let mut bytes = Vec::new();
-    input
-        .by_ref()
-        .take(MAX + 1)
-        .read_to_end(&mut bytes)
-        .unwrap_or_else(|e| die(&format!("can't read JSON: {e}")));
-    if bytes.len() as u64 > MAX {
-        die("JSON input exceeds 16 MiB");
-    }
-    let text = std::str::from_utf8(&bytes).unwrap_or_else(|_| die("JSON input must be UTF-8"));
-    server::parse_json(text).unwrap_or_else(|e| die(&e.1))
+    let text = read_input_text(input, "JSON input");
+    server::parse_json(&text).unwrap_or_else(|e| die(&e.1))
 }
 
 pub fn grants_file(file: &str) -> Value {

@@ -732,6 +732,16 @@ test('message receipts distinguish summary delivery, complete fetch and independ
     const thread = (await create({ members: ['1', '2'] })).id;
     const post = async text => (await api('POST', '/messages', { agent: 0, thread, text })).id;
     const detail = async id => (await api('GET', `/messages/${id}/receipts?after=0`)).items;
+    const recorded = async (id, agent, field) => {
+      // The delivery response reaches the client before the server can commit its receipt.
+      const deadline = Date.now() + 5000;
+      for (;;) {
+        const row = (await detail(id)).find(row => row.id === agent);
+        if (row?.[field] > 0) return row;
+        assert.ok(Date.now() < deadline, `missing ${field} for message ${id}, agent ${agent}`);
+        await new Promise(resolve => setTimeout(resolve, 20));
+      }
+    };
     const bulk = ids => api('GET', `/threads/${thread}/message-receipts?ids=${ids.join(',')}`);
     const first = await post('one');
     const large = await post('second '.repeat(700));
@@ -751,9 +761,8 @@ test('message receipts distinguish summary delivery, complete fetch and independ
     assert.equal((await detail(first))[0].fetched_at, null);
     assert.equal(cli(['read', String(first)], 1).status, 0);
     await api('POST', '/marks', { agent: 1, ids: [first], mark: 'handled' });
-    const [fetched] = await detail(first);
+    const fetched = await recorded(first, 1, 'fetched_at');
     assert.equal(fetched.mark, 'handled');
-    assert.ok(fetched.fetched_at > 0);
     assert.equal(fetched.notified_at, null);
     await api('POST', `/threads/${thread}/members`, { agent: 0, members: ['3'] });
     await api('GET', `/messages/${first}?agent=3`);
@@ -774,7 +783,7 @@ test('message receipts distinguish summary delivery, complete fetch and independ
       const chunk = await api('GET', `${route}&offset=${offset}&version=${stub.version}`);
       offset = chunk.next_offset;
     }
-    assert.ok((await detail(large))[1].fetched_at > 0);
+    await recorded(large, 2, 'fetched_at');
     const same = await bulk([first, large]);
     assert.equal((await api('GET', `/threads/${thread}/message-receipts?ids=${first},${large}&since=${same.revision}`)).unchanged, true);
     assert.equal((await api('GET', `/messages/${first}/receipts?limit=1`)).has_more, true);
@@ -792,11 +801,11 @@ test('message receipts distinguish summary delivery, complete fetch and independ
       const piece = await api('GET', `${nestedRoute}&offset=${next}&version=${nested.version}`);
       next = piece.next_offset;
     }
-    assert.ok((await detail(small))[0].fetched_at > 0);
+    await recorded(small, 1, 'fetched_at');
     assert.equal((await detail(large))[0].fetched_at, null);
     const hook = await api('POST','/hook/2',{});
     assert.match(hook.text,/1 new message/);
-    assert.ok((await detail(small))[1].notified_at>0);
+    await recorded(small, 2, 'notified_at');
     assert.equal((await detail(small))[1].fetched_at,null);
     const own = (await api('POST','/messages',{agent:1,thread,text:'recipient-only counts'})).id;
     assert.deepEqual((await detail(own)).map(a=>a.id),[2,3]);

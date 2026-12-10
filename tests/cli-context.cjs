@@ -38,8 +38,9 @@ async function fixture(run, { actor, scoped = false, existing = true, respond } 
     CLAUDE_CONFIG_DIR: path.join(directory, 'claude'), PATH: '' };
   for (const key of ['ACOM_ID', 'CLAUDE_CODE_OAUTH_TOKEN', 'OPENAI_API_KEY']) delete env[key];
   if (actor !== undefined) env.ACOM_ID = String(actor);
-  const cli = args => new Promise((resolve, reject) => {
-    const child = spawn(binary, args, { cwd: directory, env, stdio: ['ignore', 'pipe', 'pipe'] });
+  const cli = (args, input) => new Promise((resolve, reject) => {
+    const child = spawn(binary, args, { cwd: directory, env, stdio: [input ? 'pipe' : 'ignore', 'pipe', 'pipe'] });
+    if (input) child.stdin.end(input);
     let stdout = '', stderr = '';
     child.stdout.on('data', value => stdout += value);
     child.stderr.on('data', value => stderr += value);
@@ -50,6 +51,17 @@ async function fixture(run, { actor, scoped = false, existing = true, respond } 
   try { await run({ cli, requests, directory }); }
   finally { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); fs.rmSync(directory, { recursive: true, force: true }); }
 }
+
+test('the tool hook drains its input and sends only a notification check', async () => {
+  await fixture(async ({ cli, requests }) => {
+    const result = await cli(['hook'], Buffer.alloc(1024 * 1024, 0xff));
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(JSON.parse(result.stdout).hookSpecificOutput.additionalContext, 'New message');
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].path, `/p/${project}/hook/7`);
+    assert.deepEqual(requests[0].body, {});
+  }, { actor: 7, scoped: true, respond: () => ({ text: 'New message' }) });
+});
 
 test('owner numeric IDs resolve the current project once and never use a root local route', async () => {
   await fixture(async ({ cli, requests }) => {
