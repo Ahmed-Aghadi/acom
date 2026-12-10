@@ -5001,13 +5001,23 @@ test('folder paging reaches every entry and restarts when the listing changes du
   assert.deepEqual(await page.locator('#folder-list [data-folder]').evaluateAll(nodes=>nodes.map(n=>n.dataset.folder)),Array.from({length:7},(_,i)=>`/home/example/folder${i+1}`));
 }));
 
+async function loadAllActivity(page) {
+  const older=page.locator('#log-older');
+  while(await older.isVisible()) {
+    // Scrolling a button into view can load the last page before a pointer click lands.
+    await older.evaluate(button=>button.focus({preventScroll:true}));
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(()=>!logLoading);
+  }
+}
+
 test('bounded log tails load older content, append deltas once and recover from rotation', async () => fixture(async (page,data) => {
   data.agents=[{id:1,project:projectId(1),name:'Worker',state:'working'}];
   data.agentLogs[1]=Array.from({length:300},(_,i)=>`Log line ${i}`);
   await manualPolling(page); await reloadPage(page); await page.locator('[data-action=details]').click();await page.locator('#agent-tabs-activity').click();
   await page.waitForFunction(()=>!agentLoading && document.querySelector('#agent-detail-status').textContent.startsWith('Live'));
   assert.equal(await page.locator('#log-rows .log-title').first().textContent(),'Log line 200');
-  while(await page.locator('#log-older').isVisible()){await page.locator('#log-older').click();await page.waitForFunction(()=>!logLoading);}
+  await loadAllActivity(page);
   data.agentLogs[1].push('New activity'); const start=data.getRequests.length;
   await page.evaluate(()=>refresh());
   assert.deepEqual(await page.locator('#log-rows .log-title').allTextContents(),data.agentLogs[1]);
@@ -5031,9 +5041,7 @@ test('following live activity bounds the rendered window and pages back to disca
   for(let i=0;i<4;i++)await page.evaluate(()=>refresh());
   assert.equal(await titles.last().textContent(),'Activity 401');
   assert.ok(await titles.count()<=300);
-  while(await page.locator('#log-older').isVisible()){
-    await page.locator('#log-older').click();await page.waitForFunction(()=>!logLoading);
-  }
+  await loadAllActivity(page);
   assert.deepEqual(await titles.allTextContents(),data.agentLogs[1]);
 }));
 
