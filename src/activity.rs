@@ -82,15 +82,8 @@ pub fn validate_snapshot(path: &Path) -> io::Result<()> {
     if invalid {
         return Err(ioerr("invalid activity index references"));
     }
-    let mut pos = 0;
-    visit_frames(&db, |start, frame| {
-        if start != pos {
-            return Err(ioerr("unexpected activity frame position"));
-        }
-        pos += frame.len() as i64;
-        Ok(())
-    })?;
-    validate_payloads(&db, pos)
+    let stream_size = visit_records(&db, |_, _, _| Ok(()))?;
+    validate_payloads(&db, stream_size)
 }
 
 // The writer assigns each payload a contiguous sequence of disjoint source spans. Reading
@@ -294,10 +287,10 @@ impl Writer {
         let mut raw = Vec::with_capacity(self.bytes.min(FRAME));
         for record in &self.pending {
             let prefix = format!("{} {} ", record.at, record.source as char);
-            raw.extend_from_slice(prefix.as_bytes());
+            append_bytes(&tx, &mut raw, &mut pos, prefix.as_bytes())?;
             let origin = pos + raw.len() as i64;
-            raw.extend_from_slice(&record.line);
-            raw.push(b'\n');
+            append_bytes(&tx, &mut raw, &mut pos, &record.line)?;
+            append_bytes(&tx, &mut raw, &mut pos, b"\n")?;
             let line = std::str::from_utf8(&record.line).unwrap_or("");
             let mut view = match record.source.to_ascii_uppercase() {
                 START | END => {
@@ -334,6 +327,7 @@ impl Writer {
             if let Some(reply) = view.reply {
                 tx.execute("UPDATE live SET reply=?1", [reply])?;
             }
+            let mut fields = Vec::new();
             for r in &mut view.rows {
                 if r.kind == "unknown" {
                     r.key = Some(format!("unknown:{}", r.title));
@@ -386,16 +380,19 @@ impl Writer {
                 } else {
                     revision
                 };
-                if let Some(pointer) = &r.pointer
-                    && let Some(raw) = raw_pointer(line, pointer)
-                {
-                    write_payload(
-                        &tx,
-                        id,
-                        r.slot,
-                        raw,
-                        origin + (raw.as_ptr() as usize - record.line.as_ptr() as usize) as i64,
-                    )?;
+                for (slot, pointer) in r.pointers.iter().enumerate() {
+                    if let Some(raw) = pointer
+                        .as_ref()
+                        .and_then(|p| raw_pointer(line, p, &mut fields))
+                    {
+                        write_payload(
+                            &tx,
+                            id,
+                            slot as i32,
+                            raw,
+                            origin + (raw.as_ptr() as usize - record.line.as_ptr() as usize) as i64,
+                        )?;
+                    }
                 }
             }
             if let Some(keys) = view.tasks {
@@ -412,10 +409,6 @@ impl Writer {
                     }
                 }
             }
-            if raw.len() >= FRAME {
-                insert_frames(&tx, &raw, &mut pos)?;
-                raw.clear();
-            }
         }
         insert_frames(&tx, &raw, &mut pos)?;
         tx.commit()?;
@@ -423,6 +416,23 @@ impl Writer {
         self.bytes = 0;
         Ok(())
     }
+}
+// Retain at most one incomplete frame, even for a single multi-megabyte tool result.
+fn append_bytes(db: &Connection, buffer: &mut Vec<u8>, pos: &mut i64, mut bytes: &[u8]) -> R<()> {
+    if !buffer.is_empty() {
+        let take = bytes.len().min(FRAME - buffer.len());
+        buffer.extend_from_slice(&bytes[..take]);
+        if buffer.len() < FRAME {
+            return Ok(());
+        }
+        insert_frames(db, buffer, pos)?;
+        buffer.clear();
+        bytes = &bytes[take..];
+    }
+    let full = bytes.len() / FRAME * FRAME;
+    insert_frames(db, &bytes[..full], pos)?;
+    buffer.extend_from_slice(&bytes[full..]);
+    Ok(())
 }
 fn insert_frames(db: &Connection, bytes: &[u8], pos: &mut i64) -> R<()> {
     for frame in bytes.chunks(FRAME) {
@@ -435,17 +445,34 @@ fn insert_frames(db: &Connection, bytes: &[u8], pos: &mut i64) -> R<()> {
     }
     Ok(())
 }
-fn raw_pointer<'a>(line: &'a str, pointer: &str) -> Option<&'a str> {
-    let mut value = line;
-    for seg in pointer.strip_prefix('/')?.split('/') {
-        value = if value.trim_start().starts_with('[') {
-            *serde_json::from_str::<Vec<&RawValue>>(value)
-                .ok()?
-                .get(seg.parse::<usize>().ok()?)?
-        } else {
-            serde_json::from_str::<HashMap<String, &RawValue>>(value)
-                .ok()?
-                .remove(seg)?
+enum Fields<'a> {
+    Object(HashMap<String, &'a RawValue>),
+    Array(Vec<&'a RawValue>),
+}
+
+// Consecutive details share parent objects and arrays. Keep only the path to the last
+// field so indexing many sibling blocks scans their containing array once.
+fn raw_pointer<'a>(
+    mut value: &'a str,
+    pointer: &str,
+    parents: &mut Vec<(&'a str, Fields<'a>)>,
+) -> Option<&'a str> {
+    for (depth, segment) in pointer.strip_prefix('/')?.split('/').enumerate() {
+        if parents
+            .get(depth)
+            .is_none_or(|(previous, _)| !std::ptr::eq(*previous, value))
+        {
+            parents.truncate(depth);
+            let fields = if value.trim_start().starts_with('[') {
+                Fields::Array(serde_json::from_str(value).ok()?)
+            } else {
+                Fields::Object(serde_json::from_str(value).ok()?)
+            };
+            parents.push((value, fields));
+        }
+        value = match &parents[depth].1 {
+            Fields::Array(entries) => entries.get(segment.parse::<usize>().ok()?)?,
+            Fields::Object(entries) => entries.get(segment)?,
         }
         .get();
     }
@@ -658,7 +685,7 @@ pub fn page(
         }
         let mut entry = json!({"id":r.get::<_,i64>(0)?,"revision":r.get::<_,i64>(1)?,"at":r.get::<_,i64>(2)?,"updated_at":r.get::<_,i64>(3)?,"kind":r.get::<_,String>(4)?,"phase":r.get::<_,String>(5)?,"title":r.get::<_,String>(6)?,"has_detail":r.get::<_,bool>(7)?});
         if items.is_empty() {
-            while used + entry.to_string().len() > budget {
+            while used + entry.to_string().len() + 1 > budget {
                 let title = entry["title"].as_str().unwrap();
                 if title.is_empty() {
                     return Err(bad("max_bytes too small for activity entry metadata"));
@@ -800,31 +827,37 @@ pub fn detail(
 }
 fn visit_frames(
     db: &Connection,
-    mut visit: impl FnMut(i64, &[u8]) -> io::Result<()>,
-) -> io::Result<()> {
+    mut visit: impl FnMut(&[u8]) -> io::Result<()>,
+) -> io::Result<i64> {
+    let mut pos = 0_i64;
     let mut stmt = db
         .prepare("SELECT pos,size,CASE WHEN length(data)<=? THEN data END FROM frames ORDER BY pos")
         .map_err(ioerr)?;
     let mut q = stmt.query([(FRAME + 2048) as i64]).map_err(ioerr)?;
     while let Some(r) = q.next().map_err(ioerr)? {
+        if r.get::<_, i64>(0).map_err(ioerr)? != pos {
+            return Err(ioerr("unexpected activity frame position"));
+        }
         let bytes = load_frame(
             r.get(1).map_err(ioerr)?,
             r.get_ref(2).map_err(ioerr)?.as_blob().map_err(ioerr)?,
         )
         .map_err(|e| ioerr(e.1))?;
-        visit(r.get(0).map_err(ioerr)?, &bytes)?;
+        pos = pos
+            .checked_add(bytes.len() as i64)
+            .ok_or_else(|| ioerr("activity stream size exceeds supported range"))?;
+        visit(&bytes)?;
     }
-    Ok(())
+    Ok(pos)
 }
 /// Visit fragments so even a very large captured tool result can be exported one frame at a time.
 fn visit_records(
-    path: &Path,
+    db: &Connection,
     mut visit: impl FnMut(u8, &[u8], bool) -> io::Result<()>,
-) -> io::Result<()> {
-    let db = read_db(path).map_err(ioerr)?;
+) -> io::Result<i64> {
     let mut header = Vec::with_capacity(24);
     let mut source = None;
-    visit_frames(&db, |_, bytes| {
+    let size = visit_frames(db, |bytes| {
         for segment in bytes.split_inclusive(|b| *b == b'\n') {
             let complete = segment.ends_with(b"\n");
             let mut rest = if complete {
@@ -866,10 +899,11 @@ fn visit_records(
     if source.is_some() || !header.is_empty() {
         return Err(ioerr("incomplete captured event"));
     }
-    Ok(())
+    Ok(size)
 }
 pub fn export_stdout(path: &Path, out: &mut impl io::Write) -> io::Result<()> {
-    visit_records(path, |source, fragment, complete| {
+    let db = read_db(path).map_err(ioerr)?;
+    visit_records(&db, |source, fragment, complete| {
         if matches!(source.to_ascii_uppercase(), CLAUDE | CODEX) {
             out.write_all(fragment)?;
             if complete && source.is_ascii_uppercase() {
@@ -877,7 +911,8 @@ pub fn export_stdout(path: &Path, out: &mut impl io::Write) -> io::Result<()> {
             }
         }
         Ok(())
-    })
+    })?;
+    Ok(())
 }
 pub fn coverage(path: &Path) -> io::Result<Value> {
     coverage_with_limit(path, 32 * 1024 * 1024)
@@ -886,7 +921,8 @@ fn coverage_with_limit(path: &Path, limit: usize) -> io::Result<Value> {
     let mut counts = BTreeMap::<String, [usize; 3]>::new();
     let mut partial = Vec::new();
     let mut oversized = false;
-    visit_records(path, |source, fragment, complete| {
+    let db = read_db(path).map_err(ioerr)?;
+    visit_records(&db, |source, fragment, complete| {
         let source = source.to_ascii_uppercase();
         if !matches!(source, CLAUDE | CODEX | SIDE) {
             return Ok(());

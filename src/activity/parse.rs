@@ -7,8 +7,7 @@ pub(super) struct Row {
     pub(super) phase: &'static str,
     pub(super) title: String,
     pub(super) key: Option<String>,
-    pub(super) pointer: Option<String>,
-    pub(super) slot: i32,
+    pub(super) pointers: [Option<String>; 2],
     pub(super) background: bool,
     pub(super) preserve_title: bool,
 }
@@ -35,9 +34,8 @@ impl Row {
         }
         self
     }
-    fn detail(mut self, p: impl Into<String>, slot: i32) -> Self {
-        self.pointer = Some(p.into());
-        self.slot = slot;
+    fn detail(mut self, p: impl Into<String>, slot: usize) -> Self {
+        self.pointers[slot] = Some(p.into());
         self
     }
 }
@@ -90,6 +88,32 @@ pub(super) fn kind_name(v: &Value) -> String {
         })
         .collect::<Vec<_>>()
         .join("/")
+}
+
+fn codex_problem(event: &Value, base: &str, terminal: bool) -> Row {
+    let pointer = ["/error/message", "/message", "/error"]
+        .into_iter()
+        .find(|p| event.pointer(p).is_some_and(|v| !v.is_null()))
+        .unwrap_or("/message");
+    row(
+        if terminal { "failure" } else { "status" },
+        if terminal { "failed" } else { "info" },
+        label(
+            event.pointer(pointer).unwrap_or(&Value::Null),
+            "Provider error",
+        ),
+    )
+    .detail(
+        format!(
+            "{base}{}",
+            if event["error"].is_object() {
+                "/error"
+            } else {
+                pointer
+            }
+        ),
+        0,
+    )
 }
 
 pub(super) fn classify(source: u8, v: &Value) -> View {
@@ -217,7 +241,7 @@ pub(super) fn classify(source: u8, v: &Value) -> View {
                         .or(v["task_type"].as_str())
                         .unwrap_or("Task");
                     let mut r = row("task", phase, name).group("task", &v["task_id"]);
-                    r.background = v["is_backgrounded"] == true;
+                    r.background = v["is_backgrounded"] == true && r.key.is_some();
                     r.preserve_title = !started;
                     if v["summary"].is_string() {
                         r = r.detail("/summary", 1)
@@ -229,9 +253,9 @@ pub(super) fn classify(source: u8, v: &Value) -> View {
                         let mut ids = Vec::new();
                         for task in tasks {
                             let id = task.get("id").or_else(|| task.get("task_id"));
-                            if let Some(id) =
-                                id.filter(|id| id.as_str().is_some_and(|s| s.len() <= 256))
-                            {
+                            if let Some(id) = id.filter(|id| {
+                                id.as_str().is_some_and(|s| !s.is_empty() && s.len() <= 256)
+                            }) {
                                 ids.push(format!("task:{}", text(id)));
                                 let mut r = row(
                                     "task",
@@ -244,7 +268,12 @@ pub(super) fn classify(source: u8, v: &Value) -> View {
                                 out.rows.push(r);
                             }
                         }
-                        out.tasks = Some(ids);
+                        // Only a complete list can tell us which previously observed tasks ended.
+                        if ids.len() == tasks.len() {
+                            out.tasks = Some(ids);
+                        } else {
+                            out.known = false;
+                        }
                     }
                 }
                 "permission_denied" => out.rows.push(
@@ -344,6 +373,41 @@ pub(super) fn classify(source: u8, v: &Value) -> View {
             _ => out.known = false,
         }
     } else {
+        let (event, base) = if t == "event_msg" {
+            (&v["payload"], "/payload")
+        } else if v["method"] == "model/rerouted" {
+            (&v["params"], "/params")
+        } else {
+            (v, "")
+        };
+        if v["method"] == "model/rerouted"
+            || matches!(
+                text(&event["type"]),
+                "model_reroute" | "model.rerouted" | "model_rerouted"
+            )
+        {
+            let from = event["from_model"]
+                .as_str()
+                .or(event["fromModel"].as_str())
+                .unwrap_or("requested model");
+            let to = event["to_model"]
+                .as_str()
+                .or(event["toModel"].as_str())
+                .unwrap_or("another model");
+            out.rows.push(
+                row(
+                    "failure",
+                    "failed",
+                    format!(
+                        "Provider switched model: {} → {}",
+                        preview(from),
+                        preview(to)
+                    ),
+                )
+                .detail(format!("{base}/reason"), 0),
+            );
+            return out;
+        }
         match t {
             "turn.started" => out.reply = Some(false),
             "turn.completed" => {
@@ -353,17 +417,7 @@ pub(super) fn classify(source: u8, v: &Value) -> View {
                         row("turn", "completed", "Provider reply finished").detail("/usage", 0),
                     )
                 } else {
-                    out.rows.push(
-                        row(
-                            "failure",
-                            "failed",
-                            label(
-                                v.pointer("/error/message").unwrap_or(&v["error"]),
-                                "Provider reply failed",
-                            ),
-                        )
-                        .detail("/error", 0),
-                    );
+                    out.rows.push(codex_problem(v, "", true));
                 }
             }
             "item.started" | "item.updated" | "item.completed" => {
@@ -399,14 +453,9 @@ pub(super) fn classify(source: u8, v: &Value) -> View {
                         }
                         r
                     }
-                    "mcp_tool_call" => row("tool", phase, label(&item["tool"], "MCP tool")).detail(
-                        if item["result"].is_null() {
-                            "/item/arguments"
-                        } else {
-                            "/item/result"
-                        },
-                        if item["result"].is_null() { 0 } else { 1 },
-                    ),
+                    "mcp_tool_call" => row("tool", phase, label(&item["tool"], "MCP tool"))
+                        .detail("/item/arguments", 0)
+                        .detail("/item/result", 1),
                     "web_search" => row("tool", phase, label(&item["query"], "Web search"))
                         .detail("/item/query", 0),
                     "file_change" => row("tool", phase, "Changed files").detail("/item/changes", 0),
@@ -424,33 +473,19 @@ pub(super) fn classify(source: u8, v: &Value) -> View {
                 };
                 out.rows.push(result.group("item", &item["id"]));
             }
-            "error" | "turn.failed" => out.rows.push(
-                row(
-                    if t == "error" { "status" } else { "failure" },
-                    if t == "error" { "info" } else { "failed" },
-                    label(
-                        v.pointer("/error/message").unwrap_or(&v["message"]),
-                        "Provider error",
-                    ),
-                )
-                .detail(
-                    if v["error"].is_object() {
-                        "/error/message"
-                    } else {
-                        "/message"
-                    },
-                    0,
-                ),
-            ),
-            "event_msg" => match text(&v["payload"]["type"]) {
-                "error" | "model_reroute" | "model_rerouted" => out.rows.push(
-                    row(
-                        "status",
-                        "info",
-                        label(&v["payload"]["message"], "Provider diagnostic"),
-                    )
-                    .detail("/payload/message", 0),
-                ),
+            "error" | "turn.failed" => {
+                let terminal = t == "turn.failed";
+                if terminal {
+                    out.reply = Some(true);
+                }
+                out.rows.push(codex_problem(v, "", terminal));
+            }
+            "event_msg" => match text(&event["type"]) {
+                "error" => out.rows.push(codex_problem(event, base, false)),
+                "task_complete" if !event["error"].is_null() => {
+                    out.reply = Some(true);
+                    out.rows.push(codex_problem(event, base, true));
+                }
                 "task_complete" | "token_count" => {}
                 _ => out.known = false,
             },

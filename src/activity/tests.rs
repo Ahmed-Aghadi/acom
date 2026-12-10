@@ -416,3 +416,178 @@ fn truncated_and_discontinuous_payloads_are_rejected_and_never_return_a_stuck_cu
         assert_eq!(problem.0, 500, "{corrupt}: {problem:?}");
     }
 }
+
+#[test]
+fn every_supported_page_budget_delivers_or_preserves_the_next_entry() {
+    let f = Fixture::new();
+    f.event(
+        CODEX,
+        1,
+        json!({"type":"item.completed","item":{"type":"agent_message","text":"x".repeat(240)}}),
+    );
+    f.event(
+        CODEX,
+        2,
+        json!({"type":"item.completed","item":{"type":"agent_message","text":"later"}}),
+    );
+    for budget in 512..900 {
+        let live = f.page(None, Some(0), 10, budget);
+        assert!(live.to_string().len() <= budget);
+        assert_eq!(live["items"][0]["id"], 1, "live budget {budget}: {live}");
+        let older = f.page(Some(2), None, 10, budget);
+        assert_eq!(
+            older["items"][0]["id"], 1,
+            "historical budget {budget}: {older}"
+        );
+    }
+}
+
+#[test]
+fn unidentifiable_tasks_do_not_break_capture_or_retire_known_tasks() {
+    let f = Fixture::new();
+    f.write(START, 1, "1");
+    f.event(
+        CLAUDE,
+        2,
+        json!({"type":"system","subtype":"task_started","task_id":"known","is_backgrounded":true}),
+    );
+    f.event(
+        CLAUDE,
+        3,
+        json!({"type":"system","subtype":"task_started","is_backgrounded":true}),
+    );
+    let before = f.page(None, None, 20, 8000);
+    assert_eq!(before["summary"]["background_task_count"], 1);
+    assert_eq!(
+        before["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|i| i["kind"] == "task")
+            .count(),
+        2
+    );
+    f.event(
+        CLAUDE,
+        4,
+        json!({"type":"system","subtype":"background_tasks_changed","tasks":[{},{"id":""}]}),
+    );
+    let partial = f.page(None, None, 20, 8000);
+    assert_eq!(partial["summary"]["background_tasks"][0]["id"], "known");
+    f.event(
+        CLAUDE,
+        5,
+        json!({"type":"system","subtype":"background_tasks_changed","tasks":[]}),
+    );
+    assert_eq!(
+        f.page(None, None, 20, 8000)["summary"]["background_task_count"],
+        0
+    );
+}
+
+#[test]
+fn completed_tools_expand_both_inputs_and_output_even_without_a_start_event() {
+    let f = Fixture::new();
+    let command = format!("echo {}", "x".repeat(512));
+    f.event(CODEX,1,json!({"type":"item.completed","item":{"type":"command_execution","id":"one","command":command,"aggregated_output":"shell output"}}));
+    f.event(CODEX,2,json!({"type":"item.completed","item":{"type":"mcp_tool_call","id":"two","arguments":{"a":1},"result":{"ok":true}}}));
+    f.capture.finish(1).unwrap();
+    assert_eq!(
+        detail(&f.path(), 1, 0, None, 16000, None).unwrap()["text"],
+        format!("{command}\nshell output")
+    );
+    assert_eq!(
+        detail(&f.path(), 2, 0, None, 16000, None).unwrap()["text"],
+        "{\"a\":1}\n{\"ok\":true}"
+    );
+    validate_snapshot(&f.path()).unwrap();
+}
+
+#[test]
+fn import_and_export_reject_broken_capture_framing() {
+    let f = Fixture::new();
+    f.event(
+        CODEX,
+        1,
+        json!({"type":"item.completed","item":{"type":"agent_message","text":"x".repeat(FRAME*3)}}),
+    );
+    f.capture.finish(1).unwrap();
+    let db = Connection::open(f.path()).unwrap();
+    db.execute("DELETE FROM frames WHERE pos=?", [FRAME])
+        .unwrap();
+    assert!(export_stdout(&f.path(), &mut io::sink()).is_err());
+    assert!(coverage(&f.path()).is_err());
+    assert!(validate_snapshot(&f.path()).is_err());
+
+    let f = Fixture::new();
+    f.write(START, 1, "1");
+    f.capture.finish(1).unwrap();
+    let db = Connection::open(f.path()).unwrap();
+    let invalid = b"invalid record header\n";
+    db.execute(
+        "UPDATE frames SET size=?,data=?",
+        params![invalid.len(), compression::compress(invalid, 1).unwrap()],
+    )
+    .unwrap();
+    assert!(validate_snapshot(&f.path()).is_err());
+}
+
+#[test]
+fn terminal_and_retried_codex_errors_keep_their_reported_reasons() {
+    let f = Fixture::new();
+    f.write(START, 1, "1");
+    f.event(
+        CODEX,
+        2,
+        json!({"type":"error","message":"temporary interruption"}),
+    );
+    let diagnostic = f.page(None, None, 20, 4096);
+    assert_eq!(diagnostic["items"][1]["phase"], "info");
+    assert_eq!(diagnostic["summary"]["reply_finished"], false);
+    f.event(
+        CODEX,
+        3,
+        json!({"type":"turn.failed","error":"failure on stdout"}),
+    );
+    let failed = f.page(None, None, 20, 4096);
+    assert_eq!(failed["items"][2]["title"], "failure on stdout");
+    assert_eq!(failed["summary"]["reply_finished"], true);
+    f.event(SIDE,4,json!({"type":"event_msg","payload":{"type":"task_complete","error":{"code":"test_code","message":"failure in native stream"}}}));
+    f.event(SIDE,5,json!({"method":"model/rerouted","params":{"fromModel":"one","toModel":"two","reason":"provider reason"}}));
+    let native = f.page(None, None, 20, 4096);
+    assert_eq!(native["items"][3]["phase"], "failed");
+    let native_error = detail(&f.path(), 4, 0, None, 4096, None).unwrap();
+    let error: Value = serde_json::from_str(native_error["text"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        error,
+        json!({"code":"test_code","message":"failure in native stream"})
+    );
+    assert_eq!(
+        native["items"][4]["title"],
+        "Provider switched model: one → two"
+    );
+    assert_eq!(
+        detail(&f.path(), 5, 0, None, 4096, None).unwrap()["text"],
+        "provider reason"
+    );
+}
+
+#[test]
+fn indexing_sibling_blocks_returns_their_own_detail_and_releases_old_paths() {
+    let blocks: Vec<_> = (0..50)
+        .map(|index| json!({"text":format!("message {index}")}))
+        .collect();
+    let line = json!({"message":{"content":blocks}, "other":{"text":"last"}}).to_string();
+    let mut parents = vec![];
+    for index in 0..50 {
+        let pointer = format!("/message/content/{index}/text");
+        let raw = raw_pointer(&line, &pointer, &mut parents).unwrap();
+        assert_eq!(raw, format!("\"message {index}\""));
+        assert_eq!(parents.len(), 4);
+    }
+    assert_eq!(
+        raw_pointer(&line, "/other/text", &mut parents),
+        Some("\"last\"")
+    );
+    assert_eq!(parents.len(), 2);
+}

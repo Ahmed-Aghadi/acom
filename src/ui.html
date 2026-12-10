@@ -1173,6 +1173,8 @@
     icons.link = '<path d="m10 13 4-4M8 16l-1 1a4 4 0 0 1-6-6l4-4a4 4 0 0 1 6 0m2 1 1-1a4 4 0 0 1 6 6l-4 4a4 4 0 0 1-6 0"/>';
     const svgIcon = name => `<svg class="icon" viewBox="0 0 24 24" aria-hidden="true">${icons[name] || ''}</svg>`;
     const copyButton = (target, label) => `<button type="button" class="copy-button" data-copy-target="${esc(target)}" data-copy-label="${esc(label)}" aria-label="Copy ${esc(label.toLowerCase())}" title="Copy ${esc(label.toLowerCase())}">${svgIcon('copy')}</button>`;
+    const shellArg=value=>"'"+String(value).replaceAll("'","'\"'\"'")+"'";
+    const projectCommandArgs=project=>`--server ${shellArg(location.origin)} --project ${shellArg(project)}`;
     async function copyText(text, label = 'Text', reference = false) {
       try { await navigator.clipboard.writeText(text); toast(`${label} copied`); }
       catch (_) { if(reference)window.prompt(`Clipboard unavailable. Copy this ${label.toLowerCase()}:`,text);else toast(`Couldn't copy ${label.toLowerCase()}. Select the text and copy it manually.`, true); }
@@ -2642,6 +2644,7 @@
       if (!Array.isArray(ids)) return 'Member list unavailable';
       return ids.map(id => interactive ? agentReference(id, threadAgentName(id)) : esc(threadAgentName(id))).join(', ') || 'no members';
     }
+    const threadHistoryOpen=box=>box.isConnected&&!!box.closest('#page-threads.active #thread-details[open] #thread-history[open]');
     function showThreadEvents(t) {
       const box=$('#thread-events'),list=$('#thread-event-rows'),latest=t.events||[];
       let view=box._history;
@@ -2650,11 +2653,16 @@
         const older=()=>loadThreadEvents(box,true);
         $('#thread-events-older').addEventListener('click',older);
         bindOlderScroll(box,$('#thread-events-older'),()=>list.firstElementChild?.dataset.viewKey,older);
-        $('#thread-history').addEventListener('toggle',()=>{
-          if ($('#thread-history')?.open) {if(!view.opened){box.scrollTop=box.scrollHeight;box._timelineTop=box.scrollTop;view.opened=true;}showThreadEvents(state.thread||t);}
-        });
+        const onOpen=()=>{
+          if (!threadHistoryOpen(box)||state.thread?.id!==view.thread||state.thread.project!==view.project)return;
+          showThreadEvents(state.thread);
+          if(!view.opened){box.scrollTop=box.scrollHeight;box._timelineTop=box.scrollTop;view.opened=true;}
+        };
+        $('#thread-history').addEventListener('toggle',onOpen);
+        $('#thread-details').addEventListener('toggle',onOpen);
         renderThreadEvents(box,true);
       }
+      if(!threadHistoryOpen(box))return;
       const last=latest.at(-1)?.id||0;
       if(view.rows.has(last)||!last)return;
       if(!view.opened||!view.rows.size) {
@@ -2665,7 +2673,7 @@
       if (overlap||!t.events_more) {
         latest.forEach(e=>view.rows.set(e.id,e));renderThreadEvents(box);return;
       }
-      if ($('#thread-history').open)void loadThreadEvents(box,false);
+      void loadThreadEvents(box,false);
     }
     function renderThreadEvents(box,first=false,older=false) {
       const view=box._history,list=$('#thread-event-rows',box),button=$('#thread-events-older',box);
@@ -2678,18 +2686,18 @@
     }
     async function loadThreadEvents(box,older) {
       const view=box._history,button=$('#thread-events-older',box),errorNode=$('#thread-events-error',box);
-      if(view.loading || !view.rows.size || (older&&!view.more))return;
+      if(!threadHistoryOpen(box)||view.loading || !view.rows.size || (older&&!view.more))return;
       view.loading=true;button.disabled=true;
       if(older)setText(button,'Loading older changes…');
       try {
         const rows=$('#thread-event-rows',box);
         const cursor=Number((older?rows.firstElementChild:rows.lastElementChild).dataset.viewKey);
         const page=await api(query(`/threads/${view.thread}/events`,{[older?'before':'after']:cursor,limit:50,max_bytes:pageBytes}),{project:view.project});
-        if (!box.isConnected||view.project!==state.selectedProject||view.thread!==state.selectedThread)return;
+        if (!threadHistoryOpen(box)||view.project!==state.selectedProject||view.thread!==state.selectedThread)return;
         if (page.has_more && !page.items.some(e=>older?e.id<cursor:e.id>cursor))throw new Error('History cursor did not advance.');
         page.items.forEach(e=>view.rows.set(e.id,e));if(older)view.more=page.has_more;
         renderThreadEvents(box,false,older);errorNode.hidden=true;
-      }catch(error){if(box.isConnected){setText(errorNode,error.message);errorNode.hidden=false;}}
+      }catch(error){if(threadHistoryOpen(box)){setText(errorNode,error.message);errorNode.hidden=false;}}
       finally{view.loading=false;button.disabled=false;setText(button,'Load older changes');}
     }
 
@@ -3387,7 +3395,10 @@
         setText($('#agent-title'), `${a.name || 'Agent'} · #${a.id}`);
         $('#agent-dialog').dataset.agentState=a.state;
         setText($('#agent-identity'),[agentStateLabel(a),a.harness,a.running_configuration?.model||a.model].filter(Boolean).join(' · '));
-        const display = (key, value) => key === 'paused_by' ? pauseActor(value) : key === 'pause_reason' && manualPause(a) ? 'manual' : key === 'launched_by' ? who(value) : key.endsWith('_at') ? when(value) : value ?? '—';
+        const display = (key, value) => {
+          if(key==='activity_command'&&value)return `acom log ${a.id} ${projectCommandArgs(project)}`;
+          return key === 'paused_by' ? pauseActor(value) : key === 'pause_reason' && manualPause(a) ? 'manual' : key === 'launched_by' ? who(value) : key.endsWith('_at') ? when(value) : value ?? '—';
+        };
         const fieldOrder=['task','state','status','status_text','group','harness','problem','subscription_start_error','failure_kind','pause_reason','paused_by','launched_by','launched_at','paused_at','ended_at','wake_queued_at','wake_reason','last_output_at','turns','context','context_tokens','context_updated_at','model','effort','limits','id','name','project','project_name','project_path','session','session_id','pid','conversation_history','activity_command'];
         const fields = Object.entries(a).filter(([k,v]) => fieldOrder.includes(k) && (!['problem','subscription_start_error','failure_kind','pause_reason','paused_by','paused_at','ended_at','wake_queued_at','wake_reason'].includes(k) || v!=null&&v!=='') && !Array.isArray(v) && (v == null || typeof v !== 'object')).sort(([a],[b])=>fieldOrder.indexOf(a)-fieldOrder.indexOf(b)).map(([key,value]) => ({key,label:['model','effort'].includes(key) ? `next-turn ${key}` : key.replaceAll('_',' '),content:esc(display(key, value))}));
         fields.push({key:'token_usage',label:'Token usage',content:tokenUsageState(a)}, {key:'total_tokens',label:'Total tokens',content:tokenTotal(a)}, ...[['fresh_in','Fresh input'],['cache_write','Cache writes'],['cache_read','Cache reads'],['output','Output']].map(([key,label]) => ({key,label,content:tokenField(a,key,label)})));
@@ -3839,7 +3850,7 @@
         else if (detail.changed||detail.revision<row.revision) controls+='<button type="button" class="small" data-reload-activity>Update details</button>';
         else if (detail.more||detail.error) controls+=`<button type="button" class="small" data-more-activity>${detail.error?'Retry details':'Load more details'}</button>`;
       }
-      return [String(row.id),`<article class="log-row" data-activity-id="${row.id}" data-kind="${esc(row.kind)}" data-phase="${esc(row.phase)}">
+      return [String(row.id),`<article class="log-row" data-activity-id="${row.id}" data-revision="${row.revision}" data-kind="${esc(row.kind)}" data-phase="${esc(row.phase)}">
         <div class="log-meta" data-part="metadata"><span class="log-kind">${esc(kind+phase)}</span><time>${esc(when(updated))}</time>${elapsed?`<span>${elapsed}</span>`:''}</div>
         <p class="log-title" data-part="title">${esc(row.title)}</p>${row.has_detail?`<button type="button" data-part="toggle" class="small" data-toggle-activity aria-expanded="${open}" aria-controls="activity-detail-${row.id}">${open?'Hide details':'Show details'}</button><div data-part="detail" id="activity-detail-${row.id}" ${open?'':'hidden'}>${open?`<pre class="log-text">${esc(detail.text)}</pre>${controls}`:''}</div>`:''}</article>`];
     }
@@ -3943,23 +3954,27 @@
     $('#log-rows').addEventListener('click',async event=>{
       const button=event.target.closest('button'),node=button?.closest('[data-activity-id]');
       if (!node||!agentLog) return;
-      const id=Number(node.dataset.activityId),log=agentLog,row=log.rows.get(id);
+      const id=Number(node.dataset.activityId),revision=Number(node.dataset.revision),log=agentLog;
       let detail=log.details.get(id);
       if (button.hasAttribute('data-toggle-activity')&&detail?.open) {
         detail.open=false;renderAgentLog(false,true);node.querySelector('[data-toggle-activity]')?.focus({preventScroll:true});return;
       }
-      if (!detail||button.hasAttribute('data-reload-activity')) {
-        detail={text:'',offset:0,more:true,revision:row.revision};log.details.set(id,detail);
+      if (!detail||button.hasAttribute('data-reload-activity')||(!detail.open&&detail.revision!==revision)) {
+        detail={text:'',offset:0,more:true,revision};log.details.set(id,detail);
       }
       detail.open=true;
       if(detail.loading||!detail.more||(button.hasAttribute('data-toggle-activity')&&detail.offset>0)){renderAgentLog(false,true);return;}
-      const project=state.selectedProject,agent=selectedAgent;
+      const project=state.selectedProject,agent=selectedAgent,request=agentRequest;
       detail.loading=true;detail.error=null;renderAgentLog(false,true);
       try {
-        const page=await api(query(`/agents/${agent}/log/${id}`,{offset:detail.offset,generation:log.generation,...(detail.offset?{revision:detail.revision}:{}),max_bytes:pageBytes}),{project});
+        const page=await api(query(`/agents/${agent}/log/${id}`,{offset:detail.offset,generation:log.generation,revision:detail.revision,max_bytes:pageBytes}),{project});
         if(typeof page.text!=='string'||page.has_more&&!(page.next_offset>detail.offset))throw new Error('Activity detail cursor did not advance.');
         detail.text+=page.text;detail.offset=page.next_offset;detail.more=page.has_more;detail.revision=page.revision;
-      } catch(error) {detail.changed=error.status===409;detail.error=detail.changed?'This entry changed. Reload its details to continue.':error.message;}
+      } catch(error) {
+        detail.changed=error.status===409;
+        detail.error=detail.changed?'This entry changed. Reload its details to continue.':error.message;
+        if(detail.changed&&log===agentLog)await loadAgentLog(agent,request);
+      }
       finally {
         detail.loading=false;
         if(log===agentLog&&$('#agent-dialog').open) {
@@ -3997,8 +4012,7 @@
         }
         const items=[...view.items.values()].map(item=>{
           const id='backup-command-'+item.id;
-          const quote=value=>"'"+String(value).replaceAll("'","'\"'\"'")+"'";
-          const command=`acom storage recover --server ${quote(location.origin)} --project ${quote(project)} -- ${agent} ${quote(item.session)} "$HOME"/${quote('acom-recovered-'+item.session)}`;
+          const command=`acom storage recover ${projectCommandArgs(project)} -- ${agent} ${shellArg(item.session)} "$HOME"/${shellArg('acom-recovered-'+item.session)}`;
           const detail=item.status==='in_progress'?'In progress · captured through this time':item.status==='captured'?'Captured at turn end':item.status;
           return [String(item.id),`<div class="log-row"><div class="log-kind">${esc([item.provider,item.provider_version].filter(Boolean).join(' '))} · ${esc(detail)}</div><div class="meta">${esc(when(item.captured_at))} · ${fmt(item.files)} file${item.files===1?'':'s'} · ${fmt(item.bytes)} bytes</div><div class="copy-line"><code class="log-title" id="${id}">${esc(command)}</code>${copyButton(id,'Recovery command')}</div>${item.transcript?'<p class="meta">Original path: <code>'+esc(item.transcript)+'</code></p>':''}</div>`];
         });

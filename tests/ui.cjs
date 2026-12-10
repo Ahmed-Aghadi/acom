@@ -551,7 +551,8 @@ async function fixture(run) {
           const row=rows.find(row=>row.id===Number(pathname.split('/')[4]));
           if(!row)return send({status:404,error:'Unknown activity entry'});
           const bytes=Buffer.from(row.detail||''),start=Number(params.get('offset')||0);
-          if(start>0&&Number(params.get('revision'))!==row.revision)return send({status:409,error:'activity entry changed'});
+          if(start>0&&!params.has('revision'))return send({status:400,error:'a continuation requires an entry revision'});
+          if(params.has('revision')&&Number(params.get('revision'))!==row.revision)return send({status:409,error:'activity entry changed'});
           let end=Math.min(start+Math.min(data.detailBytes||16000,Number(params.get('max_bytes')||16000))-32,bytes.length);
           while(end<bytes.length&&(bytes[end]&0xc0)===0x80)end--;
           return send({revision:row.revision,text:bytes.subarray(start,end).toString(),next_offset:end,has_more:end<bytes.length});
@@ -4314,7 +4315,12 @@ test('agent details expose native history and the activity command; closed behav
   await reloadPage(page); await page.locator('[data-action=details]').click();
   await page.waitForFunction(() => document.querySelector('#agent-details').textContent.includes('conversation history'));
   assert.match(await page.locator('#agent-details').textContent(), /\/home\/example\/\.claude\/projects\/-work\/session.jsonl/);
-  assert.match(await page.locator('#agent-details').textContent(), /acom log 1/);
+  await page.locator('#agent-tabs-configuration').click();
+  const command=`acom log 1 --server '${new URL(page.url()).origin}' --project '${projectId(1)}'`;
+  assert.equal(await selectText(page,'#agent-field-activity_command'),command);
+  await page.evaluate(()=>{navigator.clipboard.writeText=async value=>{window.copiedCommand=value;};});
+  await page.getByRole('button',{name:'Copy activity command'}).click();
+  assert.equal(await page.evaluate(()=>window.copiedCommand),command);
   await page.locator('#agent-dialog [data-close=agent-dialog]').click();
   await page.locator('[data-page=settings]').click();
   assert.match(await page.locator('[name=done_closes]').locator('..').locator('..').textContent(), /require explicit Reopen/);
@@ -5862,6 +5868,29 @@ test('slow chunked waiting details stay version-stable and calibrate their timeo
   assert.equal(data.detailRequests.filter(url=>new URL(url,'http://test').pathname==='/agents/1'&&!new URL(url,'http://test').searchParams.has('offset')).length,1,'there was no version-change restart');
   assert.ok(data.detailRequests.some(url=>url.startsWith('/agents/1?offset=')));
   assert.equal(data.requests.length,0);
+}));
+
+test('activity expands the displayed revision and refreshes changed details when reopened',async()=>fixture(async(page,data)=>{
+  data.agents=[{id:1,project:projectId(1),name:'Worker',state:'working'}];
+  const entry={id:7,revision:7,kind:'tool',phase:'progress',at:1720000000,updated_at:1720000010,title:'Started',detail:'Original detail',has_detail:true};
+  data.agentLogs[1]=[entry];await manualPolling(page);await reloadPage(page);
+  await page.locator('[data-action=details]').click();await page.locator('#agent-tabs-activity').click();
+  const row=page.locator('[data-activity-id="7"]');
+  await row.getByText('Started',{exact:true}).waitFor();
+  Object.assign(entry,{revision:8,title:'Processing',detail:'Updated detail'});
+  const response=page.waitForResponse(r=>new URL(r.url()).pathname.endsWith('/agents/1/log/7'));
+  await row.getByRole('button',{name:'Show details'}).click();
+  assert.equal((await response).status(),409,'the initial fetch is pinned to the row that was displayed');
+  await row.getByText('Processing',{exact:true}).waitFor();
+  assert.equal(await row.locator('.log-text').textContent(),'');
+  await row.getByRole('button',{name:'Update details'}).click();
+  await row.locator('.log-text').filter({hasText:'Updated detail'}).waitFor();
+  await row.getByRole('button',{name:'Hide details'}).click();
+  Object.assign(entry,{revision:9,title:'Completed',phase:'completed',detail:'Final detail'});
+  await page.evaluate(()=>refresh());await row.getByText('Completed',{exact:true}).waitFor();
+  await row.getByRole('button',{name:'Show details'}).click();
+  await row.locator('.log-text').filter({hasText:'Final detail'}).waitFor();
+  assert.equal(await row.getByRole('button',{name:'Update details'}).count(),0);
 }));
 
 test('structured activity renders local time and preserves selection, revisioned details and full multiline content', async () => fixture(async (page,data) => {
@@ -9293,4 +9322,26 @@ test('thread history scrolls back without duplicating events or losing changes b
     await page.waitForFunction(()=>!document.querySelector('#thread-events')._history.loading);
   }
   assert.deepEqual(await list.evaluateAll(nodes=>nodes.map(n=>Number(n.dataset.viewKey))),Array.from({length:17},(_,i)=>i+14));
+}));
+
+test('closing outer thread details suspends history paging and reopening catches up',async()=>fixture(async(page,data)=>{
+  const changes=(start,count)=>Array.from({length:count},(_,i)=>({id:start+i,at:1720000000+i,kind:'thread.joined',summary:`Agent #${start+i} joined`}));
+  data.eventPageLimit=3;
+  data.threads=[conversation([],{allEvents:changes(1,3),watch:['working']})];
+  await manualPolling(page);await reloadPage(page);await page.locator('[data-page=threads]').click();
+  await page.locator('[data-thread="1"]').click();await openThreadDetails(page);await page.locator('#thread-history > summary').click();
+  const list=page.locator('#thread-event-rows .event');
+  await list.last().getByText('Agent #3').waitFor();
+  await page.locator('#thread-details > summary').click();
+  data.threads[0].allEvents.push(...changes(4,8));
+  const before=data.getRequests.length;
+  await page.evaluate(()=>refresh());
+  await page.waitForFunction(()=>!document.querySelector('#thread-events')._history.loading);
+  assert.equal(data.getRequests.slice(before).some(url=>url.includes('/threads/1/events?')),false,'collapsed history must not request the missing pages');
+  assert.equal(await list.count(),3);
+  await openThreadDetails(page);
+  for(let i=0;i<4;i++) {
+    await page.evaluate(()=>refresh());await page.waitForFunction(()=>!document.querySelector('#thread-events')._history.loading);
+  }
+  assert.deepEqual(await list.evaluateAll(nodes=>nodes.map(n=>Number(n.dataset.viewKey))),Array.from({length:11},(_,i)=>i+1));
 }));
