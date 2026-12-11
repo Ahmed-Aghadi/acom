@@ -26,7 +26,7 @@ Contributor instructions for editing this repository. These are separate from th
 - Preserve durable delivery and acknowledgement rules across failures, restarts and replacements. Notification acknowledgement, read status and work marks are distinct; omitted/truncated content must not be silently acknowledged.
 - Keep reads bounded with explicit continuation/truncation. Test page boundaries for omissions and duplicates. UI polling must preserve drafts, selection and focus, and reject stale responses.
 - Keep rendered-content caches, DOM and deferred selection updates consistent. Reset reused content through the shared clearing helper on context changes, not raw DOM writes. Test unchanged and empty content after repeated reopening, selected text across subject switches and in-flight updates, not only initial loading.
-- Preserve uncertainty: missing usage is not zero, a reset estimate is not observed recovery, and assistant text is not a harness failure. Document provider/version evidence for parser changes; synthetic fixtures do not establish real provider behavior.
+- Preserve uncertainty: missing usage is not zero, a reset estimate is not observed recovery, and assistant text is not a harness failure. Use the [provider contract and evidence records](docs/providers.md) for provider changes. Label fixture, installed-CLI and live-service observations separately.
 
 ## Verification and handoff
 

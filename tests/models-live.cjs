@@ -9,6 +9,7 @@ const net = require('node:net');
 const { spawn, spawnSync } = require('node:child_process');
 const { DatabaseSync } = require('node:sqlite');
 const {scoped,projectHome}=require('./fixture-workspace.cjs');
+const {appendRecord,revision}=require('./provider-evidence.cjs');
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const TURN_MS = 120000;
@@ -17,7 +18,11 @@ const selected = (harness, model, filter) => !filter || filter.split(',').some(p
 const lines = text => text.split('\n').flatMap(line => {
   try { return [JSON.parse(line)]; } catch { return []; }
 });
-const size = file => file && fs.existsSync(file) ? fs.statSync(file).size : 0;
+function resumeOffsets(first) {
+  // Both files must exist after a verified first turn. A zero fallback would
+  // let the first turn's completion and tool calls count again after reopening.
+  return {stdout:fs.statSync(first.output_log).size, native:fs.statSync(first.conversation_history).size};
+}
 function since(file, offset = 0) {
   if (!file || !fs.existsSync(file)) return [];
   return lines(fs.readFileSync(file).subarray(offset).toString('utf8'));
@@ -119,11 +124,27 @@ test('matrix filters and outcomes do not turn unsupported models into passes', (
   assert.equal(errorStatus('database is locked', 'closed'), 'error');
 });
 
+test('reopen evidence starts after the verified first turn in both streams', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'acom-evidence-offsets-'));
+  t.after(() => fs.rmSync(root, {recursive:true,force:true}));
+  const first = {output_log:path.join(root,'captured.jsonl'),conversation_history:path.join(root,'native.jsonl')};
+  fs.writeFileSync(first.output_log,'{"type":"turn.completed"}\n');
+  fs.writeFileSync(first.conversation_history,'{"type":"turn_context","payload":{"model":"first"}}\n');
+  const offsets = resumeOffsets(first);
+  fs.appendFileSync(first.output_log,'{"type":"turn.started"}\n');
+  fs.appendFileSync(first.conversation_history,'{"type":"turn_context","payload":{"model":"second"}}\n');
+  const observed = evidence('codex',since(first.output_log,offsets.stdout),since(first.conversation_history,offsets.native));
+  assert.deepEqual(observed.models,['second']);
+  assert.equal(observed.completion,false);
+  assert.throws(() => resumeOffsets({conversation_history:first.conversation_history}));
+});
+
 test('all catalog models: tools, requested model, effort, and same-session reopen', { skip: process.env.ACOM_MODEL_LIVE_TEST !== '1' }, async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'acom-models-live-'));
   const state = path.join(root, 'state');
   const binary = fs.realpathSync(process.env.ACOM_BINARY || path.resolve(__dirname, '../target/debug/acom'));
-  const report = { started_at: new Date().toISOString(), root, binary, binary_modified_at: fs.statSync(binary).mtime.toISOString(), filter: process.env.ACOM_MODEL_FILTER || null, clients: {}, models: [] };
+  const source = revision(__filename);
+  const report = { ...source, scenario:'catalog-tool-and-reopen', mode:'live-service', started_at: new Date().toISOString(), root, binary, binary_modified_at: fs.statSync(binary).mtime.toISOString(), filter: process.env.ACOM_MODEL_FILTER || null, clients: {}, models: [] };
   const reportPath = path.join(root, 'results.json');
   const save = () => fs.writeFileSync(reportPath, JSON.stringify(report, null, 2) + '\n');
   t.diagnostic(`Evidence preserved at ${root}`);
@@ -221,7 +242,7 @@ test('all catalog models: tools, requested model, effort, and same-session reope
     }
     for (const nativeEffort of observed.native_efforts) assert.equal(nativeEffort, effort, 'Native effort mismatch');
     assert.equal(result.proof, turn === 1 ? 'first-turn\n' : 'first-turn\nsecond-turn\n', 'Shell proof mismatch');
-    return agent;
+    return result;
   };
   try {
     await until(async () => { try { return await api('/overview'); } catch { return false; } }, 15000, 'server startup');
@@ -233,6 +254,7 @@ test('all catalog models: tools, requested model, effort, and same-session reope
     const models = Object.entries(catalog).flatMap(([harness, models]) => models.map(model => ({ harness, ...model }))).filter(model => selected(model.harness, model.id, report.filter));
     assert.ok(models.length, 'Filter selected no catalog models');
     for (const model of models) {
+      const effort = model.efforts.includes('max') ? 'max' : 'medium';
       const row = { harness: model.harness, model: model.id, efforts: model.efforts, status: 'running', started_at: new Date().toISOString() };
       report.models.push(row); save();
       try {
@@ -253,9 +275,8 @@ test('all catalog models: tools, requested model, effort, and same-session reope
         const launch = await api('/agents', { project: row.project, harness: row.harness, model: row.model, effort: 'medium', task: task(1) });
         row.agent_id = launch.id;
         const first = await inspectTurn(row, 1, 'medium', { stdout: 0, native: 0 });
-        const effort = model.efforts.includes('max') ? 'max' : 'medium';
         await api('/agent-config', { id: row.agent_id, effort });
-        const offsets = { stdout: size(first.output_log), native: size(first.conversation_history) };
+        const offsets = resumeOffsets(first);
         row.second_offsets = offsets;
         const thread = await api('/threads', { project: row.project, title: 'Model integration reopen', members: [String(row.agent_id)] });
         await api('/messages', { thread: thread.id, text: task(2) });
@@ -283,11 +304,22 @@ test('all catalog models: tools, requested model, effort, and same-session reope
         }
         if (error.fatal) throw error;
       } finally {
-        if (row.agent_id) {
-          try { await stopAgent(row.agent_id); } catch (error) { row.cleanup_error = error.message; throw error; }
+        try {
+          if (row.agent_id) await stopAgent(row.agent_id);
+        } catch (error) {
+          row.cleanup_error = error.message;
+          row.status = 'cleanup_failed';
+          throw error;
+        } finally {
+          row.finished_at = new Date().toISOString(); save();
+          const observed = [row.first,row.second].filter(Boolean).map(turn => ({
+            models:turn.models, efforts:turn.native_efforts,
+          }));
+          appendRecord(t,{...source,scenario:report.scenario,mode:report.mode,provider:row.harness,
+            cli_version:report.clients[row.harness].version,requested:{model:row.model,efforts:['medium',effort]},
+            observed:observed.length ? observed : null,started_at:row.started_at,finished_at:row.finished_at,outcome:row.status});
+          t.diagnostic(JSON.stringify({ harness: row.harness, model: row.model, status: row.status, reason: row.reason || null }));
         }
-        row.finished_at = new Date().toISOString(); save();
-        t.diagnostic(JSON.stringify({ harness: row.harness, model: row.model, status: row.status, reason: row.reason || null }));
       }
     }
   } catch (error) {

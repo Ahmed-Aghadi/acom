@@ -346,6 +346,7 @@ async function fixture(run) {
       const result=agentQueryFixture(params.get('search')||'');
       return send(result.error?result:bounded(result,params));
     }
+    if(req.method==='GET' && pathname==='/limits') return send({safeguards:data.safeguardStatus??[]});
     if(req.method==='GET' && pathname==='/settings') {
       const id=params.get('project'),project=data.projects.find(p=>p.id===id);
       if(data.delays?.[id])await new Promise(resolve=>setTimeout(resolve,data.delays[id]));
@@ -1754,8 +1755,10 @@ test('project identity and settings fit a narrow screen', async () => fixture(as
 
 test('shared edits name affected projects; Custom starts from Default and stays isolated', async () => fixture(async (page, data) => {
   await page.locator('[data-page=settings]').click();
-  assert.ok((await page.locator('#config-scope').textContent()).includes('example, other'));
+  await page.locator('#config-scope summary').click();
+  assert.match(await page.locator('#config-scope').innerText(), /example, other/);
   await (await visibleControl(page,'[data-limit=active] [name=hard]')).fill('10');
+  assert.equal(await page.locator('[form="settings-form"]').innerText(), 'Save for 2 projects');
   await saveSettings(page);
   assert.equal(data.settings.limits.active.hard, 10);
   await page.locator('#project-select').selectOption(projectId(2));
@@ -2323,6 +2326,7 @@ test('user removal includes members absent from the bounded agent preview and pr
   assert.deepEqual(data.threads[0].members,[0,3]);
   assert.deepEqual(data.requests.find(r=>r.url==='/threads/1/members/remove').body,{members:['1']});
   assert.equal(await page.locator('[data-message="1"] .message-text').textContent(),'Existing conversation');
+  assert.match(await page.locator('#thread-event-rows').textContent(), /User removed agent #1/, 'first opening uses the latest saved membership');
   await openThreadDetails(page); await page.locator('#thread-history summary').click();
   assert.match(await page.locator('#thread-events').textContent(), /User removed agent #1/);
   await openThreadDetails(page); await page.locator('#remove-thread-members').click();
@@ -2499,6 +2503,42 @@ test('live threads expose escaped membership history and mark outside-membership
   await openThreadDetails(page); await page.locator('#thread-membership').click();
   await page.waitForFunction(() => document.querySelector('#thread-membership').textContent === 'Join thread');
   assert.equal(await page.locator('#add-thread-members').isHidden(), true);
+}));
+
+test('project guidance previews stay read-only and conflicting selected-agent edits preserve the draft',async()=>fixture(async(page,data)=>{
+  data.agents=[{id:1,project:projectId(1),name:'Worker',state:'idle'}];
+  const group={occasion:'compact',audience:{type:'group',name:'Team'},text:'A group instruction'};
+  const selected={occasion:'compact',audience:{type:'agents',ids:[1]},text:'Review this update'};
+  let rules=[group,selected],version=1,conflict=true;
+  await page.route('**/prompt-rules*',async route=>{
+    if(route.request().method()==='PUT'){
+      if(conflict){conflict=false;rules=[selected];version++;return route.fulfill({status:409,json:{error:'rules changed'}});}
+      const body=route.request().postDataJSON();assert.equal(body.version,String(version));
+      rules=body.rules;version++;return route.fulfill({json:{saved:true}});
+    }
+    return route.fulfill({json:{rules,version:String(version),successors:{1:[8]}}});
+  });
+  await page.route('**/prompt-preview?**',route=>route.fulfill({json:{builtin:'Built-in prompt',additions:[{source:'Group Team',text:'<literal instruction>'}]}}));
+  await page.locator('[data-page=settings]').click();await page.locator('#settings-jump-prompts').click();
+  await page.locator('#prompt-preview-open').click();
+  await page.waitForFunction(()=>document.querySelector('#prompt-preview-text').textContent==='Built-in prompt');
+  assert.match(await page.locator('#prompt-preview-additions').innerText(),/Group Team[\s\S]*<literal instruction>/);
+  await page.keyboard.press('Escape');
+  await page.locator('#prompt-rules-open').click();
+  await page.locator('[data-edit-rule="1"]').waitFor();
+  assert.match(await page.locator('#prompt-rule-list').innerText(),/#1 → #8 \(current\)/);
+  await page.locator('[data-edit-rule="1"]').click();
+  await page.locator('#prompt-rule-form [name=text]').fill('New text');
+  await page.locator('#prompt-rule-form button[type=submit]').click();
+  await page.waitForFunction(()=>document.querySelector('#prompt-rule-status').textContent.includes('Your draft is preserved'));
+  assert.equal(await page.locator('#prompt-rule-form [name=text]').inputValue(),'New text');
+  await page.locator('#prompt-rule-form button[type=submit]').click();
+  await page.waitForFunction(()=>document.querySelector('#prompt-rule-form').hidden);
+  assert.equal(rules.length,1);assert.equal(rules[0].text,'New text');
+  await page.keyboard.press('Escape');
+  await page.locator('#prompt-rules-open').click();
+  await page.locator('[data-edit-rule="0"]').waitFor();
+  assert.match(await page.locator('#prompt-rule-list').innerText(),/#1 → #8/);
 }));
 
 test('prompt guidance is literal and recovery settings persist independently of server settings',async()=>fixture(async(page,data)=> {
@@ -3653,11 +3693,12 @@ test('retry model choices exclude the source and update when source or provider 
 
 test('crash recovery retry counts are bounded integers and effort behavior is explained', async () => fixture(async (page, data) => {
   await page.locator('[data-page=settings]').click();
-  const form = page.locator('#settings-form');
-  assert.match(await form.textContent(), /Crash recovery.*count excludes the original turn; zero goes straight to the replacement/);
-  assert.match(await form.textContent(), /Successful responses, including refusals, do not trigger recovery\. Manual\/usage pauses are separate/);
-  assert.match(await form.textContent(), /ultra maps to max when supported/);
-  assert.match(await form.textContent(), /Haiku 4\.5.*medium placeholder.*omits the effort flag.*Allowed-effort restrictions/);
+  await (await visibleControl(page,'#crash-recovery-help > summary')).click();
+  const help = await page.locator('#crash-recovery-help').innerText();
+  assert.match(help, /count excludes the original turn\. Zero goes straight to the replacement/);
+  assert.match(help, /Completed replies, including refusals, do not trigger recovery/);
+  assert.match(help, /ultra maps to max when supported/);
+  assert.match(help, /Haiku 4\.5.*records medium and omits the effort flag.*allowed efforts/);
   await (await visibleControl(page,'#add-retry-rule')).click();
   const retries = page.locator('[name=same_model_retries]');
   for (const value of ['-1','1.5','4294967296','']) {
@@ -9344,4 +9385,36 @@ test('closing outer thread details suspends history paging and reopening catches
     await page.evaluate(()=>refresh());await page.waitForFunction(()=>!document.querySelector('#thread-events')._history.loading);
   }
   assert.deepEqual(await list.evaluateAll(nodes=>nodes.map(n=>Number(n.dataset.viewKey))),Array.from({length:11},(_,i)=>i+1));
+}));
+
+test('project safeguard settings accept zero budgets and require a complete rolling threshold', async () => fixture(async (page,data)=>{
+  await page.locator('[data-page=settings]').click();
+  const details=page.locator('#settings-limits details').filter({has:page.locator('[name=max_agents_created]')});
+  await (await visibleControl(page,details.locator(':scope > summary'))).click();
+  const status=details.locator('[data-safeguard-status]');
+  await status.locator('summary').click();
+  await status.getByText('No launch or retry safeguards are configured.').waitFor();
+  await status.locator('summary').click();
+  data.safeguardStatus=['Fixture applied safeguard counts'];
+  await status.locator('summary').click();
+  await status.getByText('Fixture applied safeguard counts').waitFor();
+  await status.locator('summary').click();
+  await details.locator('[name=max_agents_created]').fill('20');
+  await details.locator('[name=delegated_crash_retries]').fill('0');
+  const provider=details.locator('[data-crash-provider=claude]');
+  await provider.locator('[name=failures]').fill('3');
+  await page.locator('[form=settings-form]').click();
+  await page.waitForFunction(()=>document.querySelector('#toast').textContent.includes('both a failure count and a window'));
+  assert.equal(data.settings.limits.max_agents_created,undefined,'an invalid draft did not save');
+  await provider.locator('[name=window_secs]').fill('3600');
+  await saveSettings(page);
+  for (const width of [375,1280]) {
+    await page.setViewportSize({width,height:800});
+    await details.evaluate(el=>{el.scrollIntoView({block:'start'});window.scrollBy(0,-68);});
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'limits fit at '+width);
+    if (process.env.ACOM_SAFEGUARD_SCREENSHOTS) await page.screenshot({path:path.join(process.env.ACOM_SAFEGUARD_SCREENSHOTS,'safeguards-'+width+'.png')});
+  }
+  assert.equal(data.settings.limits.max_agents_created,20);
+  assert.equal(data.settings.limits.delegated_crash_retries,0);
+  assert.deepEqual(data.settings.limits.provider_crashes,{claude:{unresolved:null,failures:3,window_secs:3600}});
 }));

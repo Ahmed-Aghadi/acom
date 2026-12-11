@@ -159,11 +159,24 @@ pub(super) fn validate_archive(db: &Connection) -> R<()> {
             rules,
         )?;
     }
+    // Each replacement gets a newer ID and one row per earlier member of its chain.
+    // The position check detects a fork or missing ancestor without expanding all paths.
     let invalid: bool = db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM control_lineage l
-          LEFT JOIN agents a ON a.id=l.agent LEFT JOIN agents p ON p.id=l.ancestor
-          WHERE a.id IS NULL OR p.id IS NULL OR a.project<>p.project OR a.id=p.id
-             OR p.state<>'replaced')",
+        "WITH workers AS (
+           SELECT a.id,a.project,a.state,coalesce(min(l.ancestor),a.id) AS root,
+                  count(l.ancestor) AS depth
+           FROM agents a LEFT JOIN control_lineage l ON l.agent=a.id GROUP BY a.id
+         ), chain AS (
+           SELECT state,depth,row_number() OVER by_worker - 1 AS expected_depth,
+                  lead(id) OVER by_worker AS successor
+           FROM workers WINDOW by_worker AS (PARTITION BY root ORDER BY id)
+         )
+         SELECT EXISTS(SELECT 1 FROM chain WHERE depth<>expected_depth
+                         OR (state='replaced')<>(successor IS NOT NULL))
+             OR EXISTS(SELECT 1 FROM control_lineage l
+               LEFT JOIN workers a ON a.id=l.agent LEFT JOIN workers p ON p.id=l.ancestor
+               WHERE a.id IS NULL OR p.id IS NULL OR a.id<=p.id
+                  OR a.project<>p.project OR a.root<>p.root)",
         [],
         |row| row.get(0),
     )?;
@@ -293,6 +306,13 @@ pub(super) fn check(st: &St, guard: Option<&ControlGuard>, target: i64, action: 
                 ),
             ));
         }
+    }
+    Ok(())
+}
+
+pub(super) fn charge_recovery(st: &St, guard: Option<&ControlGuard>, id: i64) -> R<()> {
+    if guard.is_some_and(|g| g.agent > 0) {
+        safeguards::delegated_recovery(st, id)?;
     }
     Ok(())
 }
@@ -676,6 +696,36 @@ mod tests {
             )
             .unwrap();
         assert!(validate_archive(&st.db).is_err());
+    }
+
+    #[test]
+    fn archived_replacements_must_form_complete_linear_chains() {
+        let app = fixture();
+        let st = app.lock();
+        for id in 6..=8 {
+            add(&st, id, 0);
+        }
+        st.db
+            .execute_batch(
+                "UPDATE agents SET state='replaced' WHERE id IN (1,2,6);
+            INSERT INTO control_lineage(agent,ancestor) VALUES (6,1),(7,1),(7,6),(8,2);",
+            )
+            .unwrap();
+        validate_archive(&st.db).unwrap();
+        for change in [
+            "DELETE FROM control_lineage WHERE agent=7 AND ancestor=6",
+            "DELETE FROM control_lineage WHERE agent=7 AND ancestor=1",
+            "UPDATE control_lineage SET ancestor=2 WHERE agent=7 AND ancestor=6",
+            "DELETE FROM control_lineage WHERE agent=8",
+            "UPDATE agents SET state='idle' WHERE id=6",
+        ] {
+            st.db.execute_batch("SAVEPOINT invalid_archive").unwrap();
+            st.db.execute_batch(change).unwrap();
+            assert!(validate_archive(&st.db).is_err(), "{change}");
+            st.db
+                .execute_batch("ROLLBACK TO invalid_archive; RELEASE invalid_archive")
+                .unwrap();
+        }
     }
 
     #[test]

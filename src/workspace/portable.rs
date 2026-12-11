@@ -705,6 +705,15 @@ mod tests {
             INSERT INTO messages VALUES(1,1,1,'Synthetic message',1);
             INSERT INTO locks VALUES(1,'resource','Synthetic lock',1,1,1,9999999999);
             INSERT INTO agent_continuations VALUES(1,'Old continuation',NULL,0);").unwrap();
+        let configured = engine.prompt_rules(1).unwrap();
+        let prompt_rules = json!([{"occasion":"wake","text":"Archived instruction","audience":{"type":"agents","ids":[1]}}]);
+        engine
+            .set_prompt_rules(
+                1,
+                configured["version"].as_str().unwrap(),
+                serde_json::from_value(prompt_rules.clone()).unwrap(),
+            )
+            .unwrap();
         fixture
             .workspace
             .new_shared_lock(&fixture.id, "device", "Device", None, 60)
@@ -807,6 +816,7 @@ mod tests {
         );
         assert!(restored.lock().agent(1).unwrap().session.is_none());
         assert!(restored.lock().procs.is_empty());
+        assert_eq!(restored.prompt_rules(1).unwrap()["rules"], prompt_rules);
         assert_eq!(restored.settings(Some(1)), settings);
         let restored_view = restored.agent_view(1).unwrap();
         assert_eq!(restored_view["total_tokens"], 60);

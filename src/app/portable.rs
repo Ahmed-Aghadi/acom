@@ -166,6 +166,8 @@ pub(crate) fn validate_state(path: &Path) -> R<Connection> {
     check_stored_schema(&db)?;
     tokens::validate_archive(&db)?;
     controls::validate_archive(&db)?;
+    guidance::validate_archive(&db)?;
+    safeguards::validate_archive(&db)?;
     subscriptions::validate_archive(&db)?;
     let invalid:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM agents WHERE id<=0 OR state NOT IN ('working','idle','paused','done','closed','crashed','replaced') OR harness NOT IN ('claude','codex'))",[],|r|r.get(0))?;
     if invalid {

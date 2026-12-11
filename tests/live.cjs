@@ -10,7 +10,8 @@ const { spawn } = require('node:child_process');
 const { DatabaseSync } = require('node:sqlite');
 const {scoped,projectHome}=require('./fixture-workspace.cjs');
 
-test('real Codex model access, tools and same-conversation reopen', { skip: process.env.ACOM_LIVE_TEST !== '1' }, async t => {
+test('real Codex model access, tools and same-conversation reopen', { skip: process.env.ACOM_LIVE_TEST !== '1' }, t => require('./provider-evidence.cjs').providerRun(t,__filename,'codex','live-service','tools-and-reopen',
+  {access_model:'gpt-6.1-sol',model:process.env.ACOM_LIVE_MODEL || 'gpt-6-sol',effort:'low'}, async record => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'acom-live-'));
   const project = path.join(root, 'project'); fs.mkdirSync(project);
   const probe = net.createServer();
@@ -40,11 +41,13 @@ test('real Codex model access, tools and same-conversation reopen', { skip: proc
       const result = await check(); if(result) return result;
       await new Promise(resolve=>setTimeout(resolve,250));
     }
-    throw Error(`Timed out: ${label}`);
+    throw Object.assign(Error(`Timed out: ${label}`), {outcome:'timeout'});
   };
   const ended = async id => until(async()=> {
     const a=await api(`/agents/${id}`);
-    if(['paused','crashed'].includes(a.state)) throw Error(a.problem || a.pause_reason);
+    if(['paused','crashed'].includes(a.state)) throw Object.assign(
+      Error(a.problem || a.pause_reason || a.state),
+      {outcome:a.pause_reason==='limit' ? 'quota' : 'fail'});
     return a.state==='closed' ? a : false;
   },`agent ${id} finished`);
   try {
@@ -56,6 +59,7 @@ test('real Codex model access, tools and same-conversation reopen', { skip: proc
       const a=await api(`/agents/${rejected.id}`); return ['closed','crashed','paused'].includes(a.state) && stopped() ? a : false;
     },'gpt-6.1-sol account access');
     assert.equal(access.model,'gpt-6.1-sol');
+    if(access.pause_reason==='limit') throw Object.assign(Error(access.problem || 'Usage limit reached'),{outcome:'quota'});
     if(access.state==='crashed') assert.match(access.problem,/not supported/);
     else assert.equal(access.state,'closed',access.problem);
     t.diagnostic(`gpt-6.1-sol: ${access.state}${access.problem ? ' — '+access.problem : ''}`);
@@ -78,6 +82,7 @@ test('real Codex model access, tools and same-conversation reopen', { skip: proc
     const second=await ended(agent.id);
     assert.equal(second.session,first.session);
     assert.equal(second.model,model);
+    record.observed={model:second.seen_model ?? null,effort:null};
     assert.equal(fs.readFileSync(path.join(project,'proof.txt'),'utf8'),'first-turn\nsecond-turn\n');
     assert.deepEqual((await api(`/threads/${active.id}`)).members,[0]);
     const history=await api(`/history?agent=${agent.id}&thread=${active.id}&limit=200&max_bytes=65536`);
@@ -94,4 +99,4 @@ test('real Codex model access, tools and same-conversation reopen', { skip: proc
     if(server.exitCode===null && server.signalCode===null) { const exited=new Promise(resolve=>server.once('exit',resolve)); server.kill('SIGTERM'); await exited; }
     fs.rmSync(root,{recursive:true,force:true});
   }
-});
+}));

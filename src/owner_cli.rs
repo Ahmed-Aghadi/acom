@@ -8,6 +8,28 @@ pub enum SettingsCommand {
         #[command(flatten)]
         record: RecordArgs,
     },
+    /// Read this project's group and selected-agent prompt rules and their edit version.
+    PromptRules {
+        #[command(flatten)]
+        record: RecordArgs,
+    },
+    /// Replace this project's prompt rules using the version from prompt-rules.
+    SetPromptRules {
+        /// JSON rule array, or - for stdin.
+        #[arg(long)]
+        file: String,
+        #[arg(long)]
+        version: String,
+    },
+    /// Preview built-in instructions and saved owner additions for a prompt occasion.
+    PromptPreview {
+        #[arg(value_parser = ["launch", "wake", "resume", "compact"])]
+        occasion: String,
+        #[arg(long, value_parser = clap::value_parser!(i64).range(1..))]
+        agent: Option<i64>,
+        #[command(flatten)]
+        record: RecordArgs,
+    },
     /// Apply Default or a saved configuration to this project.
     Apply {
         #[arg(value_parser = config_key)]
@@ -255,6 +277,30 @@ pub fn settings(cmd: SettingsCommand) {
         SettingsCommand::Read { record } => {
             let value = get(&format!("/settings?{}", record.query()));
             emit(value);
+        }
+        SettingsCommand::PromptRules { record } => {
+            require_owner();
+            emit(get(&format!("/prompt-rules?{}", record.query())));
+        }
+        SettingsCommand::SetPromptRules { file, version } => {
+            require_owner();
+            emit(call(
+                "PUT",
+                "/prompt-rules",
+                Some(json!({"version":version,"rules":read_json(&file)})),
+            ));
+        }
+        SettingsCommand::PromptPreview {
+            occasion,
+            agent,
+            record,
+        } => {
+            require_owner();
+            let mut route = format!("/prompt-preview?occasion={occasion}&{}", record.query());
+            if let Some(id) = agent {
+                route.push_str(&format!("&id={id}"));
+            }
+            emit(get(&route));
         }
         SettingsCommand::Apply { config } => {
             require_owner();

@@ -227,3 +227,50 @@ test('controls reject explicit nulls and malformed fields before business mutati
   assert.deepEqual(accepted.value.results, [{ id: 2, outcome: 'applied' }]);
   assert.equal(state(2), 'closed');
 }));
+
+test('safeguards apply at the CLI and server even with concurrent creation or a close and reopen', async () =>
+  fixture(async ({execute, db, projectUrl}) => {
+    const project=new URL(projectUrl), root=project.origin;
+    const http=(url,method,body)=>fetch(url,{method,headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+    const settings=(await (await fetch(root+'/configs/default')).json()).settings;
+    const configUrl=root+'/projects/'+project.pathname.split('/').at(-1)+'/config';
+    const save=()=>http(configUrl,'PUT',{custom:settings});
+
+    settings.limits.max_agents_created=5;
+    settings.limits.delegated_crash_retries=1;
+    settings.limits.provider_crashes={claude:{failures:2}};
+    assert.equal((await save()).status,400,'a count without a window cannot be armed');
+    settings.limits.provider_crashes={claude:{unresolved:1}};
+    assert.equal((await save()).status,200);
+    // No provider executables exist in this fixture. One request may create a
+    // worker whose startup fails. The other must see the committed lifetime cap.
+    const launches=await Promise.all([1,2].map(()=>http(projectUrl+'/agents','POST',{harness:'claude',task:'Synthetic task',force:true})));
+    const results=await Promise.all(launches.map(r=>r.json()));
+    assert.equal(db.prepare('SELECT count(*) n FROM agents').get().n,5);
+    assert.equal(results.filter(r=>/creation budget reached/i.test(r.error)).length,1);
+    const detail=await (await fetch(projectUrl+'/limits')).json();
+    assert.match(detail.text,/5\/5 used/);
+    assert.match(detail.text,/1\/1 unresolved workers/);
+    settings.limits.max_agents_created=6;
+    assert.equal((await save()).status,200);
+    const blocked=await http(projectUrl+'/agents','POST',{harness:'claude',task:'Synthetic task'});
+    assert.equal(blocked.status,409);assert.match((await blocked.json()).error,/claude crash hold/);
+    const probe=await http(projectUrl+'/agents','POST',{harness:'claude',task:'Owner probe',force:true});
+    assert.match((await probe.json()).error,/can't start claude/,'forced owner probe reached the unavailable test provider');
+    assert.equal(db.prepare("SELECT count(*) n FROM events WHERE agent=6 AND kind='agent.launch-confirmed'").get().n,1);
+
+
+    delete settings.limits.provider_crashes;
+    assert.equal((await save()).status,200);
+    db.prepare('UPDATE control_grants SET grants=? WHERE agent=1').run(JSON.stringify([
+      {action:'close',scope:'project',states:['crashed']},
+      {action:'reopen',scope:'project',states:['closed']},
+      {action:'resume',scope:'project',states:['crashed']},
+    ]));
+    const failed=await execute(['resume','--agents','5']);
+    assert.equal(failed.value.results[0].outcome,'error','unavailable provider makes an accepted attempt fail');
+    assert.equal((await execute(['close','--agents','5'])).value.results[0].outcome,'applied');
+    const skipped=(await execute(['reopen','--agents','5'])).value.results[0];
+    assert.equal(skipped.outcome,'skipped');assert.match(skipped.reason,/used 1\/1/);
+    assert.equal(db.prepare('SELECT state FROM agents WHERE id=5').get().state,'closed');
+  }));

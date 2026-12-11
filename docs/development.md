@@ -30,7 +30,11 @@ After a harness upgrade, run `acom check-activity PATH` against an installation,
 
 Large tool payloads are indexed inside the compressed activity stream. Native recovery has independent retention and works when activity is excluded from an archive or deleted. A synthetic comparison of 2,048 paired tool records with 128 KiB frames found that replacing shared text with references saved 20% of the compressed bytes at 25% overlap and 42% at 75% overlap. Expanding a referenced result required a second frame lookup. This comparison assumes a matching native payload is already durable. Independent stores also handle stdout-only records and provider rewrites without dangling references.
 
-The Claude background-input probe uses the installed CLI, a private temporary home and a loopback HTTP server with synthetic responses. Run `ACOM_CLAUDE_PROTOCOL_TEST=1 node --test tests/claude-streaming.cjs` to check a new CLI version without model usage. A separate live check with Claude Code 2.1.296 and Haiku 4.5 received a reply to a second streaming input while the original background Bash process was still running. The probe exercises the provider protocol directly. acom closes stdin after writing the initial prompt, so this path does not deliver queued messages in a running acom turn. Switching it to a persistent channel also requires single-consumer receipt handling, quota/accounting tests across multiple provider replies, and a reliable close when there is no further work.
+### Planned delivery during Claude background tasks
+
+acom currently closes stdin after writing the initial prompt. A planned improvement would deliver queued messages to Claude while a background task keeps the turn open. It requires one consumer per message receipt, correct usage accounting across multiple replies, and a reliable way to close the stream when work finishes.
+
+Claude Code 2.1.296 with Haiku 4.5 accepted a second streaming input and replied while the original background Bash process was still running. The local protocol check uses the installed CLI, a temporary home and synthetic responses. Run `ACOM_CLAUDE_PROTOCOL_TEST=1 node --test tests/claude-streaming.cjs` to repeat it without provider usage.
 
 ## Licenses and releases
 
@@ -100,6 +104,8 @@ Use the shared tab component in `src/ui-navigation.js` for section navigation; p
 `tests/docs.cjs` checks local Markdown links, heading anchors and README images offline using the existing bundled parser. It requires neither a built binary nor Playwright; external URLs are not fetched.
 
 ## Real-provider tests
+
+The [provider contract and evidence record](providers.md) covers required capabilities, observed versions, compaction protocol checks, and outstanding live verification.
 
 These spend provider usage. Run only with explicit approval for the selected tests/models; never as part of routine checks.
 

@@ -18,12 +18,15 @@ mod controls;
 mod diagnostics;
 mod drafts;
 mod globals;
+mod guidance;
+pub(crate) use guidance::{Occasion, PromptRule, continued};
 mod message_receipts;
 pub(crate) use message_receipts::{FetchEvidence, NotificationRange};
 mod message_search;
 pub(crate) mod metric_history;
 mod owner_watch;
 pub(crate) mod portable;
+mod safeguards;
 mod shared_locks;
 pub use shared_locks::{LockLookup, ProjectNames};
 mod subscriptions;
@@ -145,6 +148,21 @@ pub fn now() -> i64 {
 pub struct Fail(pub u16, pub String);
 pub type R<T> = Result<T, Fail>;
 
+impl Fail {
+    pub fn at(self, operation: impl std::fmt::Display) -> Self {
+        Self(self.0, format!("{operation}: {}", self.1))
+    }
+
+    pub fn report(&self, operation: impl std::fmt::Display) {
+        report_diagnostic(format_args!("{operation}: {}", self.1));
+    }
+}
+
+fn report_diagnostic(message: std::fmt::Arguments<'_>) {
+    let timestamp: chrono::DateTime<chrono::Utc> = SystemTime::now().into();
+    eprintln!("[{}] {message}", timestamp.format("%Y-%m-%dT%H:%M:%SZ"));
+}
+
 impl From<rusqlite::Error> for Fail {
     fn from(e: rusqlite::Error) -> Self {
         Fail(500, format!("database: {e}"))
@@ -227,6 +245,12 @@ pub struct Limits {
     pub active_per_harness: BTreeMap<String, Limit>,
     pub usage: BTreeMap<String, Limit>,
     pub context: Limit,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_agents_created: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delegated_crash_retries: Option<u32>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub provider_crashes: BTreeMap<String, safeguards::CrashThresholds>,
 }
 
 impl Limits {
@@ -342,23 +366,14 @@ fn default_max_lock_ttl_secs() -> u32 {
     900
 }
 
-#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+#[derive(Default, Serialize, Deserialize, Clone, PartialEq, Debug)]
 #[serde(default, deny_unknown_fields)]
 pub struct Prompts {
     pub launch: String,
     pub wake: String,
     pub resume: String,
+    pub compact: String,
 }
-impl Default for Prompts {
-    fn default() -> Self {
-        Self {
-            launch: "Work on your task and use acom to coordinate when useful.".into(),
-            wake: "You were woken because of the updates above. Carry on.".into(),
-            resume: "Check what finished before the interruption and redo only what is needed. Carry on.".into(),
-        }
-    }
-}
-
 impl Default for Settings {
     fn default() -> Self {
         // Allow every model acom knows, and every effort any of them supports.
@@ -420,6 +435,9 @@ impl Default for Settings {
                 active_per_harness,
                 usage,
                 context: per(160_000.0, 200_000.0),
+                max_agents_created: None,
+                delegated_crash_retries: None,
+                provider_crashes: BTreeMap::new(),
             },
             auto_resume: true,
             done_closes: true,
@@ -436,6 +454,9 @@ impl Settings {
     fn check(&self) -> R<()> {
         if self.max_lock_ttl_secs == 0 {
             return Err(bad("maximum lock TTL must be a positive number of seconds"));
+        }
+        if self.prompts.compact.len() > 4000 {
+            return Err(bad("after-compaction guidance must be at most 4000 bytes"));
         }
         if [
             &self.prompts.launch,
@@ -506,6 +527,9 @@ impl Settings {
             }
         }
         let l = &self.limits;
+        for (provider, rule) in &l.provider_crashes {
+            rule.check(provider)?;
+        }
         for k in l.active_per_harness.keys() {
             if !crate::harness::KNOWN.contains(&k.as_str()) {
                 return Err(bad(format!("unknown harness {k} in limits")));
@@ -865,6 +889,8 @@ fn initialize_views(db: &Connection) -> R<()> {
         transaction.commit()?;
     }
     db.execute_batch(controls::SCHEMA)?;
+    db.execute_batch(guidance::SCHEMA)?;
+    db.execute_batch(safeguards::SCHEMA)?;
     accounts::initialize(db, None)?;
     db.execute_batch(subscriptions::SCHEMA)?;
     db.execute_batch(diagnostics::SCHEMA)?;
@@ -1006,6 +1032,7 @@ fn check_stored_schema(db: &Connection) -> R<()> {
 }
 /// An agent row, as the rules need it.
 pub struct Agent {
+    pub id: i64,
     pub project: i64,
     pub name: String,
     pub grp: Option<String>,
@@ -1228,6 +1255,7 @@ impl St {
                 [id],
                 |r| {
                     Ok(Agent {
+                        id,
                         name: r.get(0)?,
                         grp: r.get(1)?,
                         task: r.get(2)?,
@@ -1293,6 +1321,7 @@ impl St {
     }
 
     fn remember_crash(&self, id: i64, a: &Agent) -> R<()> {
+        safeguards::record(self, id, &a.harness)?;
         let source = self
             .procs
             .get(&id)
@@ -1474,11 +1503,25 @@ impl St {
     /// A project's limits and rules, with current usage, as agents are told them.
     pub fn limits_text(&self, project: Option<i64>) -> R<String> {
         let s = self.settings_for(project);
+        let safeguards = safeguards::summary(self, project, &s.limits)?;
+        self.limits_text_with(project, &s, &safeguards)
+    }
+
+    fn limits_text_with(
+        &self,
+        project: Option<i64>,
+        s: &Settings,
+        safeguards: &[String],
+    ) -> R<String> {
         let l = &s.limits;
         let (total, per) = self.active_counts(project)?;
         let mut out = format!("Active agents: {total} ({})", l.active.text(""));
         for (h, lim) in &l.active_per_harness {
             out += &format!("; {h}: {} ({})", per.get(h).unwrap_or(&0), lim.text(""));
+        }
+        for line in safeguards {
+            out.push('\n');
+            out.push_str(line);
         }
         out += "\nSubscription usage:";
         for (h, window) in [
@@ -1536,10 +1579,15 @@ impl St {
                 cfg.efforts.join(", ")
             );
         }
-        if s.crash_retries.is_empty() {
-            out += "\nCrash recovery: none configured; failed agents stay crashed.";
+        out += if s.auto_resume {
+            "\nUsage-limit stops: paused. Auto-resume is on once usage is confirmed available and starts are allowed. Manual pauses require explicit resume."
         } else {
-            out += "\nCrash recovery (2-second delay; limits apply; cycles stop). Keep supported effort; unsupported ultra becomes max; fixed-effort models use their sole catalog effort. Allowed-effort restrictions still apply:";
+            "\nUsage-limit stops: paused. Auto-resume is off. Explicit resume is required."
+        };
+        if s.crash_retries.is_empty() {
+            out += "\nOther crashes: automatic recovery is off.";
+        } else {
+            out += "\nOther crashes: model-specific recovery (2-second delay; limits apply; cycles stop). Keep supported effort; unsupported ultra becomes max; fixed-effort models use their sole catalog effort. Allowed-effort restrictions still apply:";
             for (source, rule) in &s.crash_retries {
                 out += &format!(
                     "\n  {source}: {} same-model retries, then {} / {}",
@@ -2134,6 +2182,15 @@ impl App {
         self.url.rsplit_once("/p/").map(|(_, id)| id)
     }
 
+    pub fn report_agent_error(&self, id: i64, message: std::fmt::Arguments<'_>) {
+        match self.project_key() {
+            Some(project) => {
+                report_diagnostic(format_args!("project {project}, agent {id}: {message}"))
+            }
+            None => report_diagnostic(format_args!("agent {id}: {message}")),
+        }
+    }
+
     pub fn public_value(&self, mut value: Value) -> Value {
         if let Some(project) = self.project_key() {
             public_project(&mut value, project);
@@ -2271,6 +2328,7 @@ impl App {
 
     /// Validate and commit identity before spawning. A refused launch records
     /// nothing; a failed spawn leaves a visible crashed row and restores handoff state.
+    #[cfg(test)]
     pub fn launch(
         self: &Arc<Self>,
         by: i64,
@@ -2281,6 +2339,7 @@ impl App {
         self.launch_with_grants(by, via, project, req, None)
     }
 
+    #[cfg(test)]
     pub fn launch_with_grants(
         self: &Arc<Self>,
         by: i64,
@@ -2289,6 +2348,20 @@ impl App {
         req: LaunchReq,
         grants: Option<Vec<PermissionGrant>>,
     ) -> R<(i64, Vec<String>)> {
+        self.launch_with_guidance(by, via, project, req, grants, None)
+    }
+    pub fn launch_with_guidance(
+        self: &Arc<Self>,
+        by: i64,
+        via: Option<i64>,
+        project: Option<i64>,
+        req: LaunchReq,
+        grants: Option<Vec<PermissionGrant>>,
+        launch_guidance: Option<String>,
+    ) -> R<(i64, Vec<String>)> {
+        if launch_guidance.is_some() && (by != 0 || via.is_some_and(|v| v > 0)) {
+            return Err(Fail(403, "only the user can set launch guidance".into()));
+        }
         if grants.is_some() && (by != 0 || via.is_some_and(|id| id > 0)) {
             return Err(Fail(
                 403,
@@ -2306,6 +2379,9 @@ impl App {
             let result = self.prepare_launch(st, by, via, project, req, false)?;
             if let Some(grants) = grants {
                 controls::initial_grants(st, result.0, grants)?;
+            }
+            if let Some(text) = launch_guidance {
+                guidance::at_launch(st, result.0, text)?;
             }
             Ok(result)
         })?;
@@ -2470,7 +2546,7 @@ impl App {
                 effort: Some(effort),
                 name: req.name,
                 group: req.group,
-                force: false,
+                force: req.force && by == 0 && via.is_none_or(|id| id <= 0),
                 done: false,
                 ack_crashes: true,
             },
@@ -2501,6 +2577,21 @@ impl App {
             .effort
             .as_deref()
             .ok_or_else(|| bad("missing resolved effort"))?;
+        let limits = st.settings_for(Some(project)).limits;
+        if let Some(reason) = safeguards::creation_hold(st, project, &limits)? {
+            return Err(conflict(reason));
+        }
+        let provider_hold = safeguards::provider_hold(st, project, harness, &limits)?;
+        if let Some(reason) = &provider_hold {
+            if by != 0 || via.is_some_and(|id| id > 0) {
+                return Err(conflict(reason.clone()));
+            }
+            if !req.force {
+                return Err(conflict(format!(
+                    "{reason} Confirm once to launch anyway (--force)."
+                )));
+            }
+        }
         accounts::catch_up(st)?;
         let session = if harness == "claude" {
             Some(crate::harness::new_uuid())
@@ -2513,6 +2604,16 @@ impl App {
             params![project, req.name.clone().unwrap_or_default(), req.group, req.task, harness, model, effort, state, session, by, now()],
         )?;
         let id = st.db.last_insert_rowid();
+        if let Some(reason) = provider_hold {
+            st.event(
+                project,
+                Some(id),
+                None,
+                "agent.launch-confirmed",
+                "user",
+                json!({"reason":reason}),
+            )?;
+        }
         if req.name.as_deref().unwrap_or("").is_empty() {
             st.db.execute(
                 "UPDATE agents SET name=?2 WHERE id=?1",
@@ -2532,27 +2633,6 @@ impl App {
             ),
         )?;
         Ok(id)
-    }
-
-    pub fn briefing(&self, st: &St, id: i64) -> R<String> {
-        let a = st.agent(id)?;
-        let group = a
-            .grp
-            .as_ref()
-            .map(|g| format!(", group \"{g}\""))
-            .unwrap_or_default();
-        let (project, path) = st.project(a.project)?;
-        Ok(format!(
-            "You are agent {id} (\"{}\"{group}) in project \"{project}\" ({path}), launched by {} through acom, running {} / {} / effort {}.\n\n{GUIDE}\n## Limits and rules right now\n\n{}\n\n## Your task\n\n{}\n\n## Guidance\n\n{}\n",
-            a.name,
-            who(a.launched_by),
-            a.harness,
-            a.model,
-            a.effort,
-            st.limits_text(Some(a.project))?,
-            a.task,
-            st.settings_for(Some(a.project)).prompts.launch
-        ))
     }
 
     /// Something arrived for an agent. An idle agent is woken at once. A done agent
@@ -2652,8 +2732,7 @@ impl App {
     }
 
     fn wake(self: &Arc<Self>, st: &mut St, id: i64, rest: &str) -> R<()> {
-        let guidance = st.settings_for(Some(st.agent(id)?.project)).prompts.wake;
-        let mut prompt = format!("## Guidance\n\n{guidance}");
+        let mut prompt = guidance::compose(st, id, Occasion::Wake, String::new())?;
         let never_started: bool = st.db.query_row(
             "SELECT turns=0 AND session_started=0 FROM agents WHERE id=?1",
             [id],
@@ -2881,6 +2960,7 @@ impl App {
             } else {
                 st.db
                     .execute("DELETE FROM agent_retries WHERE agent_id=?1", [id])?;
+                st.db.execute("DELETE FROM worker_crashes WHERE agent=?1", [id])?;
                 if a.done_req {
                     st.log_for(id, &who(id), &format!("finished: {next}"))?;
                 }
@@ -3027,7 +3107,10 @@ impl App {
                     Ok(()) => break,
                     Err(e) => {
                         if last_error.as_deref() != Some(e.1.as_str()) {
-                            eprintln!("agent {id}: {action} cleanup incomplete; retrying: {}", e.1);
+                            app.report_agent_error(
+                                id,
+                                format_args!("{action} cleanup incomplete; retrying: {}", e.1),
+                            );
                             let _ = app.lock().log_for(
                                 id,
                                 "acom",
@@ -3117,17 +3200,26 @@ impl App {
         by: &str,
         guard: Option<&controls::ControlGuard>,
     ) -> R<()> {
-        let turn = st.atomic(|st| {
+        let mut start_failed = false;
+        let result = st.atomic(|st| {
             controls::check(st, guard, id, "resume")?;
             let before = st.agent(id)?.state;
+            controls::charge_recovery(st, guard, id)?;
             let turn = match self.prepare_resume(st, id, by)? {
-                Some(prompt) => run::prepare_turn(self, st, id, &prompt, None).map(Some),
+                Some(prompt) => run::prepare_turn(self, st, id, &prompt, None)
+                    .map(Some)
+                    .inspect_err(|_| start_failed = true),
                 None => Ok(None),
             }?;
             controls::audit(st, guard, id, "resume", &before)?;
             Ok(turn)
-        })?;
-        if let Some(turn) = turn {
+        });
+        // A failed startup rolls back prompts, receipts and lifecycle state. The
+        // authorized attempt still spends its allowance while this mutex is held.
+        if start_failed && guard.is_some() {
+            st.atomic(|st| controls::charge_recovery(st, guard, id))?;
+        }
+        if let Some(turn) = result? {
             run::activate_turn(self, st, id, turn);
             Ok(())
         } else {
@@ -3161,27 +3253,31 @@ impl App {
             [id],
         )?;
         st.log_for(id, by, &format!("resumed agent {id}"))?;
-        let guidance = st.settings_for(Some(a.project)).prompts.resume;
-        let interruption = format!(
-            "[acom] Previous turn interrupted{}: {}. Resumed at {}{}.\nCommands may be partial; unsaved work may be lost. Old commands, background tasks and monitors stopped—don't wait for them. Previous locks released; reacquire required locks before protected work.",
-            a.paused_at
-                .map(|t| format!(" at {}", hhmm(t)))
-                .unwrap_or_default(),
-            a.problem.as_deref().unwrap_or("the process was stopped"),
+        let when = a
+            .paused_at
+            .map(|t| format!(" at {}", hhmm(t)))
+            .unwrap_or_default();
+        let resumed = format!(
+            "{}{}",
             hhmm(now()),
             if a.state == "crashed" {
                 " after an error"
             } else {
                 ""
-            },
+            }
+        );
+        let interrupted = guidance::interruption(
+            &when,
+            a.problem.as_deref().unwrap_or("the process was stopped"),
+            &resumed,
         );
         if a.state == "crashed" {
-            let prompt = format!("{interruption}\n\n## Guidance\n\n{guidance}");
+            let prompt = guidance::compose(st, id, Occasion::Resume, interrupted)?;
             return Ok(Some(prompt));
         }
         let from = a.pause_from.unwrap_or_else(|| "idle".into());
         if from == "working" {
-            let prompt = format!("{interruption}\n\n## Guidance\n\n{guidance}");
+            let prompt = guidance::compose(st, id, Occasion::Resume, interrupted)?;
             Ok(Some(prompt))
         } else {
             st.set_state(id, &from)?;
@@ -3419,6 +3515,7 @@ impl App {
             return Err(conflict(format!("agent {id} isn't closed")));
         }
         st.atomic(|st| {
+            controls::charge_recovery(st, guard, id)?;
             accounts::catch_up(st)?;
             st.set_state(
                 id,
@@ -3546,10 +3643,13 @@ impl App {
             )?;
             return Ok(true);
         }
-        let prompt = format!(
-            "[acom] Continue in the same conversation with the requested configuration.\n\n## Guidance\n\n{}\n\n## Continuation\n\n{instruction}",
-            s.prompts.wake
-        );
+        let prompt = guidance::compose(
+            st,
+            id,
+            Occasion::Wake,
+            "[acom] Continue in the same conversation with the requested configuration.".into(),
+        )?;
+        let prompt = format!("{prompt}\n\n## Continuation\n\n{instruction}");
         // Durable disarm before spawning: failed cancellation or restart must
         // retry saving the cancellation, not repeatedly launch provider clients.
         st.db.execute(
@@ -3643,6 +3743,10 @@ impl App {
     /// silently return the task to the predecessor.
     fn commit_replacement(st: &St, id: i64, new: i64) -> R<()> {
         let project = st.agent(id)?.project;
+        st.db.execute(
+            "UPDATE worker_crashes SET agent=?2 WHERE agent=?1",
+            params![id, new],
+        )?;
         if st.db.execute("UPDATE agents SET problem=CASE WHEN state='done' THEN NULL ELSE problem END,state='replaced',ended_at=?2 WHERE id=?1 AND state IN ('done','crashed')", params![id,now()])? != 1 {
             return Err(conflict("replacement predecessor is not crashed or awaiting handoff"));
         }
@@ -3708,8 +3812,10 @@ impl App {
             Err(e) => {
                 // A failed ownership commit creates neither a successor nor a
                 // terminal source. Retain the request for a safe transaction retry.
-                st.db
-                    .execute("UPDATE agents SET problem=?2 WHERE id=?1", params![id, e.1])?;
+                st.db.execute(
+                    "UPDATE agents SET problem=?2 WHERE id=?1 AND problem IS NOT ?2",
+                    params![id, e.1],
+                )?;
                 if st.db.execute(
                     "UPDATE agent_handoffs SET blocked=?2 WHERE agent_id=?1 AND blocked IS NOT ?2",
                     params![id, e.1],
@@ -3737,7 +3843,11 @@ impl App {
             return Self::failed_start(st,id,reason.as_deref().unwrap_or("startup attempt was interrupted before it committed; no duplicate first launch was attempted"));
         }
         let s = st.settings_for(Some(a.project));
-        let blocked = if !s.harnesses.get(&a.harness).is_some_and(|h| {
+        let blocked = if let Some(reason) =
+            safeguards::provider_hold(st, a.project, &a.harness, &s.limits)?
+        {
+            Some(reason)
+        } else if !s.harnesses.get(&a.harness).is_some_and(|h| {
             h.enabled && h.models.contains(&a.model) && h.efforts.contains(&a.effort)
         }) {
             Some("replacement model/effort is disabled or no longer allowed".into())
@@ -5699,6 +5809,14 @@ impl App {
                 ),
                 false,
             ))
+        } else if let Some(reason) =
+            safeguards::provider_hold(st, a.project, target_harness, &s.limits)?
+        {
+            Some((reason, false))
+        } else if target_harness != a.harness
+            && let Some(reason) = safeguards::creation_hold(st, a.project, &s.limits)?
+        {
+            Some((reason, false))
         } else {
             st.model_no_room(a.project, target_harness, target_model)?
                 .map(|why| (why, false))
@@ -5710,7 +5828,7 @@ impl App {
                 |r| r.get(0),
             )?;
             st.db.execute(
-                "UPDATE agent_retries SET blocked=?2,handled=?3 WHERE agent_id=?1",
+                "UPDATE agent_retries SET blocked=?2,handled=?3 WHERE agent_id=?1 AND (blocked IS NOT ?2 OR handled!=?3)",
                 params![id, why, terminal],
             )?;
             if old.as_deref() != Some(&why) {
@@ -5888,17 +6006,23 @@ impl App {
         if st.shutting_down {
             return Ok(());
         }
-        st.atomic(|st| subscriptions::process(st))?;
-        let mut changed = st.expire_locks()?;
+        st.atomic(|st| subscriptions::process(st))
+            .map_err(|e| e.at("process subscriptions"))?;
+        let mut changed = st.expire_locks().map_err(|e| e.at("expire locks"))?;
         // Usage is per account, but each project has its own thresholds for its own agents.
-        let projects: Vec<i64> = rows(&st.db, "SELECT id FROM projects", [])?
+        let projects: Vec<i64> = rows(&st.db, "SELECT id FROM projects", [])
+            .map_err(|e| e.at("list projects for limit checks"))?
             .iter()
             .map(|r| r["id"].as_i64().unwrap())
             .collect();
         for project in projects {
             let max_ttl = st.settings_for(Some(project)).max_lock_ttl_secs;
-            changed |= st.cap_lock_ttls(project, max_ttl)?;
-            changed |= self.check_usage(&mut st, project)?;
+            changed |= st
+                .cap_lock_ttls(project, max_ttl)
+                .map_err(|e| e.at("apply lock TTL ceiling"))?;
+            changed |= self
+                .check_usage(&mut st, project)
+                .map_err(|e| e.at("apply usage limits"))?;
         }
         if st.starts_held {
             if changed {
@@ -5906,13 +6030,16 @@ impl App {
             }
             return Ok(());
         }
-        changed |= self.drain_wakes(&mut st)?;
+        changed |= self
+            .drain_wakes(&mut st)
+            .map_err(|e| e.at("drain queued wakes"))?;
         for agent in rows(
             &st.db,
             "SELECT a.id FROM agents a WHERE a.state='idle' AND EXISTS(SELECT 1 FROM subscription_updates u LEFT JOIN update_deliveries d ON d.id=u.delivery_id WHERE u.agent=a.id AND (u.delivered=0 OR d.text IS NOT NULL)) ORDER BY a.id",
             [],
-        )? {
-            self.maybe_wake(&mut st, agent["id"].as_i64().unwrap())?;
+        ).map_err(|e| e.at("list agents with subscribed updates"))? {
+            let id = agent["id"].as_i64().unwrap();
+            self.maybe_wake(&mut st, id).map_err(|e| e.at(format_args!("deliver subscription wake to agent {id}")))?;
         }
         for r in rows(
             &st.db,
@@ -5921,9 +6048,12 @@ impl App {
                  OR EXISTS(SELECT 1 FROM agent_handoffs h WHERE h.agent_id=a.id)
                  OR EXISTS(SELECT 1 FROM agent_starts s WHERE s.agent_id=a.id)) ORDER BY a.id",
             [],
-        )? {
+        )
+        .map_err(|e| e.at("list pending agent starts"))?
+        {
             let id = r["id"].as_i64().unwrap();
-            self.maybe_wake(&mut st, id)?;
+            self.maybe_wake(&mut st, id)
+                .map_err(|e| e.at(format_args!("process pending start for agent {id}")))?;
             changed |= st.procs.contains_key(&id);
         }
         for r in rows(
@@ -5931,8 +6061,13 @@ impl App {
             "SELECT a.id FROM agents a JOIN agent_retries r ON r.agent_id=a.id
             WHERE a.state='crashed' AND r.handled=0 ORDER BY a.id",
             [],
-        )? {
-            changed |= self.retry_crashed(&mut st, r["id"].as_i64().unwrap())?;
+        )
+        .map_err(|e| e.at("list pending crash retries"))?
+        {
+            let id = r["id"].as_i64().unwrap();
+            changed |= self
+                .retry_crashed(&mut st, id)
+                .map_err(|e| e.at(format_args!("retry crashed agent {id}")))?;
         }
         if changed {
             self.cv.notify_all();
@@ -7466,6 +7601,14 @@ impl App {
         a["diagnostics"] =
             json!({"suspected_loop":!diagnostic_items.is_empty(),"items":diagnostic_items});
         a["subscription_start_error"]=json!(st.db.query_row("SELECT coalesce(error,'Subscription wake startup did not commit') FROM subscription_starts WHERE agent=?1",[id],|r|r.get::<_,String>(0)).optional()?);
+        if let Some(max) = st
+            .settings_for(Some(project))
+            .limits
+            .delegated_crash_retries
+            && let Some(used) = safeguards::attempts(&st, id)?
+        {
+            a["delegated_crash_retries"] = json!({"used":used,"limit":max});
+        }
         a["retry"] = json!(
             rows(
                 &st.db,
@@ -7843,9 +7986,13 @@ impl App {
             .collect::<R<_>>()?;
         let mut result = Self::account_readings(&st)?;
         result["limits"] = json!(s.limits);
+        result["auto_resume"] = json!(s.auto_resume);
+        result["crash_retries"] = json!(s.crash_retries);
         result["active"] = json!({"total":total,"per_harness":per});
         result["usage_windows"] = json!(usage_windows);
-        result["text"] = json!(st.limits_text(project)?);
+        let safeguards = safeguards::summary(&st, project, &s.limits)?;
+        result["text"] = json!(st.limits_text_with(project, &s, &safeguards)?);
+        result["safeguards"] = json!(safeguards);
         Ok(result)
     }
 
@@ -8967,6 +9114,170 @@ mod tests {
                 .unwrap();
         }
         app
+    }
+
+    #[test]
+    fn safeguards_count_only_failed_turns_and_unresolved_workers_per_project_and_provider() {
+        let app = app_with_two_projects();
+        let rule = safeguards::CrashThresholds {
+            unresolved: Some(2),
+            failures: Some(2),
+            window_secs: Some(60),
+        };
+        custom(&app, 1, |s| {
+            s.limits
+                .provider_crashes
+                .insert("claude".into(), rule.clone());
+        });
+        let limits = app.settings(Some(1)).limits;
+        {
+            let st = app.lock();
+            for id in [1, 1, 2] {
+                st.remember_crash(id, &st.agent(id).unwrap()).unwrap();
+            }
+            for (project, agent, kind, provider, seconds) in [
+                (1, 1, "agent.failed", "claude", 1),
+                (1, 1, "agent.failed", "claude", 61),
+                (1, 1, "agent.failed", "codex", 1),
+                (2, 2, "agent.failed", "claude", 1),
+                (1, 1, "agent.state", "claude", 1),
+            ] {
+                st.db.execute("INSERT INTO events(project,at,kind,actor,agent,details) VALUES(?1,?2,?3,'acom',?4,?5)",
+                    params![project,now()-seconds,kind,agent,json!({"harness":provider}).to_string()]).unwrap();
+            }
+            assert!(
+                safeguards::provider_hold(&st, 1, "claude", &limits)
+                    .unwrap()
+                    .is_none()
+            );
+            st.event(
+                1,
+                Some(1),
+                None,
+                "agent.failed",
+                "acom",
+                json!({"harness":"claude"}),
+            )
+            .unwrap();
+            let why = safeguards::provider_hold(&st, 1, "claude", &limits)
+                .unwrap()
+                .unwrap();
+            assert!(why.contains("2/2 failures in 60s"), "{why}");
+            assert!(!why.contains("unresolved workers"));
+            assert!(
+                safeguards::provider_hold(&st, 2, "claude", &limits)
+                    .unwrap()
+                    .is_none()
+            );
+            st.db
+                .execute("UPDATE agents SET state='working' WHERE id=1", [])
+                .unwrap();
+        }
+        app.turn_ended(1, 0, true, None).unwrap();
+        {
+            let st = app.lock();
+            assert!(
+                safeguards::provider_hold(&st, 1, "claude", &limits)
+                    .unwrap()
+                    .is_some(),
+                "recovery must not erase the rolling count"
+            );
+            assert_eq!(
+                st.db
+                    .query_row(
+                        "SELECT count(*) FROM worker_crashes WHERE agent=1",
+                        [],
+                        |r| r.get::<_, i64>(0)
+                    )
+                    .unwrap(),
+                0
+            );
+            st.db
+                .execute("UPDATE events SET at=at-61 WHERE kind='agent.failed'", [])
+                .unwrap();
+            assert!(
+                safeguards::provider_hold(&st, 1, "claude", &limits)
+                    .unwrap()
+                    .is_none()
+            );
+        }
+    }
+
+    #[test]
+    fn safeguards_accepted_attempts_follow_the_replaced_worker() {
+        let app = app_with_two_projects();
+        custom(&app, 1, |s| s.limits.delegated_crash_retries = Some(1));
+        let mut st = app.lock();
+        st.db.execute_batch("UPDATE agents SET state='crashed' WHERE id=1;
+            INSERT INTO agents(id,project,name,task,harness,model,effort,state,launched_by,launched_at)
+            VALUES(3,1,'Successor','task','codex','model','medium','done',1,0)").unwrap();
+        st.atomic(|st| {
+            safeguards::record(st, 1, "claude")?;
+            safeguards::delegated_recovery(st, 1)?;
+            App::commit_replacement(st, 1, 3)
+        })
+        .unwrap();
+        safeguards::record(&st, 3, "codex").unwrap();
+        let why = safeguards::delegated_recovery(&st, 3).unwrap_err().1;
+        assert!(why.contains("1/1"), "{why}");
+        let remaining: i64 = st
+            .db
+            .query_row(
+                "SELECT count(*) FROM worker_crashes WHERE agent=1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(remaining, 0);
+        safeguards::validate_archive(&st.db).unwrap();
+    }
+
+    #[test]
+    fn safeguards_pending_automatic_replacement_rechecks_creation_budget() {
+        let app = app_with_two_projects();
+        let set_budget = |max| {
+            custom(&app, 1, |s| {
+                s.limits.max_agents_created = Some(max);
+                s.crash_retries.insert(
+                    "gpt-6-sol".into(),
+                    RetryRule {
+                        harness: "claude".into(),
+                        model: "claude-opus-5-5".into(),
+                        same_model_retries: 0,
+                    },
+                );
+            })
+        };
+        set_budget(1);
+        app.lock()
+            .db
+            .execute(
+                "UPDATE agents SET harness='codex',model='gpt-6-sol',effort='medium' WHERE id=1",
+                [],
+            )
+            .unwrap();
+        record_test_crash(&app, 1);
+        app.tick().unwrap();
+        let view = app.agent_view(1).unwrap();
+        assert_eq!(view["state"], "crashed");
+        assert!(
+            view["retry"]["blocked"]
+                .as_str()
+                .unwrap()
+                .contains("creation budget")
+        );
+        set_budget(2);
+        app.tick().unwrap();
+        let original = app.agent_view(1).unwrap();
+        assert_eq!(original["state"], "replaced");
+        let next = original["retry"]["replacement"].as_i64().unwrap();
+        assert!(next > 2);
+        assert!(
+            app.agent_view(next).unwrap()["limits"]
+                .as_str()
+                .unwrap()
+                .contains("2/2 used")
+        );
     }
 
     #[test]
@@ -11873,6 +12184,26 @@ mod tests {
     }
 
     #[test]
+    fn agents_see_both_project_recovery_policies_in_limits_and_the_briefing() {
+        let app = app_with_two_projects();
+        custom(&app, 1, |s| s.auto_resume = false);
+        let disabled = app.limits(Some(1)).unwrap();
+        let enabled = app.limits(Some(2)).unwrap();
+        assert_eq!(disabled["auto_resume"], false);
+        assert_eq!(enabled["auto_resume"], true);
+        assert_eq!(enabled["crash_retries"], json!({}));
+        for (id, limits, label) in [
+            (1, disabled, "Auto-resume is off"),
+            (2, enabled, "Auto-resume is on"),
+        ] {
+            let text = limits["text"].as_str().unwrap();
+            assert!(text.contains(label));
+            assert!(text.contains("Other crashes: automatic recovery is off"));
+            assert!(app.briefing(&app.lock(), id).unwrap().contains(text));
+        }
+    }
+
+    #[test]
     fn auto_resume_follows_each_projects_setting() {
         let app = app_with_two_projects();
         custom(&app, 1, |s| s.auto_resume = false);
@@ -12000,6 +12331,199 @@ mod tests {
             .check()
             .is_err()
         );
+    }
+
+    #[test]
+    fn scoped_guidance_tracks_current_group_and_true_replacement_lineage() {
+        let app = app_with_two_projects();
+        let pid = 1;
+        {
+            let st = app.lock();
+            st.db.execute_batch("UPDATE agents SET grp='team' WHERE id=1;
+                INSERT INTO agents(id,project,name,task,harness,model,effort,state,launched_by,launched_at)
+                VALUES(3,1,'helper','t','claude','m','e','idle',1,0),
+                      (4,1,'successor','t','codex','m','e','idle',0,0);").unwrap();
+        }
+        let empty = app.prompt_rules(pid).unwrap();
+        let version = empty["version"].as_str().unwrap();
+        let rule = |audience: Value, text: &str| json!({"audience":audience,"text":text,"occasion":"compact"});
+        let rules = json!([
+            rule(json!({"type":"agents","ids":[1,4]}), "one selected rule"),
+            rule(json!({"type":"group","name":"team"}), "group rule")
+        ]);
+        app.set_prompt_rules(pid, version, serde_json::from_value(rules.clone()).unwrap())
+            .unwrap();
+        assert_eq!(
+            app.set_prompt_rules(pid, version, vec![]).unwrap_err().0,
+            409
+        );
+        custom(&app, pid, |s| s.prompts.compact = "config rule".into());
+        let result = app.compaction_guidance(1).unwrap();
+        assert!(result.starts_with(guidance::COMPACT));
+        assert!(result.contains("config rule\n\ngroup rule\n\none selected rule"));
+        assert!(
+            !app.compaction_guidance(3)
+                .unwrap()
+                .contains("one selected rule")
+        );
+        assert!(!app.compaction_guidance(2).unwrap().contains("config rule"));
+        app.set_group(1, "other").unwrap();
+        assert!(!app.compaction_guidance(1).unwrap().contains("group rule"));
+        {
+            let st = app.lock();
+            controls::inherit(&st, 1, 4).unwrap();
+        }
+        assert_eq!(
+            app.compaction_guidance(4)
+                .unwrap()
+                .matches("one selected rule")
+                .count(),
+            1
+        );
+        let data = app.prompt_rules(pid).unwrap();
+        assert_eq!(data["successors"]["1"], json!([4]));
+        let bad = vec![
+            serde_json::from_value(rule(
+                json!({"type":"agents","ids":[2]}),
+                "different project",
+            ))
+            .unwrap(),
+        ];
+        assert!(
+            app.set_prompt_rules(pid, data["version"].as_str().unwrap(), bad)
+                .is_err()
+        );
+        let preview = app
+            .guidance_preview(pid, Some(4), Occasion::Compact)
+            .unwrap();
+        assert_eq!(preview["builtin"], guidance::COMPACT);
+        assert_eq!(preview["additions"][1]["text"], "one selected rule");
+        assert_eq!(app.prompt_rules(pid).unwrap()["rules"], rules);
+        app.set_prompt_rules(pid, data["version"].as_str().unwrap(), vec![])
+            .unwrap();
+        assert!(
+            !app.compaction_guidance(4)
+                .unwrap()
+                .contains("one selected rule")
+        );
+    }
+
+    #[test]
+    fn compaction_guidance_budget_follows_one_logical_worker_and_one_current_group() {
+        let app = app_with_two_projects();
+        let group = |name: &str| json!({"type":"group","name":name});
+        let selected = |ids: &[i64]| json!({"type":"agents","ids":ids});
+        let rule = |audience: Value, size| json!({"audience":audience,"text":"x".repeat(size),"occasion":"compact"});
+        {
+            let st = app.lock();
+            st.db.execute_batch("INSERT INTO agents(id,project,name,task,harness,model,effort,state,launched_by,launched_at) VALUES(3,1,'B','t','codex','m','e','idle',0,0),(4,1,'A2','t','codex','m','e','idle',0,0);").unwrap();
+            controls::inherit(&st, 1, 4).unwrap();
+        }
+        let apply = |rules: Value| {
+            let version = app.prompt_rules(1).unwrap()["version"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            app.set_prompt_rules(1, &version, serde_json::from_value(rules).unwrap())
+        };
+        let rules = json!([
+            rule(group("left"), 2800),
+            rule(group("right"), 2800),
+            rule(selected(&[1, 4]), 2500),
+            rule(selected(&[3]), 2500)
+        ]);
+        apply(rules.clone()).unwrap();
+        app.set_group(4, "right").unwrap();
+        custom(&app, 1, |s| s.prompts.compact = "y".repeat(4000));
+        let compact = app.compaction_guidance(4).unwrap();
+        assert!(compact.contains(&"y".repeat(4000)));
+        assert!(compact.len() > 9300 && compact.len() < 10_000);
+        let mut overlapping = rules;
+        overlapping
+            .as_array_mut()
+            .unwrap()
+            .push(rule(selected(&[4]), 300));
+        assert!(apply(overlapping).unwrap_err().1.contains("5500"));
+    }
+
+    #[test]
+    fn launch_guidance_reaches_the_first_worker_prompt() {
+        let app = waiting_client_app();
+        let capture = app.home.join("captured-guidance");
+        std::fs::write(
+            app.home.join("bin/codex"),
+            format!(
+                "#!/bin/sh\n/bin/cat > '{0}.tmp' && /bin/mv '{0}.tmp' '{0}'\n",
+                capture.display()
+            ),
+        )
+        .unwrap();
+        let (id, _) = app
+            .launch_with_guidance(
+                0,
+                None,
+                Some(1),
+                replacement_request(),
+                None,
+                Some("Unique launch-only instruction.".into()),
+            )
+            .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !capture.exists() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "worker did not capture its prompt"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let text = std::fs::read_to_string(capture).unwrap();
+        assert!(text.contains("## Your task"));
+        assert_eq!(text.matches("Unique launch-only instruction.").count(), 1);
+        let rules = app.prompt_rules(1).unwrap();
+        assert_eq!(rules["rules"][0]["audience"]["ids"], json!([id]));
+    }
+
+    #[test]
+    fn empty_guidance_leaves_only_acom_instructions_and_launch_additions_are_atomic() {
+        let app = app_with_two_projects();
+        assert_eq!(app.compaction_guidance(1).unwrap(), guidance::COMPACT);
+        let st = app.lock();
+        assert!(!app.briefing(&st, 1).unwrap().contains("## Guidance"));
+        drop(st);
+        let before = app.prompt_rules(1).unwrap();
+        let result = app.launch_with_guidance(
+            1,
+            None,
+            None,
+            replacement_request(),
+            None,
+            Some("not owner".into()),
+        );
+        assert_eq!(result.unwrap_err().0, 403);
+        let result = app.launch_with_guidance(
+            0,
+            None,
+            Some(1),
+            replacement_request(),
+            None,
+            Some(" ".into()),
+        );
+        assert_eq!(result.unwrap_err().0, 400);
+        let st = app.lock();
+        assert_eq!(
+            st.db
+                .query_row("SELECT count(*) FROM agents", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            2
+        );
+        guidance::at_launch(&st, 1, "initial instructions".into()).unwrap();
+        assert!(
+            app.briefing(&st, 1)
+                .unwrap()
+                .ends_with("## Guidance\n\ninitial instructions")
+        );
+        drop(st);
+        assert_ne!(app.prompt_rules(1).unwrap(), before);
     }
 
     #[test]

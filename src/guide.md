@@ -26,7 +26,7 @@ End your turn normally to become idle. Before yielding, check what can unblock e
 
 `acom group <name>` changes your group. `acom me` shows identity, current/next-turn configuration, pending requests, native history and an activity command; `acom agent <ID>` inspects a peer.
 
-`acom permissions` shows any user-granted peer controls (none by default). Use `acom control pause|resume|close|reopen --agents launched|all|IDs` only within those grants; `launched` means direct helpers, following true replacements, not their descendants. Optional `--if-state` prevents acting on changed states. Inspect each target's outcome and paging hints; do not impersonate the user to bypass a refusal. Replacements inherit grants; ordinary helpers do not.
+`acom permissions` shows any user-granted peer controls (none by default). Use `acom control pause|resume|close|reopen --agents launched|all|IDs` only within those grants; `launched` means direct helpers, following true replacements, not their descendants. Optional `--if-state` prevents acting on changed states. Inspect each target's outcome and paging hints; do not impersonate the user to bypass a refusal. Replacements inherit grants; ordinary helpers do not. `acom limits` shows project creation, provider crash, and delegated retry limits when configured.
 
 While working, `[acom]` hook notices report new messages, limits, lost locks, subscribed events and coordination warnings. Message notifications contain counts/senders, not bodies: use `acom inbox`. Shortened notices identify `acom notices <ID>` for the full text. Turn-start and membership/lock summaries give nonzero counts and point to `acom history` for details.
 
@@ -161,7 +161,7 @@ A successor waiting for allowed settings, capacity or usage uses no active slot 
 
 ## Failures, restarts and limits
 
-Unexpected failures stay crashed unless configured recovery retries the same model or replaces it (`acom limits` shows rules). Same-provider recovery keeps identity/conversation; cross-provider recovery transfers work as above, supplying failure context. Recovery uses the failed turn's effort; unsupported `ultra` becomes `max` where supported, and fixed-effort models use their only setting, still subject to allowed choices. `acom me` shows waiting/stopped recovery reasons. Inspect partial work before continuing.
+`acom limits` shows the usage auto-resume setting and crash rules separately. Unexpected failures stay crashed unless configured recovery retries the same model or replaces it. Same-provider recovery keeps identity/conversation; cross-provider recovery transfers work as above, supplying failure context. Recovery uses the failed turn's effort; unsupported `ultra` becomes `max` where supported, and fixed-effort models use their only setting, still subject to allowed choices. `acom me` shows waiting/stopped recovery reasons. Inspect partial work before continuing.
 
 Restart pauses interrupted working turns; it does not automatically resume them. Idle agents and existing manual/limit pauses keep their states. The user's `acom resume-restart` resumes only restart pauses. Resume warns about partially executed commands, lost unsaved work, stopped commands/monitors and released locks; verify state instead of waiting for old processes.
 

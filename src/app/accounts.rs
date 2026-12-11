@@ -267,17 +267,20 @@ pub(super) fn sync(st: &St) -> R<()> {
 /// or its baseline. A bounded replay must not leave older account events behind it.
 pub(super) fn catch_up(st: &St) -> R<()> {
     sync(st)?;
-    let pending: bool = st.db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM global.account_events WHERE id>(SELECT event_id FROM account_cursor WHERE id=1))",
-        [], |row| row.get(0),
-    )?;
-    if pending {
+    if pending_events(st)? {
         return Err(Fail(
             503,
             "account event synchronization is pending; retry shortly".into(),
         ));
     }
     Ok(())
+}
+
+fn pending_events(st: &St) -> R<bool> {
+    Ok(st.db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM global.account_events WHERE id>(SELECT event_id FROM account_cursor WHERE id=1))",
+        [], |row| row.get(0),
+    )?)
 }
 
 impl App {
@@ -317,7 +320,11 @@ impl App {
     }
 
     pub fn sync_accounts(&self) -> R<()> {
-        self.lock().atomic(|st| sync(st))
+        let mut st = self.lock();
+        if pending_events(&st)? {
+            st.atomic(|st| sync(st))?;
+        }
+        Ok(())
     }
 }
 

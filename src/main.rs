@@ -185,6 +185,8 @@ User commands (they act on the project the current folder is in):
                                           Edits affect every project using that config; Default is read-only
   settings read / settings apply ID / settings custom --file FILE
                                           Inspect effective settings or select saved/Custom settings
+  settings prompt-rules / settings set-prompt-rules --file FILE --version V
+  settings prompt-preview launch|wake|resume|compact [--agent ID]
   permissions set ID --file FILE --version V / permissions revoke ID --version V
                                           Replace/revoke grants using the version from permissions ID
   global-settings read / global-settings set --file FILE
@@ -205,8 +207,9 @@ User commands (they act on the project the current folder is in):
   project inspect-archive <source>        Inspect a project archive without importing it
   project import <source> --path <folder> [--accept-default-change]
                                           Restore an archived project into a folder, workers stopped
-  launch ... [--force] [--grants-file FILE] Launch an agent in this folder's project (added if
-                                          needed); --force confirms past a hard limit
+  launch ... [--force] [--grants-file FILE] [--launch-guidance TEXT]
+                                          Launch an agent in this folder's project (added if
+                                          needed); --force confirms an active/usage limit or provider crash hold
   send --thread <TID> [text]              Post as user
   pause <ID>                              Stop the worker, then release its locks
   keep-paused <ID>                        Keep a limit-paused agent paused until explicit resume
@@ -1666,6 +1669,9 @@ enum Cmd {
         /// Owner-only JSON grant array, committed before the worker starts. - reads stdin.
         #[arg(long, conflicts_with = "replace")]
         grants_file: Option<String>,
+        /// Owner-only additional launch instructions for this agent and its true replacements.
+        #[arg(long, conflicts_with = "replace")]
+        launch_guidance: Option<String>,
     },
     Threads {
         #[command(flatten)]
@@ -1855,7 +1861,10 @@ enum Cmd {
         cmd: ProjectCmd,
     },
     #[command(hide = true)]
-    Hook,
+    Hook {
+        #[arg(long)]
+        compact: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -2812,28 +2821,33 @@ fn print_agent(a: &Value) {
     }
 }
 
-fn hook() {
+fn hook(compact: bool) {
     // Drain the provider's tool result without retaining a copy in the hook process.
     let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
     let (Some(id), Ok(url)) = (my_id(), std::env::var("ACOM_URL")) else {
+        if compact {
+            die(
+                "compaction guidance requires the agent identity and project URL supplied at launch",
+            );
+        }
         return;
     };
-    let agent = ureq::Agent::new_with_config(
-        ureq::Agent::config_builder()
-            .timeout_global(Some(std::time::Duration::from_secs(5)))
-            .build(),
-    );
-    let Ok(mut res) = agent
-        .post(&format!("{url}/hook/{id}"))
-        .header("Content-Type", "application/json")
-        .send(&b"{}"[..])
-    else {
-        return;
+    let (event, method, path) = if compact {
+        ("SessionStart", "GET", format!("/hook/{id}/compact"))
+    } else {
+        ("PostToolUse", "POST", format!("/hook/{id}"))
     };
-    let v: Value = serde_json::from_str(&res.body_mut().read_to_string().unwrap_or_default())
-        .unwrap_or(Value::Null);
-    if let Some(text) = v["text"].as_str().filter(|s| !s.is_empty()) {
-        println!("{}", harness::hook_output(text));
+    let timeout = Some(std::time::Duration::from_secs(5));
+    match request_at(&url, method, &path, None, timeout) {
+        Ok(v) => {
+            if let Some(text) = v["text"].as_str().filter(|s| !s.is_empty()) {
+                println!("{}", harness::hook_output(event, text));
+            } else if compact {
+                die("the server returned no compaction guidance");
+            }
+        }
+        Err((_, message)) if compact => die(&format!("compaction guidance unavailable: {message}")),
+        Err(_) => {}
     }
 }
 
@@ -2909,11 +2923,11 @@ fn main() {
             }
             server::serve(port, hold);
         }
-        Cmd::Hook => {
+        Cmd::Hook { compact } => {
             if cli_options().json {
                 die("hook does not accept --json");
             }
-            hook();
+            hook(compact);
         }
         Cmd::Guide => {
             if !output_json(&json!({"guide":GUIDE})) {
@@ -3313,7 +3327,11 @@ fn main() {
             replace,
             ack_crashes,
             grants_file,
+            launch_guidance,
         } => {
+            if launch_guidance.is_some() {
+                owner_cli::require_owner();
+            }
             let grants = grants_file.as_deref().map(|file| {
                 owner_cli::require_owner();
                 if file == "-" && task.is_none() {
@@ -3323,6 +3341,9 @@ fn main() {
             });
             let task = task.unwrap_or_else(|| text_or_stdin(vec![]));
             let mut b = json!({ "task": task, "harness": harness, "model": model, "effort": effort, "name": name, "group": group, "force": force, "done": done, "ack_crashes":ack_crashes });
+            if let Some(text) = launch_guidance {
+                b["launch_guidance"] = json!(text);
+            }
             if let Some(grants) = grants {
                 b["grants"] = grants;
             }

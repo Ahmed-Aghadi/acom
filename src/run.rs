@@ -362,7 +362,7 @@ fn capture(app: &App, id: i64, source: u8, line: impl AsRef<[u8]>, at: i64) -> b
     match app.activity.write(&app.home, id, source, line.as_ref(), at) {
         Ok(new_second) => new_second,
         Err(e) => {
-            eprintln!("agent {id}: could not capture activity: {}", e.1);
+            app.report_agent_error(id, format_args!("could not capture activity: {}", e.1));
             true
         }
     }
@@ -370,7 +370,7 @@ fn capture(app: &App, id: i64, source: u8, line: impl AsRef<[u8]>, at: i64) -> b
 
 fn flush_capture(app: &App, id: i64) {
     if let Err(e) = app.activity.flush(id) {
-        eprintln!("agent {id}: could not flush activity: {}", e.1);
+        app.report_agent_error(id, format_args!("could not flush activity: {}", e.1));
     }
 }
 
@@ -388,7 +388,7 @@ fn stdout_line(app: &Arc<App>, id: i64, harness: &str, model: &str, bytes: impl 
     if capture(app, id, source, line, at)
         && let Err(error) = app.record_output(id, at)
     {
-        eprintln!("agent {id}: couldn't record output time: {}", error.1);
+        app.report_agent_error(id, format_args!("couldn't record output time: {}", error.1));
     }
     let Ok(line) = std::str::from_utf8(line) else {
         return;
@@ -520,12 +520,10 @@ pub(crate) fn prepare_turn(
     let prompt = if resume {
         // Closed/crashed agents do not receive rule-change notices. Refresh every
         // continuation, after queued notices so older rules cannot be the last word.
-        briefed = format!(
-            "{prompt}\n\n## Running configuration\n\n{} / {} / effort {}\n\n## Limits and rules right now\n\n{}",
-            a.harness,
-            a.model,
-            a.effort,
-            st.limits_text(Some(a.project))?
+        briefed = crate::app::continued(
+            prompt,
+            &format!("{} / {} / effort {}", a.harness, a.model, a.effort),
+            &st.limits_text(Some(a.project))?,
         );
         &briefed
     } else if turns > 0 || matches!(a.state.as_str(), "crashed" | "paused") {
@@ -696,7 +694,10 @@ pub(crate) fn activate_turn(app: &Arc<App>, st: &mut St, id: i64, mut turn: Prep
                 && !notifications.is_empty()
                 && let Err(error) = app.confirm_notifications(id, &notifications)
             {
-                eprintln!("couldn't record prompt notification receipts: {}", error.1);
+                app.report_agent_error(
+                    id,
+                    format_args!("record prompt notification receipts: {}", error.1),
+                );
             }
         });
     }
@@ -736,7 +737,10 @@ pub(crate) fn activate_turn(app: &Arc<App>, st: &mut St, id: i64, mut turn: Prep
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
                     Err(e) => {
-                        eprintln!("agent {id}: could not read harness output: {e}");
+                        app.report_agent_error(
+                            id,
+                            format_args!("could not read harness output: {e}"),
+                        );
                         break;
                     }
                 }
@@ -757,12 +761,15 @@ pub(crate) fn activate_turn(app: &Arc<App>, st: &mut St, id: i64, mut turn: Prep
             ended_at,
         );
         if let Err(e) = app.activity.finish(id) {
-            eprintln!("agent {id}: could not close activity log: {}", e.1);
+            app.report_agent_error(id, format_args!("could not close activity log: {}", e.1));
         }
         let mut last_error = None;
         while let Err(e) = app.turn_ended(id, pid, ok, exit_error.as_deref()) {
             if last_error.as_deref() != Some(e.1.as_str()) {
-                eprintln!("agent {id}: couldn't save turn exit; retrying: {}", e.1);
+                app.report_agent_error(
+                    id,
+                    format_args!("couldn't save turn exit; retrying: {}", e.1),
+                );
                 last_error = Some(e.1);
             }
             thread::sleep(Duration::from_secs(1));
@@ -800,7 +807,10 @@ fn cleanup_ended_turn(app: &Arc<App>, id: i64, pid: u32, ok: bool, drained: bool
     if (kill || finishing)
         && let Err(error) = app.finish_stop(&mut st, id, "turn", None)
     {
-        eprintln!("agent {id}: couldn't begin owned-tool cleanup: {}", error.1);
+        app.report_agent_error(
+            id,
+            format_args!("couldn't begin owned-tool cleanup: {}", error.1),
+        );
     }
 }
 
@@ -834,7 +844,7 @@ fn apply(app: &Arc<App>, id: i64, harness: &str, asked: &str, ev: Event) {
         Event::Model(m) => app.check_model(id, asked, &m),
     };
     if let Err(e) = r {
-        eprintln!("agent {id}: {}", e.1);
+        app.report_agent_error(id, format_args!("{}", e.1));
     }
 }
 
@@ -860,7 +870,10 @@ fn follow_side_file(
         let current = match current_session(app, id) {
             Ok(session) => session,
             Err(error) => {
-                eprintln!("agent {id}: couldn't check native session: {}", error.1);
+                app.report_agent_error(
+                    id,
+                    format_args!("couldn't check native session: {}", error.1),
+                );
                 if finished {
                     return;
                 }
@@ -906,7 +919,10 @@ fn follow_side_file(
                         continue 'follow;
                     }
                     Err(error) => {
-                        eprintln!("agent {id}: couldn't check native session: {}", error.1);
+                        app.report_agent_error(
+                            id,
+                            format_args!("couldn't check native session: {}", error.1),
+                        );
                         if finished {
                             return;
                         }
@@ -933,7 +949,7 @@ fn follow_side_file(
                 Ok(()) => backup_error.clear(),
                 Err(e) if e.to_string() != backup_error => {
                     backup_error = e.to_string();
-                    eprintln!("agent {id}: native backup: {e}");
+                    app.report_agent_error(id, format_args!("native backup: {e}"));
                 }
                 Err(_) => {}
             }

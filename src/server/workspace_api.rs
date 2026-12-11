@@ -675,6 +675,7 @@ fn route_inner(ws: &Arc<Workspace>, method: &str, p: &[&str], q: &Query, b: &Val
             _,
             []
             | ["assets", ..]
+            | ["guide"]
             | ["models"]
             | ["catalog"]
             | ["agent-query"]
@@ -1697,6 +1698,107 @@ mod tests {
                 .0,
             404
         );
+    }
+
+    #[test]
+    fn owner_prompt_guidance_is_project_local_and_preview_reads_are_side_effect_free() {
+        let f = Fixture::new();
+        let [first, second] = [&f.ids[0], &f.ids[1]];
+        let path = format!("/p/{first}/prompt-rules");
+        let read = f.request("GET", &path, "", json!({})).unwrap();
+        let rules = json!([{"occasion":"wake","text":"Scoped text","audience":{"type":"agents","ids":[1]}}]);
+        let put = |body| f.request("PUT", &path, "", body);
+        assert_eq!(
+            put(json!({"rules":rules,"version":read["version"]})).unwrap()["saved"],
+            true
+        );
+        assert_eq!(
+            put(json!({"rules":[],"version":read["version"]}))
+                .unwrap_err()
+                .0,
+            409
+        );
+        let st = f.ws.lookup(first).unwrap();
+        let before = st.lock().db.total_changes();
+        let preview = format!("/p/{first}/prompt-preview");
+        let value = f
+            .request(
+                "GET",
+                &preview,
+                "occasion=wake&id=1&max_bytes=65536",
+                json!({}),
+            )
+            .unwrap();
+        assert_eq!(value["additions"][0]["text"], "Scoped text");
+        assert!(
+            value["builtin"]
+                .as_str()
+                .unwrap()
+                .contains("Pending updates")
+        );
+        assert!(
+            f.request("GET", &preview, "occasion=invalid", json!({}))
+                .is_err()
+        );
+        let other = f
+            .request(
+                "GET",
+                &format!("/p/{second}/prompt-preview"),
+                "occasion=wake&id=1&max_bytes=65536",
+                json!({}),
+            )
+            .unwrap();
+        assert_eq!(other["additions"], json!([]));
+        let compact_preview = |id| {
+            f.request(
+                "GET",
+                &preview,
+                &format!("occasion=compact&id={id}&max_bytes=65536"),
+                json!({}),
+            )
+            .unwrap()
+        };
+        let compact_hook = |id| {
+            f.request(
+                "GET",
+                &format!("/p/{first}/hook/{id}/compact"),
+                "",
+                json!({}),
+            )
+            .unwrap()
+        };
+        assert_eq!(compact_hook(1)["text"], compact_preview(1)["builtin"]);
+        let split = f
+            .request(
+                "GET",
+                &preview,
+                "occasion=launch&id=1&max_bytes=512",
+                json!({}),
+            )
+            .unwrap();
+        assert_eq!(split["truncated"], true);
+        assert_eq!(st.lock().db.total_changes(), before);
+        let latest = f.request("GET", &path, "", json!({})).unwrap();
+        let compact =
+            json!([{"occasion":"compact","text":"marker","audience":{"type":"agents","ids":[1]}}]);
+        put(json!({"rules":compact,"version":latest["version"]})).unwrap();
+        {
+            let guard = st.lock();
+            guard.db.execute_batch("INSERT INTO agents(id,project,name,task,harness,model,effort,state,launched_by,launched_at) VALUES(700,1,'replacement','t','codex','m','e','idle',0,0); INSERT INTO control_lineage(agent,ancestor) VALUES(700,1)").unwrap();
+        }
+        let unchanged = st.lock().db.total_changes();
+        for id in [1, 700] {
+            let view = compact_preview(id);
+            assert_eq!(view["additions"][0]["text"], "marker");
+            assert_eq!(
+                compact_hook(id)["text"],
+                format!(
+                    "{}\n\n## Guidance\n\nmarker",
+                    view["builtin"].as_str().unwrap()
+                )
+            );
+        }
+        assert_eq!(st.lock().db.total_changes(), unchanged);
     }
 
     #[test]

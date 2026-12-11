@@ -85,6 +85,19 @@ test('startup hold can be released from one project or globally without resuming
   assert.equal(manual.pause_reason,'user');
 }, ['--hold']));
 
+test('owner prompt-rule commands isolate projects, reject stale edits and preview the selected audience',()=>fixture(async({ok,cli,file,project,second})=>{
+  const settings=(id,...args)=>['--project',id,'settings',...args];
+  const empty=await ok(settings(project.id,'prompt-rules'));
+  const rules=[{occasion:'wake',audience:{type:'agents',ids:[1]},text:'Pick up the saved checklist.'}];
+  const saved=file('rules.json',rules);
+  await ok(settings(project.id,'set-prompt-rules','--file',saved,'--version',empty.version));
+  assert.deepEqual((await ok(settings(second.id,'prompt-rules'))).rules,[]);
+  assert.equal((await ok(settings(project.id,'prompt-preview','wake','--agent','1'))).additions[0].text,rules[0].text);
+  assert.deepEqual((await ok(settings(project.id,'prompt-preview','wake','--agent','2'))).additions,[]);
+  const stale=await cli(settings(project.id,'set-prompt-rules','--file',saved,'--version',empty.version));
+  assert.notEqual(stale.code,0); assert.match(stale.stderr,/changed/i);
+}));
+
 test('owner configuration, permissions, scoped controls and structured output cross the real server boundary',()=>fixture(async({ok,cli,api,file,project,second,db})=>{
   const scoped=args=>['--project',project.id,...args];
   const settings=await ok(scoped(['settings','read']));

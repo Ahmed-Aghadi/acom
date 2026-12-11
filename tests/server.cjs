@@ -16,11 +16,12 @@ const { spawn, spawnSync } = require('node:child_process');
 const binary = process.env.ACOM_BINARY || path.resolve(__dirname, '../target/debug/acom');
 const {scoped,projectHome,attachGlobal}=require('./fixture-workspace.cjs');
 const startupDiagnostic={type:'item.completed',item:{id:'item_0',type:'error',message:'`--dangerously-bypass-hook-trust` is enabled. Enabled hooks may run without review for this invocation.'}};
-const resumeWarning="Commands may be partial; unsaved work may be lost. Old commands, background tasks and monitors stopped—don't wait for them. Previous locks released; reacquire required locks before protected work.";
+const resumeWarning="Commands may be partial; unsaved work may be lost. Check what finished before repeating work. Old commands, background tasks and monitors stopped—don't wait for them. Previous locks released; reacquire required locks before protected work.";
 function assertResumeWarning(prompt,guidance) {
   assert.equal(prompt.split(resumeWarning).length-1,1,'the mandatory interruption warning is delivered exactly once');
   assert.match(prompt,/\[acom\] Previous turn interrupted[^\n]*\. Resumed at \d\d:\d\d(?: after an error)?\./);
-  const heading=guidance ? `## Guidance\n\n${guidance}` : '## Guidance\n\n';
+  if(!guidance) {assert.doesNotMatch(prompt,/## Guidance\n\n(?:\s*##|$)/);return;}
+  const heading=`## Guidance\n\n${guidance}`;
   const warningAt=prompt.indexOf(resumeWarning), guidanceAt=prompt.indexOf(heading,warningAt);
   assert.ok(guidanceAt>warningAt,'mandatory warning comes before custom Guidance');
 }
@@ -704,7 +705,7 @@ process.stdin.on('end', async () => {
     await api('PUT','/configs/default',{settings:defaults},409);
     await api('PUT','/configs/default',{name:'Changed Default',settings:defaults},409);
     await api('POST','/configs/default/remove',{},409);
-    defaults.prompts={launch:'Literal {task} launch',wake:'Literal {updates} wake',resume:'Literal {updates} resume'};
+    defaults.prompts={...defaults.prompts,launch:'Literal {task} launch',wake:'Literal {updates} wake',resume:'Literal {updates} resume'};
     const mine=await api('POST','/configs',{name:'Mine',settings:defaults});
     assert.match(mine.id,/^[0-9a-f]{32}$/,'named configuration IDs are opaque strings');
     await api('PUT',`/configs/${mine.id}`,{name:'Default',settings:defaults},409);
@@ -1393,7 +1394,7 @@ process.stdin.on('end', async () => {
       uncapped.crash_retries={};
       await api('PUT',`/projects/${a.id}/config`,{custom:uncapped});
     }
-    assert.equal(stderr.replace(/tick: project [0-9a-f-]{36}: database: TEST_REPLACEMENT_(OWNERSHIP|START)_FAILURE\n/g,''),'','only deliberately injected replacement persistence failures may reach stderr');
+    assert.equal(stderr.replace(/^\[\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ\] tick: project [0-9a-f-]{36}: process pending start for agent \d+: database: TEST_REPLACEMENT_(OWNERSHIP|START)_FAILURE\n/gm,''),'','only deliberately injected replacement persistence failures may reach stderr');
   } finally {
     await stop();
     // Failed assertions can leave a deliberately held fake turn alive after
@@ -2238,7 +2239,7 @@ async function followupChecks({api,cli,runs,finished,start,stop,root,home,bin,en
     release(persistenceFailure.id);
     await until(async()=>pendingStart()?.attempted===1 && (await view(persistenceFailure.id)).state==='replaced','owned start attempt persists despite rejected cleanup');
     const interruptedTarget=pendingStart().agent_id;
-    await until(()=>serverErrors().includes(`tick: project ${project.id}: database: TEST_REPLACEMENT_START_FAILURE`),'failed startup recording is retried as persistence only');
+    await until(()=>serverErrors().includes(`tick: project ${project.id}: process pending start for agent ${interruptedTarget}: database: TEST_REPLACEMENT_START_FAILURE`),'failed startup recording is retried as persistence only');
     assert.equal((await api('GET',`/agents?project=${project.id}`)).length,beforePersistenceFailure+1);
     fs.renameSync(path.join(bin,'claude.disabled'),path.join(bin,'claude'));
     await stop(); await start();

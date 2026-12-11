@@ -40,6 +40,8 @@ Agents receive their identity, task, limits and the built-in [agent guide](src/g
 
 **Settings** edits the selected project's configuration, with sections for models, limits, locks and behavior, recovery, and prompt guidance. **Application settings** holds installation-wide check intervals and browser preferences. Theme, message layout, and action confirmations save automatically in this browser. Phones default to a sticky message header and larger screens show details beside each message. Changes to server intervals, including **Use defaults**, apply when you choose **Save server settings**. **Storage & archives** handles disk usage and project snapshots. Captured-file cleanup previews the batch and asks for confirmation before moving it to trash or permanently deleting it.
 
+In **Settings → Prompt guidance**, read the built-in agent guide or preview saved instructions for an agent. Leave the additional guidance empty unless your project has its own instructions. A group or selected-agent rule stays with the project across configuration switches. Selected-agent instructions follow that agent’s permanent replacements.
+
 ![Project settings with explicit shared configuration scope and section navigation](docs/images/settings.png)
 
 Agent **Details** opens on its overview. Switch sections to inspect timed tool activity, expand messages and results, view session backups, token history, threads and subscriptions, or edit its next-turn configuration and delegated controls. The header and close button stay accessible while content scrolls. **Usage history** in the sidebar explores project and account metrics; storage maintenance stays under **Manage stored history**.
@@ -97,9 +99,10 @@ Initial grants are optional and saved before the agent starts. `watch` observes 
 ## Limits and recovery
 
 - Set project-level concurrency, subscription-usage and context limits. Soft limits warn; configured hard limits act. Account usage is shared, but each project applies its own thresholds.
+- **Settings → Limits → Launch and retry safeguards** can cap total agents created, delegated retries per unresolved worker, or new launches and retries after repeated provider crashes. Expand **Current safeguard counts** to inspect the applied rules.
 - Start with `acom serve --hold` to inspect projects before agents can run. Leave the server running and release the hold from the **Startup hold** banner or a second terminal. Run `acom release-hold --current-project` from one project's folder, or `acom release-hold` for all projects. Manual pauses stay in effect.
 - Choose **Keep paused** on a limit-paused agent to hold it through usage recovery and resume it when ready. Manual pause badges show who paused the agent when known.
-- Configure same-model crash retries and replacement models, including cross-provider recovery. Recognized provider quota interruptions use usage recovery rather than crash replacement.
+- Open **Settings → Recovery** or run `acom limits` to see the project’s usage auto-resume and model-specific crash policies together. A recognized provider quota stop can auto-resume on confirmed recovery even with no crash retries configured.
 - **Pause project** and **Resume project** affect the current project. Global controls are under **All-project actions**. Agent-list filters never narrow those actions.
 - Choose exactly which states an agent can pause, resume, close or reopen for its helpers, selected agents, or the whole project. The grid also lets you select an entire action or scope at once. Delegated controls start empty.
 
@@ -120,6 +123,7 @@ Use a fresh data directory for this storage format. If you keep an older install
 - **`acom` is not found:** put Cargo's executable directory on your shell's `PATH`.
 - **A CLI or model is unavailable:** check the server's `PATH`, provider login and account access. acom uses standalone CLIs and does not silently substitute an unavailable model.
 - **Usage is unknown or recovery is waiting:** open the usage meter for errors and **Check now**. Unknown is not zero, and an estimated reset time is not confirmed recovery.
+- **`tick` reports `database is locked`**: the line gives the UTC time, project UUID and operation. The server continues its maintenance loop. If it recurs, retain those lines to identify which work is being delayed.
 - **Another server owns the data directory:** stop that instance, or use a separate `ACOM_HOME` and port.
 
 Run `acom --help` or `acom <command> --help` for command options. Only Linux is currently supported; process supervision relies on `/proc`.
@@ -133,6 +137,8 @@ Run `acom --help` or `acom <command> --help` for command options. Only Linux is 
 - [Development](docs/development.md) and [contributor rules](AGENTS.md): implementation invariants, tests, screenshots and releases.
 
 ## Test
+
+The [provider verification record](docs/providers.md) identifies tested CLI versions, compaction behavior and checks requiring separate live-model approval.
 
 ```sh
 cargo test

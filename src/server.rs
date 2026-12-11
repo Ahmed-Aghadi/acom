@@ -99,10 +99,10 @@ pub fn serve(port: u16, hold: bool) {
                     break;
                 }
                 if let Err(e) = app.tick() {
-                    eprintln!("tick: {}", e.1);
+                    e.report("tick");
                 }
                 if let Err(e) = crate::usage::schedule(&app.global) {
-                    eprintln!("usage checks: {}", e.1);
+                    e.report("schedule usage checks");
                 }
             }
         });
@@ -170,7 +170,7 @@ fn handle(app: &Arc<Workspace>, mut req: tiny_http::Request) {
         if written.is_ok()
             && let Err(error) = confirm()
         {
-            eprintln!("couldn't record message receipts: {}", error.1);
+            error.report("record delivered message receipts");
         }
     } else {
         let _ = req.respond(response);
@@ -547,7 +547,8 @@ fn validate_request(method: &str, p: &[&str], q: &Query, b: &Value) -> R<()> {
                 | "dashboard.js",
             ],
         ) => ("", "", ""),
-        ("GET", ["models"] | ["catalog"] | ["agents", _, "project"]) => ("", "", ""),
+        ("GET", ["guide"] | ["models"] | ["catalog"] | ["agents", _, "project"]) => ("", "", ""),
+        ("GET", ["hook", _, "compact"]) => ("", "", ""),
         ("GET", ["overview"]) => ("", "project since", RECORD),
         ("GET", ["locks" | "global-locks", "by-name"]) => ("", "project name", RECORD),
         ("GET", ["settings"] | ["limits"] | ["locks", _] | ["global-locks", _]) => {
@@ -576,6 +577,9 @@ fn validate_request(method: &str, p: &[&str], q: &Query, b: &Value) -> R<()> {
         ("GET", ["agents", _] | ["receipts", _]) => ("", "agent", RECORD),
         ("GET", ["agents", _, "backups"]) => ("", "after limit max_bytes", ""),
         ("POST", ["agents", _, "backups", "recover"]) => ("session destination", "", ""),
+        ("GET", ["prompt-rules"]) => ("", "", RECORD),
+        ("PUT", ["prompt-rules"]) => ("rules version", "", ""),
+        ("GET", ["prompt-preview"]) => ("", "occasion id", RECORD),
         ("GET", ["agents", _, "permissions"]) => ("", "viewer", RECORD),
         ("PUT", ["agents", _, "permissions"]) => ("grants version via", "", ""),
         ("POST", ["controls"]) => ("agent action agents if_states limit after through", "", ""),
@@ -633,7 +637,7 @@ fn validate_request(method: &str, p: &[&str], q: &Query, b: &Value) -> R<()> {
         ) => ("via", "", ""),
         ("POST", ["pause-all"] | ["resume-all"] | ["resume-restart"]) => ("project via", "", ""),
         ("POST", ["release-hold"]) => ("project", "", ""),
-        ("POST", ["agents"]) => (LAUNCH, "", "agent via project grants"),
+        ("POST", ["agents"]) => (LAUNCH, "", "agent via project grants launch_guidance"),
         ("POST", ["agents", _, "replacement"]) => (LAUNCH, "", ""),
         ("POST", ["agents", _, "status"]) => ("text", "", ""),
         ("POST", ["agents", _, "group"]) => ("group", "", ""),
@@ -765,7 +769,7 @@ fn validate_body_value(method: &str, p: &[&str], key: &str, value: &Value) -> R<
             .is_some_and(|s| crate::workspace::validate_uuid(s).is_ok()),
         "agent" | "via" | "message" | "after" | "through" => value.as_i64().is_some_and(|n| n >= 0),
         "limit" => value.as_i64().is_some_and(|n| (1..=200).contains(&n)),
-        "grants" | "if_states" => value.is_array(),
+        "rules" | "grants" | "if_states" => value.is_array(),
         "id" | "project" | "thread" | "owner" | "delivery_id" | "config" => {
             value.as_i64().is_some_and(|n| n > 0)
         }
@@ -944,6 +948,23 @@ fn route(app: &Arc<App>, method: &str, p: &[&str], q: &Query, b: &Value) -> R<Re
         ("GET", ["assets", "project-data.js"]) => Reply::Script(PROJECT_DATA),
         ("GET", ["assets", "markdown-NOTICES.txt"]) => Reply::Text(MARKDOWN_NOTICES),
         ("GET", ["models"]) => Reply::Text(crate::app::MODELS),
+        ("GET", ["guide"]) => Reply::Text(crate::app::GUIDE),
+        ("GET", ["prompt-rules"]) => J(record(app, app.prompt_rules(1)?, q)?),
+        ("GET", ["prompt-preview"]) => J(record(
+            app,
+            app.guidance_preview(
+                1,
+                q.int("id")?,
+                crate::app::Occasion::parse(&q.get("occasion").unwrap_or_default())?,
+            )?,
+            q,
+        )?),
+        ("PUT", ["prompt-rules"]) => {
+            let rules = serde_json::from_value::<Vec<crate::app::PromptRule>>(b["rules"].clone())
+                .map_err(|e| bad(format!("invalid guidance rules: {e}")))?;
+            app.set_prompt_rules(1, &text(b, "version")?, rules)?;
+            J(json!({"saved":true}))
+        }
         ("POST", ["agent-config"]) => {
             let edit = serde_json::from_value(b.clone())
                 .map_err(|e| bad(format!("invalid agent configuration: {e}")))?;
@@ -1107,20 +1128,19 @@ fn route(app: &Arc<App>, method: &str, p: &[&str], q: &Query, b: &Value) -> R<Re
                 done: b["done"].as_bool().unwrap_or(false),
                 ack_crashes: b["ack_crashes"].as_bool().unwrap_or(false),
             };
-            let (new, warnings) = if let Some(grants) = b.get("grants") {
-                let grants =
-                    serde_json::from_value::<Vec<crate::app::PermissionGrant>>(grants.clone())
-                        .map_err(|e| bad(format!("invalid grants: {e}")))?;
-                app.launch_with_grants(
-                    by,
-                    opt_int(b, "via"),
-                    opt_int(b, "project"),
-                    req,
-                    Some(grants),
-                )?
-            } else {
-                app.launch(by, opt_int(b, "via"), opt_int(b, "project"), req)?
-            };
+            let grants = b
+                .get("grants")
+                .map(|g| serde_json::from_value::<Vec<crate::app::PermissionGrant>>(g.clone()))
+                .transpose()
+                .map_err(|e| bad(format!("invalid grants: {e}")))?;
+            let (new, warnings) = app.launch_with_guidance(
+                by,
+                opt_int(b, "via"),
+                opt_int(b, "project"),
+                req,
+                grants,
+                opt_text(b, "launch_guidance"),
+            )?;
             J(json!({ "id": new, "warnings": warnings }))
         }
         ("POST", ["agents", a, "status"]) => {
@@ -1184,6 +1204,7 @@ fn route(app: &Arc<App>, method: &str, p: &[&str], q: &Query, b: &Value) -> R<Re
             J(json!({ "ids": app.resume_all(opt_int(b, "project"), &user(b))? }))
         }
         ("POST", ["resume-restart"]) => J(app.resume_restart(opt_int(b, "project"), &user(b))?),
+        ("GET", ["hook", a, "compact"]) => J(json!({"text":app.compaction_guidance(id(a)?)?})),
         ("POST", ["hook", a]) => {
             let agent = id(a)?;
             let (text, ranges) = app.hook_delivery(agent)?;

@@ -868,7 +868,11 @@ impl Workspace {
         self.global.sample_metrics();
         let mut errors = Vec::new();
         for (id, engine) in self.engines() {
-            if let Err(error) = engine.sync_accounts().and_then(|_| engine.tick()) {
+            if let Err(error) = engine
+                .sync_accounts()
+                .map_err(|e| e.at("sync shared account state"))
+                .and_then(|_| engine.tick())
+            {
                 errors.push(format!("project {id}: {}", error.1));
             }
             engine.sample_metrics();
@@ -1043,6 +1047,51 @@ mod tests {
 
     fn insert_idle(engine: &App) {
         engine.lock().db.execute("INSERT INTO agents(id,project,name,task,harness,model,effort,state,launched_by,launched_at) VALUES(1,1,'worker','synthetic task','claude','claude-opus-5-5','medium','idle',0,0)",[]).unwrap();
+    }
+
+    #[test]
+    fn locked_project_reports_maintenance_stage_and_catches_up_on_the_next_pass() {
+        let fixture = Fixture::new();
+        let ws = fixture.open();
+        let first = ws.add(&fixture.project("first"), "user").unwrap();
+        let second = ws.add(&fixture.project("second"), "user").unwrap();
+        let blocked = ws.lookup(id(&first)).unwrap();
+        let other = ws.lookup(id(&second)).unwrap();
+        let cursor = |app: &App| -> i64 {
+            app.lock()
+                .db
+                .query_row("SELECT event_id FROM account_cursor WHERE id=1", [], |r| {
+                    r.get(0)
+                })
+                .unwrap()
+        };
+        let locker = {
+            let st = blocked.lock();
+            st.db.busy_timeout(std::time::Duration::ZERO).unwrap();
+            rusqlite::Connection::open(st.db.path().unwrap()).unwrap()
+        };
+        ws.tick().unwrap();
+        let before = cursor(&blocked);
+        locker.execute_batch("BEGIN IMMEDIATE").unwrap();
+        blocked
+            .sync_accounts()
+            .expect("an up-to-date project needs no write lock");
+        ws.global
+            .record_usage("claude", "five_hour", 3.0, None)
+            .unwrap();
+        let error = ws.tick().unwrap_err();
+        assert_eq!(
+            error.1,
+            format!(
+                "project {}: sync shared account state: database: database is locked",
+                id(&first)
+            )
+        );
+        assert_eq!(cursor(&blocked), before);
+        assert!(cursor(&other) > before);
+        locker.execute_batch("ROLLBACK").unwrap();
+        ws.tick().unwrap();
+        assert_eq!(cursor(&blocked), cursor(&other));
     }
 
     #[test]

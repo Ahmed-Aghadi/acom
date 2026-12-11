@@ -12,7 +12,8 @@ const {once} = require('node:events');
 
 test('Claude can accept another input after replying while a managed Bash task is running', {
   skip: process.env.ACOM_CLAUDE_PROTOCOL_TEST !== '1', timeout: 30000
-}, async t => {
+}, t => require('./provider-evidence.cjs').providerRun(t,__filename,'claude','cli-loopback','background-input',
+  {model:'claude-sonnet-4-6',effort:null}, async record => {
   const cli = execFileSync('which',['claude'],{encoding:'utf8'}).trim();
   const root = mkdtempSync(join(tmpdir(),'acom-claude-stream-'));
   const second = 'synthetic second input';
@@ -26,6 +27,7 @@ test('Claude can accept another input after replying while a managed Bash task i
     }
     if (!request.url.startsWith('/v1/messages')) {response.writeHead(404).end();return;}
     const body = JSON.parse(Buffer.concat(chunks));
+    record.observed={model:body.model,effort:body.output_config?.effort??null};
     const messages = JSON.stringify(body.messages);
     sawSecond ||= messages.includes(second);
     const callTool = !sawSecond && !messages.includes('toolu_synthetic');
@@ -77,4 +79,4 @@ test('Claude can accept another input after replying while a managed Bash task i
     model.closeAllConnections();await new Promise(resolve=>model.close(resolve));
     rmSync(root,{recursive:true,force:true});
   }
-});
+}));

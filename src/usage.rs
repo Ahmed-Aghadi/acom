@@ -363,7 +363,7 @@ pub fn schedule(app: &Arc<App>) -> R<()> {
 
 fn complete(app: &Arc<App>, provider: &str, result: Result<Vec<Window>, String>) {
     if let Err(e) = finish(app, provider, result) {
-        eprintln!("usage check: {}", e.1);
+        e.report(format_args!("save {provider} usage check"));
         let mut st = app.lock();
         // Retain ownership until storage recovers. Retry cleanup, not the provider
         // request or its old reading, which must not acquire a fresh timestamp.

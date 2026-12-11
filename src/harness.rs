@@ -217,9 +217,8 @@ pub fn history_file(harness: &str, session: &str) -> Option<PathBuf> {
 }
 
 /// What `acom hook` prints so the text lands in the agent's context.
-pub fn hook_output(text: &str) -> String {
-    json!({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": text}})
-        .to_string()
+pub fn hook_output(event: &str, text: &str) -> String {
+    json!({"hookSpecificOutput": {"hookEventName": event, "additionalContext": text}}).to_string()
 }
 
 pub fn new_uuid() -> String {
@@ -376,8 +375,12 @@ fn claude_command(l: &Launch) -> (Command, Option<String>) {
             &l.context_limit.clamp(100_000, 1_000_000).to_string(),
         ]);
     }
-    let hook = json!({"hooks": {"PostToolUse": [{"matcher": "*", "hooks": [
-        {"type": "command", "command": format!("{} hook", quote(l.acom))}]}]}});
+    let hook_command = format!("{} hook", quote(l.acom));
+    let hook = json!({"hooks": {
+        "PostToolUse": [{"matcher": "*", "hooks": [{"type":"command","command":hook_command}]}],
+        "SessionStart": [{"matcher": "compact", "hooks": [
+            {"type":"command","command":format!("{hook_command} --compact"),"timeout":10}]}]
+    }});
     c.args(["--settings", &hook.to_string()]);
     // No subagents or side channels: every agent goes through acom.
     c.args(["--disallowedTools", "Agent,Workflow,SendMessage,ListAgents"]);
@@ -658,7 +661,17 @@ fn codex_command(l: &Launch) -> (Command, Option<String>) {
         "hooks.PostToolUse=[{{matcher=\".*\",hooks=[{{type=\"command\",command={},timeout=10,additionalContextLimit=4000}}]}}]",
         toml_string(&hook_command)
     );
-    c.args(["-c", &hooks, "--dangerously-bypass-hook-trust"]);
+    let compact = format!(
+        "hooks.SessionStart=[{{matcher=\"compact\",hooks=[{{type=\"command\",command={},timeout=10,additionalContextLimit=0}}]}}]",
+        toml_string(&format!("{hook_command} --compact"))
+    );
+    c.args([
+        "-c",
+        &hooks,
+        "-c",
+        &compact,
+        "--dangerously-bypass-hook-trust",
+    ]);
     if l.resume
         && let Some(session) = l.session
     {
@@ -1417,7 +1430,11 @@ mod tests {
                 > 3
         );
         let last_settings = args.iter().rposition(|x| x == "--settings").unwrap();
-        assert!(args[last_settings + 1].contains("PostToolUse"));
+        let hooks: Value = serde_json::from_str(&args[last_settings + 1]).unwrap();
+        assert!(hooks["hooks"]["PostToolUse"].is_array());
+        let compact = &hooks["hooks"]["SessionStart"][0];
+        assert_eq!(compact["matcher"], "compact");
+        assert_eq!(compact["hooks"][0]["command"], "'/tmp/acom' hook --compact");
         let denied = args.iter().rposition(|x| x == "--disallowedTools").unwrap();
         assert!(args[denied + 1].contains("Agent"));
         assert_eq!(input.as_deref(), Some("hello"));
@@ -1562,6 +1579,9 @@ mod tests {
         let multi = args.iter().rposition(|x| x == "multi_agent").unwrap();
         assert_eq!(args[multi - 1], "--disable");
         assert!(args.iter().any(|x| x.starts_with("hooks.PostToolUse=")));
+        assert!(args.iter().any(|x| x.starts_with("hooks.SessionStart=")
+            && x.contains("matcher=\"compact\"")
+            && x.contains("hook --compact")));
         assert!(args.iter().any(|x| x == "--dangerously-bypass-hook-trust"));
         assert!(args.iter().any(|x| x == "--skip-git-repo-check"));
         assert_eq!(args[args.len() - 2..], ["session-1", "-"]);

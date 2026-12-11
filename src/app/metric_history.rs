@@ -794,7 +794,9 @@ impl App {
 
     pub fn capture_agent_metrics(&self, id: i64, checkpoint: bool) {
         let outcome = self.capture_agent_metrics_inner(id, checkpoint);
-        self.save_metric_error(outcome);
+        self.save_metric_error(
+            outcome.map_err(|e| e.at(format_args!("capture metrics for agent {id}"))),
+        );
     }
 
     fn capture_agent_metrics_inner(&self, id: i64, checkpoint: bool) -> R<()> {
@@ -891,7 +893,7 @@ impl App {
             return;
         }
         let outcome = self.capture_account_metrics_inner();
-        self.save_metric_error(outcome);
+        self.save_metric_error(outcome.map_err(|e| e.at("capture account metrics")));
     }
 
     fn capture_account_metrics_inner(&self) -> R<()> {
@@ -981,7 +983,7 @@ impl App {
         let dirty = match dirty {
             Ok(dirty) => dirty,
             Err(error) => {
-                self.save_metric_error(Err(error));
+                self.save_metric_error(Err(error.at("list pending metric samples")));
                 return;
             }
         };
@@ -1022,7 +1024,7 @@ impl App {
             self.lock()
                 .atomic(|st| acknowledge_captured(st, &acknowledgements))
         });
-        self.save_metric_error(result);
+        self.save_metric_error(result.map_err(|e| e.at("flush metric samples")));
     }
 
     fn save_metric_error(&self, result: R<()>) {
