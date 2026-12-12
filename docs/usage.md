@@ -265,7 +265,9 @@ Agents can use `acom subscribe --lock NAME [--global]` while doing other work, o
 
 A newer model can be typed in as a custom ID. The allowed-model list in Settings limits what agents may launch; your own launches can use any ID.
 
-Catalog updates appear in the model pickers and built-in Default allowlists. Saved and Custom configurations retain their explicit allowed-model lists; enable new entries in Settings when wanted. Adding catalog entries does not change the configured default model or existing agents.
+Catalog updates appear in the model pickers and built-in Default allowlists. Saved and Custom configurations retain their explicit lists of allowed models and efforts. Enable new entries in Settings when wanted. Adding catalog entries does not change the configured default model or existing agents.
+
+GPT-6.3 Astra offers [Persistent mode](https://learn.chatgpt.com/docs/long-running-work) as an effort choice. It lets Codex work through several stages of a task and can use substantially more tokens.
 
 `acom models` prints the dated, sourced [model and provider reference](../src/models.md), including capability orderings and uncertain comparisons; `acom models --catalog` lists IDs and effort choices. The guide points agents to both. Haiku 4.5 has fixed effort: its `medium` catalog value is a placeholder and acom omits the effort flag for it.
 
@@ -310,7 +312,7 @@ Recovery uses the failed turn's actual effort, not a queued next-turn change:
 | Replacement supports | Recovery effort |
 | --- | --- |
 | The inherited effort | Keep it |
-| `max` but not inherited `ultra` (Claude or Codex Luna) | `max` |
+| `max` but not the inherited `ultra` or `persistent` | `max` |
 | Only one effort (Haiku 4.5) | Its fixed effort: `medium` in the catalog; no effort flag is sent |
 
 These are compatibility conversions, not a separately configured replacement effort. Converted efforts must still be in the project's allowed-effort list. Other unsupported efforts stop with a reason; disallowed targets/efforts or full limits wait. Notices and activity show any conversion.

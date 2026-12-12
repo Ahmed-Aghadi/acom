@@ -1545,6 +1545,27 @@ test('model/effort selections and custom defaults persist; polling preserves dra
   assert.equal(await root.locator('[name=model]').inputValue(), 'gpt-future');
 }));
 
+test('saved configurations offer new catalog choices without opting in automatically', async () => fixture(async (page, data) => {
+  const astra = { id: 'gpt-6.3-astra', name: 'GPT-6.3 Astra', efforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'] };
+  await page.route('**/catalog*', route => route.fulfill({json: {...catalog, codex: [astra, ...catalog.codex]}}));
+  await reloadPage(page);
+  await page.locator('[data-page="settings"]').click();
+  const root = page.locator('[data-harness="codex"]');
+  await (await visibleControl(page,root.locator('.model-picker summary'))).click();
+  const model = root.locator('[name=allowed_model][value="gpt-6.3-astra"]');
+  const effort = root.locator('[name=allowed_effort][value=persistent]');
+  assert.equal(await model.isChecked(), false);
+  assert.equal(await effort.isChecked(), false);
+  await model.check();
+  await effort.check();
+  assert.equal(await root.locator('[name=effort] option[value=persistent]').count(), 0);
+  await root.locator('[name=model]').selectOption(astra.id);
+  await root.locator('[name=effort]').selectOption('persistent');
+  await saveSettings(page);
+  assert.equal(data.settings.harnesses.codex.model, astra.id);
+  assert.equal(data.settings.harnesses.codex.effort, 'persistent');
+}));
+
 test('custom launch uses the full ID without mutating settings', async () => fixture(async (page, data) => {
   await openLaunch(page);
   await page.locator('#launch-harness').selectOption('codex');
@@ -3707,7 +3728,7 @@ test('crash recovery retry counts are bounded integers and effort behavior is ex
   const help = await page.locator('#crash-recovery-help').innerText();
   assert.match(help, /count excludes the original turn\. Zero goes straight to the replacement/);
   assert.match(help, /Completed replies, including refusals, do not trigger recovery/);
-  assert.match(help, /ultra maps to max when supported/);
+  assert.match(help, /ultra or persistent maps to max when supported/);
   assert.match(help, /Haiku 4\.5.*records medium and omits the effort flag.*allowed efforts/);
   await (await visibleControl(page,'#add-retry-rule')).click();
   const retries = page.locator('[name=same_model_retries]');

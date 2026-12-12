@@ -336,8 +336,10 @@ pub fn claude_catalog() -> Vec<Model> {
         ("claude-sonnet-5", "Sonnet 5"),
         ("claude-opus-5", "Opus 5"),
         ("claude-fable-5", "Fable 5"),
+        ("claude-mythos-5", "Mythos 5"),
         ("claude-opus-4-8", "Opus 4.8"),
         ("claude-opus-4-7", "Opus 4.7"),
+        ("claude-opus-4-6", "Opus 4.6"),
         ("claude-sonnet-4-6", "Sonnet 4.6"),
         ("claude-mythos-5-1", "Mythos 5.1"),
     ]
@@ -347,7 +349,7 @@ pub fn claude_catalog() -> Vec<Model> {
         name,
         efforts: match id {
             "claude-haiku-4-5" => &["medium"],
-            "claude-sonnet-4-6" => &["low", "medium", "high", "max"],
+            "claude-opus-4-6" | "claude-sonnet-4-6" => &["low", "medium", "high", "max"],
             _ => efforts,
         },
     })
@@ -566,9 +568,19 @@ fn claude_events(v: &Value) -> Vec<Event> {
 // ---------- Codex ----------
 
 pub fn codex_catalog() -> Vec<Model> {
+    let persistent: &[&str] = &[
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max",
+        "ultra",
+        "persistent",
+    ];
     let full: &[&str] = &["low", "medium", "high", "xhigh", "max", "ultra"];
     let luna: &[&str] = &["low", "medium", "high", "xhigh", "max"];
     [
+        ("gpt-6.3-astra", "GPT-6.3 Astra", persistent),
         ("gpt-6.2-sol", "GPT-6.2 Sol", full),
         ("gpt-6.2-astra", "GPT-6.2 Astra", full),
         ("gpt-6.1-terra", "GPT-6.1 Terra", full),
@@ -1005,19 +1017,20 @@ mod tests {
     #[test]
     fn claude_catalog_has_model_specific_effort_levels() {
         let models = claude_catalog();
-        for id in ["claude-fable-5-2", "claude-mythos-5-2", "claude-haiku-5-5"] {
+        for id in [
+            "claude-fable-5-2",
+            "claude-mythos-5-2",
+            "claude-mythos-5",
+            "claude-haiku-5-5",
+        ] {
             let model = models.iter().find(|m| m.id == id).unwrap();
             assert_eq!(model.efforts, &["low", "medium", "high", "xhigh", "max"]);
             assert_eq!(models.iter().filter(|m| m.id == id).count(), 1);
         }
-        assert_eq!(
-            models
-                .iter()
-                .find(|m| m.id == "claude-sonnet-4-6")
-                .unwrap()
-                .efforts,
-            &["low", "medium", "high", "max"]
-        );
+        for id in ["claude-sonnet-4-6", "claude-opus-4-6"] {
+            let model = models.iter().find(|m| m.id == id).unwrap();
+            assert_eq!(model.efforts, &["low", "medium", "high", "max"]);
+        }
     }
 
     #[test]
@@ -1618,7 +1631,23 @@ mod tests {
     #[test]
     fn codex_catalog_has_full_ids_and_model_specific_efforts() {
         let models = codex_catalog();
-        assert_eq!(models.len(), 10);
+        assert_eq!(models.len(), 11);
+        assert_eq!(
+            models
+                .iter()
+                .find(|m| m.id == "gpt-6.3-astra")
+                .unwrap()
+                .efforts,
+            &[
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max",
+                "ultra",
+                "persistent"
+            ]
+        );
         for id in ["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra"] {
             let model = models.iter().find(|m| m.id == id).unwrap();
             assert_eq!(
@@ -1630,6 +1659,10 @@ mod tests {
         for model in models {
             assert!(model.id.starts_with("gpt-"));
             assert!(model.efforts.contains(&"medium"));
+            assert_eq!(
+                model.efforts.contains(&"persistent"),
+                model.id == "gpt-6.3-astra"
+            );
             assert_eq!(
                 model.efforts.contains(&"ultra"),
                 !model.id.ends_with("luna")

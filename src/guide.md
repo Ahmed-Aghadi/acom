@@ -161,7 +161,7 @@ A successor waiting for allowed settings, capacity or usage uses no active slot 
 
 ## Failures, restarts and limits
 
-`acom limits` shows the usage auto-resume setting and crash rules separately. Unexpected failures stay crashed unless configured recovery retries the same model or replaces it. Same-provider recovery keeps identity/conversation; cross-provider recovery transfers work as above, supplying failure context. Recovery uses the failed turn's effort; unsupported `ultra` becomes `max` where supported, and fixed-effort models use their only setting, still subject to allowed choices. `acom me` shows waiting/stopped recovery reasons. Inspect partial work before continuing.
+`acom limits` shows the usage auto-resume setting and crash rules separately. Unexpected failures stay crashed unless configured recovery retries the same model or replaces it. Same-provider recovery keeps identity/conversation; cross-provider recovery transfers work as above, supplying failure context. Recovery uses the failed turn's effort; unsupported `ultra` or `persistent` becomes `max` where supported, and fixed-effort models use their only setting, still subject to allowed choices. `acom me` shows waiting/stopped recovery reasons. Inspect partial work before continuing.
 
 Restart pauses interrupted working turns; it does not automatically resume them. Idle agents and existing manual/limit pauses keep their states. The user's `acom resume-restart` resumes only restart pauses. Resume warns about partially executed commands, lost unsaved work, stopped commands/monitors and released locks; verify state instead of waiting for old processes.
 

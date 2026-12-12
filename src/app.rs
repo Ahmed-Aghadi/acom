@@ -321,7 +321,7 @@ fn recovery_effort(harness: &str, model: &str, inherited: &str) -> String {
         inherited.into()
     } else if m.efforts.len() == 1 {
         m.efforts[0].into()
-    } else if inherited == "ultra" && m.efforts.contains(&"max") {
+    } else if matches!(inherited, "ultra" | "persistent") && m.efforts.contains(&"max") {
         "max".into()
     } else {
         inherited.into()
@@ -1587,7 +1587,7 @@ impl St {
         if s.crash_retries.is_empty() {
             out += "\nOther crashes: automatic recovery is off.";
         } else {
-            out += "\nOther crashes: model-specific recovery (2-second delay; limits apply; cycles stop). Keep supported effort; unsupported ultra becomes max; fixed-effort models use their sole catalog effort. Allowed-effort restrictions still apply:";
+            out += "\nOther crashes: model-specific recovery (2-second delay; limits apply; cycles stop). Keep supported effort. Unsupported ultra or persistent becomes max where supported. Fixed-effort models use their sole catalog effort. Allowed-effort restrictions still apply:";
             for (source, rule) in &s.crash_retries {
                 out += &format!(
                     "\n  {source}: {} same-model retries, then {} / {}",
@@ -2489,16 +2489,6 @@ impl App {
             return Err(bad(format!(
                 "effort {effort} isn't allowed for {harness} (allowed: {})",
                 h.efforts.join(", ")
-            )));
-        }
-        if let Some(m) = crate::harness::catalog(&harness)
-            .into_iter()
-            .find(|m| m.id == model)
-            && !m.efforts.contains(&effort.as_str())
-        {
-            return Err(bad(format!(
-                "{model} doesn't support effort {effort} (it supports {})",
-                m.efforts.join(", ")
             )));
         }
         if req.task.trim().is_empty() {
@@ -12678,16 +12668,29 @@ mod tests {
 
     #[test]
     fn recent_catalog_choices_reject_wrong_providers_and_unsupported_efforts() {
-        for model in ["claude-fable-5-2", "claude-mythos-5-2"] {
+        for model in [
+            "claude-fable-5-2",
+            "claude-mythos-5-2",
+            "claude-mythos-5",
+            "claude-opus-4-6",
+        ] {
             assert!(check_choice("claude", model, "max").is_ok());
             assert!(check_choice("claude", model, "ultra").is_err());
             assert!(check_choice("codex", model, "medium").is_err());
         }
-        for model in ["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra"] {
+        for model in [
+            "gpt-6.3-astra",
+            "gpt-6.2-sol",
+            "gpt-6.2-astra",
+            "gpt-6.1-terra",
+        ] {
             assert!(check_choice("codex", model, "ultra").is_ok());
             assert!(check_choice("codex", model, "none").is_err());
             assert!(check_choice("claude", model, "medium").is_err());
         }
+        assert!(check_choice("codex", "gpt-6.3-astra", "persistent").is_ok());
+        assert!(check_choice("codex", "gpt-6.2-astra", "persistent").is_err());
+        assert!(check_choice("claude", "claude-opus-4-6", "xhigh").is_err());
         assert!(check_choice("claude", "claude-sonnet-4-6", "xhigh").is_err());
         assert!(check_choice("claude", "claude-sonnet-4-6", "max").is_ok());
     }
@@ -14229,6 +14232,11 @@ mod tests {
             ("codex", "gpt-6-sol", "ultra", "ultra"),
             ("codex", "gpt-6.2-sol", "ultra", "ultra"),
             ("codex", "gpt-6.2-astra", "ultra", "ultra"),
+            ("codex", "gpt-6.3-astra", "persistent", "persistent"),
+            ("codex", "gpt-6.2-astra", "persistent", "max"),
+            ("claude", "claude-mythos-5", "persistent", "max"),
+            ("claude", "claude-opus-4-6", "persistent", "max"),
+            ("claude", "claude-haiku-4-5", "persistent", "medium"),
             ("codex", "gpt-6.1-terra", "ultra", "ultra"),
             ("codex", "custom-model", "ultra", "ultra"),
             ("codex", "gpt-6-luna", "unknown", "unknown"),

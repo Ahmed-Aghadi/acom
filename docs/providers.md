@@ -30,6 +30,17 @@ Record the UTC start and finish, acom commit and dirty state, scenario or script
 
 ### Recorded checks
 
+On 2026-12-12 UTC, installed clients used synthetic loopback replies based on `tests/compaction.cjs` at `f08d26c` during catalog development. Each row starts a fresh session and resumes it for each remaining effort. All 20 turns completed with the requested model ID. These checks do not verify account access.
+
+| Time | Client | Model | Efforts in order |
+|---|---|---|---|
+| 12:09:09.736–12:09:10.341 | Claude Code 2.1.346 | claude-opus-4-6 | low, medium, high, max |
+| 12:09:09.736–12:09:10.456 | Claude Code 2.1.346 | claude-mythos-5 | low, medium, high, xhigh, max |
+| 12:09:09.735–12:09:11.267 | Codex 0.177.3 | gpt-6.3-astra | low, medium, high, xhigh, max, ultra, persistent |
+| 12:09:28.272–12:09:29.014 | Codex 0.177.3 | gpt-6.3-astra | persistent, max, ultra, persistent |
+
+Claude sent the requested efforts. Codex sent low through max unchanged to the loopback backend, `xhigh` for ultra and `disabled` for persistent. In the last run, the native turn context recorded all four requested settings and the first request included persistent-mode instructions.
+
 These compaction checks used the in-development changes based on `89a2ff0` on 2026-12-11. All times are UTC. Each row records one run.
 
 | Time | Client and scenario | Model / effort | Evidence and outcome |

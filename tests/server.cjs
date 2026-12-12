@@ -740,13 +740,15 @@ process.stdin.on('end', async () => {
     assert.match(cli(root,['models','--catalog']),/claude-haiku-5-5/);
     const models = JSON.parse(cli(root,['--json','models','--catalog']));
     for (const [provider, ids, lastEffort] of [
-      ['claude',['claude-fable-5-2','claude-mythos-5-2'],'max'],
+      ['claude',['claude-fable-5-2','claude-mythos-5-2','claude-mythos-5','claude-opus-4-6'],'max'],
+      ['codex',['gpt-6.3-astra'],'persistent'],
       ['codex',['gpt-6.2-sol','gpt-6.2-astra','gpt-6.1-terra'],'ultra'],
     ]) {
       for (const id of ids) {
         assert.equal(models[provider].filter(model=>model.id===id).length,1);
         assert.equal(models[provider].find(model=>model.id===id).efforts.at(-1),lastEffort);
         assert.ok(defaults.harnesses[provider].models.includes(id));
+        assert.ok(defaults.harnesses[provider].efforts.includes(lastEffort));
       }
     }
     const reference=await fetch(url+'/models');
@@ -785,6 +787,8 @@ process.stdin.on('end', async () => {
     const lifecycleProject=process.env.ACOM_CORE_TEST_ONLY ? null : await lifecycleChecks({api,cli,runs,finished,start,stop,root,home,defaults});
     const followupProject=process.env.ACOM_CORE_TEST_ONLY ? null : await followupChecks({api,cli,runs,finished,start,stop,root,home,bin,env,defaults,serverErrors:()=>stderr});
     await api('POST', '/agents', { project: a.id, harness: 'codex', model: 'gpt-6-luna', effort: 'ultra', task: 'Unsupported effort' }, 400);
+    await api('POST', '/agents', { project: a.id, harness: 'codex', model: 'gpt-6.2-astra', effort: 'persistent', task: 'Unsupported effort' }, 400);
+    await api('POST', '/agents', { project: a.id, harness: 'claude', model: 'claude-opus-4-6', effort: 'xhigh', task: 'Unsupported effort' }, 400);
     await api('POST', '/agents', { project: a.id, harness: 'claude', model: 'claude-sonnet-4-6', effort: 'xhigh', task: 'Unsupported effort' }, 400);
     await api('POST', '/agents', { project: a.id, harness: 'claude', model: 'claude-fable-5-2', effort: 'ultra', task: 'Unsupported effort' }, 400);
     const boundedLocks=structuredClone(defaults); boundedLocks.max_lock_ttl_secs=60;
@@ -2908,9 +2912,10 @@ async function browserChecks(url, api, first, second, defaults, mineId, home) {
     await page.locator('[data-open="launch-dialog"]').click();
     assert.equal(await page.locator('#launch-project-select').inputValue(), String(secondId));
     for (const [provider, ids, efforts] of [
-      ['claude',['claude-fable-5-2','claude-mythos-5-2'],['low','medium','high','xhigh','max']],
+      ['claude',['claude-fable-5-2','claude-mythos-5-2','claude-mythos-5'],['low','medium','high','xhigh','max']],
+      ['codex',['gpt-6.3-astra'],['low','medium','high','xhigh','max','ultra','persistent']],
       ['codex',['gpt-6.2-sol','gpt-6.2-astra','gpt-6.1-terra'],['low','medium','high','xhigh','max','ultra']],
-      ['claude',['claude-sonnet-4-6'],['low','medium','high','max']],
+      ['claude',['claude-opus-4-6','claude-sonnet-4-6'],['low','medium','high','max']],
     ]) {
       await page.locator('#launch-harness').selectOption(provider);
       for (const id of ids) {
