@@ -205,6 +205,91 @@ test('bulk grants saved in Details authorize only the chosen scope', {skip: !pro
   }
 }));
 
+test('project lock grants in Launch and Details handle empty, paged and saved selections', {skip: !process.env.ACOM_BROWSER_TEST}, async () => fixture(async ({projectUrl}) => {
+  const {chromium}=require(process.env.PLAYWRIGHT_MODULE || 'playwright');
+  const browser=await chromium.launch({executablePath:process.env.PLAYWRIGHT_CHROMIUM || undefined});
+  try {
+    const page=await browser.newPage({viewport:{width:1280,height:850}});
+    const project=new URL(projectUrl), special='Bench "A" <test>';
+    await page.goto(project.origin+'/?project='+project.pathname.split('/').pop());
+    const screenshots=process.env.ACOM_SCREENSHOT_DIR;
+    async function inspect(panel,state) {
+      for (const width of [1280,375]) {
+        await page.setViewportSize({width,height:850});
+        await panel.scrollIntoViewIfNeeded();
+        assert.ok(await panel.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+        if (screenshots) {
+          fs.mkdirSync(screenshots,{recursive:true});
+          await panel.screenshot({path:path.join(screenshots,`lock-grants-${state}-${width}.png`)});
+        }
+      }
+      await page.setViewportSize({width:1280,height:850});
+    }
+    const launch=page.locator('#launch-permissions'), picker=launch.locator('[data-lock-grants]');
+    await page.locator('[data-open="launch-dialog"]').click();
+    await launch.locator(':scope > summary').click();
+    await picker.locator('summary').click();
+    await picker.getByText('No project locks yet.').waitFor();
+    await picker.getByLabel('Enable · All current and future project locks').check();
+    await launch.getByText('· 1 grant',{exact:true}).waitFor();
+    await inspect(picker,'empty');
+    await page.locator('#launch-dialog [data-close=launch-dialog]').first().click();
+
+    const create=async name=>{
+      const response=await fetch(projectUrl+'/locks',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name,about:'Test resource'})});
+      assert.ok(response.ok,await response.text());
+    };
+    await create(special);
+    await create('Test device');
+    await page.locator('[data-agent="1"] [data-action=details]').click();
+    await page.locator('#agent-tabs').getByText('Configuration',{exact:true}).click();
+    await page.locator('#agent-permissions > summary').click();
+    const detail=page.locator('#permission-rules [data-lock-grants]');
+    const toggle=detail.locator('summary'), save=page.locator('#permission-save');
+    await toggle.click();
+    await detail.getByLabel('Disable · '+special).check();
+    await detail.getByLabel('Enable · All current and future project locks').check();
+    assert.ok(await detail.getByLabel('Enable · '+special).isDisabled());
+    await inspect(detail,'selected');
+    await save.click();
+    await page.getByText('3 saved grants.',{exact:true}).waitFor();
+    assert.ok(await detail.getByLabel('Disable · '+special).isChecked());
+    const grants=async()=>(await (await fetch(projectUrl+'/agents/1/permissions')).json()).grants;
+    assert.deepEqual((await grants()).filter(g=>g.action.startsWith('lock-')).sort((a,b)=>a.action.localeCompare(b.action)),[
+      {action:'lock-disable',scope:'selected',locks:[special]},{action:'lock-enable',scope:'project'},
+    ]);
+    await toggle.click();
+    for(let i=1;i<=41;i++)await create('Fixture lock '+i);
+    await toggle.click();
+    const more=detail.getByRole('button',{name:'Load more locks'});
+    await more.waitFor();
+    await create('New during paging');
+    await more.click();
+    await detail.getByLabel('Disable · New during paging').waitFor();
+    await more.click();
+    await detail.getByLabel('Disable · Test device').check();
+    assert.equal(await detail.getByLabel('Disable · '+special).count(),1);
+    assert.equal(await detail.getByRole('checkbox').count(),2*(44+1));
+    await detail.getByLabel('Enable · All current and future project locks').uncheck();
+    const [response]=await Promise.all([page.waitForResponse(r=>r.url()===projectUrl+'/agents/1/permissions'&&r.request().method()==='PUT'),save.click()]);
+    assert.equal(response.status(),200,await response.text());
+    assert.equal((await response.json()).grants.length,2);
+    await page.getByText('2 saved grants.',{exact:true}).waitFor();
+    assert.deepEqual((await grants()).filter(g=>g.action.startsWith('lock-')),[{action:'lock-disable',scope:'selected',locks:[special,'Test device']}]);
+
+    const longName='Resource '+ 'x'.repeat(16100);
+    await toggle.click();await create(longName);await toggle.click();
+    await detail.getByRole('button',{name:/^Load lock #\d+$/}).click();
+    const large=detail.locator('[data-lock-action=lock-disable][data-lock-key^="Resource"]');
+    await large.check();
+    const [compact]=await Promise.all([page.waitForResponse(r=>r.request().method()==='PUT'&&r.url().endsWith('/permissions')),save.click()]);
+    assert.equal((await compact.json()).result_truncated,true);
+    await page.getByText('2 saved grants.',{exact:true}).waitFor();
+    assert.ok(await large.isChecked(),'a sampled receipt must preserve the complete selection');
+    assert.equal(await large.getAttribute('data-lock-key'),encodeURIComponent(longName));
+  } finally {await browser.close();}
+}));
+
 test('controls reject explicit nulls and malformed fields before business mutations', async () => fixture(async ({ api, snapshot, state }) => {
   const base = { agent: 1, action: 'close', agents: [2] };
   const invalid = [

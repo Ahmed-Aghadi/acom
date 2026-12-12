@@ -104,7 +104,7 @@ Initial grants are optional and saved before the agent starts. `watch` observes 
 - Choose **Keep paused** on a limit-paused agent to hold it through usage recovery and resume it when ready. Manual pause badges show who paused the agent when known.
 - Open **Settings → Recovery** or run `acom limits` to see the project’s usage auto-resume and model-specific crash policies together. A recognized provider quota stop can auto-resume on confirmed recovery even with no crash retries configured.
 - **Pause project** and **Resume project** affect the current project. Global controls are under **All-project actions**. Agent-list filters never narrow those actions.
-- Choose exactly which states an agent can pause, resume, close or reopen for its helpers, selected agents, or the whole project. The grid also lets you select an entire action or scope at once. Delegated controls start empty.
+- Choose exactly which states an agent can pause, resume, close or reopen for its helpers, selected agents, or the whole project. Under **Delegated controls → Project locks**, grant **Disable** and **Enable** separately for named locks or all current and future project locks. Grants start empty. Only the user manages global lock availability.
 
 Reported tokens and context appear alongside activity. Historical charts support inspection, zoom and optional live following. Missing or incomplete accounting stays distinct from measured zero. See [limits, recovery and metrics](docs/usage.md) for their exact behavior.
 

@@ -391,7 +391,7 @@ mod tests {
             )
             .unwrap();
         app.new_lock(1, "device", "Test device").unwrap();
-        app.set_lock_enabled(1, "device", false, "user").unwrap();
+        app.set_lock_enabled(1, "device", false, None).unwrap();
         let mut archived = validate_state(&path).unwrap();
         prepare_import(&mut archived, "/restored", "Restored", None, "user").unwrap();
         assert!(App::lock_row(&app.lock(), 1, "device").unwrap().disabled);

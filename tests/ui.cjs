@@ -1124,7 +1124,7 @@ test('permission saves retain the original project and agent while another proje
 
 test('stale permission checkboxes cannot edit newly loaded grants after an external change',async()=>fixture(async(page,data)=>{
   data.agents=[{id:1,project:projectId(1),name:'Coordinator',state:'idle'}];const key=`${projectId(1)}:1`;
-  data.permissionGrants={[key]:[{action:'pause',scope:'project',states:['idle']}]};
+  data.permissionGrants={[key]:[{action:'pause',scope:'project',states:['idle']},{action:'lock-disable',scope:'project'}]};
   await manualPolling(page);await reloadPage(page);await page.locator('[data-action=details]').click();await (await visibleControl(page,'#agent-permissions > summary')).click();await page.waitForFunction(()=>permissionEntry().loaded&&!permissionEntry().loading);
   const old=grantState(grantScope(page,'project'),'pause','idle');
   await selectText(page,'#permission-rules [data-scope=project] summary');
@@ -1134,6 +1134,16 @@ test('stale permission checkboxes cannot edit newly loaded grants after an exter
   assert.equal(await page.evaluate(()=>permissionDirty(permissionEntry())),false);assert.equal(data.requests.length,0);
   await page.evaluate(()=>{getSelection().removeAllRanges();document.dispatchEvent(new Event('selectionchange'));});
   assert.equal(await grantState(grantScope(page,'launched'),'resume','paused').isChecked(),true);
+
+  const locks=page.locator('#permission-rules [data-lock-grants]');
+  await locks.locator('summary').click();
+  const checkbox=locks.getByLabel('Enable · All current and future project locks');
+  await selectText(page,'#permission-rules [data-lock-grants] .permission-body p');
+  data.permissionGrants[key]=[];await page.evaluate(()=>refresh());
+  await checkbox.evaluate(box=>{box.checked=true;box.dispatchEvent(new Event('change',{bubbles:true}));});
+  assert.deepEqual(await page.evaluate(()=>permissionValue(permissionEntry())),[]);
+  await page.evaluate(()=>{getSelection().removeAllRanges();document.dispatchEvent(new Event('selectionchange'));});
+  assert.equal(await checkbox.isChecked(),false);
 }));
 
 test('replaced agents have read-only delegated controls and failed permission writes are never retried',async()=>fixture(async(page,data)=>{
@@ -9097,6 +9107,9 @@ for(const launch of [false,true])test(`permission grids save different states fo
   assert.equal(await other.locator('[data-permission-targets]').evaluate(el=>el===document.activeElement),true);
   await other.locator('[data-permission-targets]').fill('3');
   await grantState(other,'close','done').check();
+  const locks=page.locator(`${launch?'#launch-permission-rules':'#permission-rules'} [data-lock-grants]`);
+  await locks.locator('summary').click();
+  await locks.getByLabel('Enable · All current and future project locks').check();
   for(const width of [390,1280]){
     await page.setViewportSize({width,height:850});
     assert.ok(await launched.evaluate(el=>el.scrollWidth<=el.clientWidth+1),'the grid fits the dialog');
@@ -9113,6 +9126,7 @@ for(const launch of [false,true])test(`permission grids save different states fo
     {action:'resume',scope:'project',states:['paused']},
     {action:'close',scope:'selected',agents:[2,3],states:['idle']},
     {action:'close',scope:'selected',agents:[3],states:['done']},
+    {action:'lock-enable',scope:'project'},
   ];
   assert.equal(data.requests.length,0);
   if(launch){

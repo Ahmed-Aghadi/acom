@@ -498,6 +498,10 @@
     .permission-head > span { padding:6px 0; }
     .permission-head > :last-child, .permission-states { border-left:1px solid var(--line); padding-left:10px; }
     .permission-body .inline-check { margin:0; padding:3px 0; min-height:30px; }
+    .permission-body > p.meta, .permission-body [role=status] { white-space:normal; overflow-wrap:anywhere; }
+    .lock-grant-row { display:grid; grid-template-columns:minmax(0,1fr) repeat(2,3.5rem); gap:4px; align-items:center; padding:4px 0; border-bottom:1px solid var(--line); }
+    .lock-grant-row > :first-child { overflow-wrap:anywhere; }
+    .lock-grant-row > :not(:first-child) { justify-self:center; }
     .permission-action-label { font-weight:600; }
     .permission-states { display:flex; flex-wrap:wrap; gap:0 12px; }
     .permission-group .member-list { max-height:180px; }
@@ -939,7 +943,7 @@
       </div>
       <details><summary>Additional launch guidance</summary><label>Instructions for this agent<textarea name="launch_guidance" rows="2"></textarea></label><p class="meta">Saved in this project as a selected-agent launch rule. Permanent replacements inherit the selection.</p></details>
       <details id="launch-permissions"><summary>Delegated controls <span class="meta" id="launch-permission-count">· none</span></summary>
-        <p class="meta">Choose states for each action. Grants from all scopes apply together at launch. A replacement inherits its predecessor’s grants. Helpers start without them. Project settings → Limits sets the shared crash retry budget.</p>
+        <p class="meta">Choose which agents or project locks this agent can control at launch. A replacement inherits its predecessor’s grants. Helpers start without them. Project settings → Limits sets the shared crash retry budget.</p>
         <div id="launch-permission-rules"></div><p class="meta" id="launch-permission-status" role="status"></p>
       </details>
       <div class="dialog-actions"><button type="button" data-close="launch-dialog">Cancel</button><button class="primary" value="default">Launch</button></div>
@@ -1036,7 +1040,7 @@
       <section id="agent-section-activity" hidden><h3>Recent activity</h3><p class="meta" id="log-summary" hidden></p><details id="log-tasks" hidden><summary>Background task details</summary><ul id="log-task-list"></ul></details><div class="agent-log" id="agent-log" role="region" aria-label="Agent activity timeline" tabindex="0"><button type="button" class="small" id="log-older" hidden>Load older activity</button><p class="meta" id="log-state" role="status">Loading activity…</p><p class="inline-error" id="log-error" role="status" hidden></p><div id="log-rows"></div></div><details id="agent-lifecycle"><summary>Lifecycle changes</summary><div id="agent-lifecycle-items" class="activity"></div><p class="inline-error" id="agent-lifecycle-error" role="status" hidden></p><button type="button" class="small" id="lifecycle-older" hidden>Load older changes</button></details></section>
       <section id="agent-section-usage" hidden><h3>Token usage</h3><dl class="details" data-agent-fields="usage"></dl><div id="agent-history-host"></div></section>
       <section id="agent-section-coordination" hidden><h3>Coordination</h3><dl class="details" data-agent-fields="coordination"></dl><details id="agent-subscriptions"><summary>Subscriptions &amp; deferred waits <span class="meta" id="agent-subscription-count"></span></summary><div id="agent-subscription-items" class="activity"></div><p class="inline-error" id="agent-subscriptions-error" role="status" hidden></p><button type="button" class="small" id="subscriptions-more" hidden>Load more subscriptions</button></details><details id="agent-diagnostics"><summary>Coordination warnings</summary><div id="agent-diagnostics-items" class="activity"></div><p class="inline-error" id="agent-diagnostics-error" role="status" hidden></p><button type="button" class="small" id="diagnostics-older" hidden>Load older warnings</button></details></section>
-      <section id="agent-section-configuration" hidden><div id="agent-config"></div><details id="agent-permissions"><summary>Delegated controls</summary><p class="meta">Choose states for each action. Grants from all scopes apply together when saved. They govern acom controls only. A replacement inherits its predecessor’s grants. Helpers start without them. Project settings → Limits sets the shared crash retry budget.</p><div id="permission-rules"></div><p id="permission-status" class="meta" role="status"></p><div class="filter-actions"><button type="button" id="permission-revoke">Clear selection</button><button type="button" id="permission-reset">Discard changes</button><button type="button" id="permission-save">Save permissions</button></div></details><h3>Session details</h3><dl class="details" data-agent-fields="configuration"></dl><details id="agent-backups"><summary>Native session backups</summary><p class="meta" id="backup-help" hidden></p><div id="backup-items"></div><p class="meta" id="backup-status" role="status"></p><button type="button" class="small" id="backups-more" hidden>Load more backups</button> <button type="button" class="small" id="backups-refresh">Refresh backups</button></details></section>
+      <section id="agent-section-configuration" hidden><div id="agent-config"></div><details id="agent-permissions"><summary>Delegated controls</summary><p class="meta">Choose which agents or project locks this agent can control. Save to apply all selections. A replacement inherits its predecessor’s grants. Helpers start without them. Project settings → Limits sets the shared crash retry budget.</p><div id="permission-rules"></div><p id="permission-status" class="meta" role="status"></p><div class="filter-actions"><button type="button" id="permission-revoke">Clear selection</button><button type="button" id="permission-reset">Discard changes</button><button type="button" id="permission-save">Save permissions</button></div></details><h3>Session details</h3><dl class="details" data-agent-fields="configuration"></dl><details id="agent-backups"><summary>Native session backups</summary><p class="meta" id="backup-help" hidden></p><div id="backup-items"></div><p class="meta" id="backup-status" role="status"></p><button type="button" class="small" id="backups-more" hidden>Load more backups</button> <button type="button" class="small" id="backups-refresh">Refresh backups</button></details></section>
     </div>
   </form></dialog>
   <dialog id="record-dialog" aria-labelledby="record-title"><form method="dialog"><h2 id="record-title">Full record</h2><pre class="record-text" id="record-content"></pre><div class="dialog-actions"><button>Close</button></div></form></dialog>
@@ -2578,7 +2582,7 @@
       }
       setHTML($('#locks'), `<table><thead><tr><th>Name</th><th>Purpose</th><th>Status</th><th>Since</th><th>Expires</th><th>Actions</th></tr></thead><tbody>${state.locks.map(l => l.truncated ? `<tr><td colspan="5">Lock #${l.id}${l.disabled ? ' <span class="pill">Disabled</span>' : ''}${l.holder_stopping ? ' · Releasing after stop' : ''} · Details exceed the preview budget. <button type="button" class="small" data-record="locks" data-record-id="${l.id}">Load full lock</button></td><td>${lockButtons(l,false)}</td></tr>` : `<tr>
         <td><code>${esc(l.name)}</code>${l.disabled ? ' <span class="pill">Disabled</span>' : ''}</td><td>${esc(l.about)}</td>
-        <td>${l.holder ? `Held by #${l.holder} ${esc(l.holder_name || '')}` : l.disabled ? 'No holder' : 'Available'}${l.queue?.length ? `<div class="meta">queue: ${l.queue.map(x => `#${x}`).join(', ')}</div>` : ''}</td>
+        <td>${l.holder ? `Held by #${l.holder} ${esc(l.holder_name || '')}` : l.disabled ? 'No holder' : 'Available'}${l.disabled && l.disabled_by ? `<div class="meta">Disabled by ${esc(l.disabled_by)} · ${esc(when(l.disabled_at))}</div>` : ''}${l.queue?.length ? `<div class="meta">queue: ${l.queue.map(x => `#${x}`).join(', ')}</div>` : ''}</td>
         <td data-label="Since" class="${l.acquired_at == null ? 'no-lock-time' : ''}">${when(l.acquired_at)}</td><td data-label="Expires" class="${!l.expires_at && !l.holder_stopping ? 'no-lock-time' : ''}">${l.holder_stopping ? 'Releasing after stop' : l.expires_at ? when(l.expires_at) : '—'}</td><td>${lockButtons(l, false)}</td>
       </tr>`).join('')}</tbody></table>`);
     }
@@ -3581,6 +3585,18 @@
     const permissionStates = {pause:['working','idle','done'],resume:['paused','crashed'],close:['working','idle','paused','done','crashed'],reopen:['closed']};
     const permissionScopes = {launched:'Agents it launched',project:'All project agents',selected:'Selected agents'};
     const newPermissionGroup = (scope,targets='') => ({scope,targets,actions:{}});
+    const lockGrantActions=['lock-disable','lock-enable'];
+    function permissionSelection(grants=[]) {
+      const lockGrants={open:false,items:[],page:null,loading:false,error:''};
+      for (const action of lockGrantActions) {
+        const grant=grants.find(rule=>rule.action===action);
+        lockGrants[action]={all:grant?.scope==='project',names:new Set(grant?.locks||[])};
+      }
+      return {groups:permissionGroups(grants.filter(g=>!lockGrantActions.includes(g.action))),lockGrants};
+    }
+    function lockGrantCount(entry) {
+      return lockGrantActions.filter(action=>entry.lockGrants[action].all||entry.lockGrants[action].names.size).length;
+    }
     function permissionGroups(grants=[]) {
       const launched=newPermissionGroup('launched'), project=newPermissionGroup('project'), selections=new Map();
       for (const grant of grants) {
@@ -3594,7 +3610,7 @@
     function permissionEntry(id=selectedAgent, project=state.selectedProject) {
       if (id==null || !project) return null;
       const key=localKey(id,project);
-      if (!permissionDrafts.has(key)) permissionDrafts.set(key,{id,project,groups:permissionGroups(),baseline:[],loaded:false,version:null,generation:0});
+      if (!permissionDrafts.has(key)) permissionDrafts.set(key,{id,project,...permissionSelection(),baseline:[],loaded:false,version:null,generation:0});
       return permissionDrafts.get(key);
     }
     function permissionTargetParts(text) {
@@ -3621,11 +3637,21 @@
           grants.set(key,{action,scope,states,...(agents?{agents}:{})});
         }
       }
+      for (const action of lockGrantActions) {
+        const {all,names}=entry.lockGrants[action];
+        if (all) grants.set(action,{action,scope:'project'});
+        else if (names.size) {
+          if (names.size>200) throw new Error('Choose at most 200 locks per action.');
+          grants.set(action,{action,scope:'selected',locks:[...names].sort()});
+        }
+      }
       if (grants.size>64) throw new Error('At most 64 grants are allowed.');
       return [...grants.values()];
     }
     function savedPermissions(entry,grants) {
-      entry.groups=permissionGroups(grants);
+      const selection=permissionSelection(grants);
+      entry.groups=selection.groups;
+      for(const action of lockGrantActions)entry.lockGrants[action]=selection.lockGrants[action];
       entry.baseline=permissionValue(entry);
     }
     function permissionDirty(entry) {
@@ -3638,8 +3664,8 @@
       const locked=!entry.loaded||entry.saving||entry.readOnly, dirty=permissionDirty(entry);
       let invalid='';try {permissionValue(entry);} catch(error) {invalid=error.message;}
       panel.setAttribute('aria-busy',String(!!(entry.loading||entry.saving)));
-      $('#permission-rules').querySelectorAll('input,select,button').forEach(control=>control.disabled=!!locked);
-      $('#permission-revoke').disabled=locked||!entry.groups.some(group=>Object.keys(group.actions).length||group.targets);
+      $('#permission-rules').querySelectorAll('input,select,button').forEach(control=>control.disabled=!!locked||control.hasAttribute('data-inherited')||control.hasAttribute('data-loading'));
+      $('#permission-revoke').disabled=locked||!lockGrantCount(entry)&&!entry.groups.some(group=>Object.keys(group.actions).length||group.targets);
       $('#permission-save').disabled=locked||!!entry.loading||!dirty||!!invalid||entry.conflict;
       $('#permission-reset').disabled=!!entry.saving||(!dirty&&!entry.conflict&&!entry.error);
       setText($('#permission-reset'),entry.error && !dirty && !entry.conflict ? 'Retry loading' : 'Discard changes');
@@ -3695,11 +3721,36 @@
       setText($('[data-permission-count]',group),count?`${count} of 4 actions`:'None');
     }
     function renderPermissionGroups(root,entry,agents,more) {
-      setHTML(root,permissionMarkup(entry,agents,more));
+      setHTML(root,'<div data-agent-grants></div><details class="permission-group" data-lock-grants><summary>Project locks <span class="meta"></span></summary><div class="permission-body"></div></details>');
+      setHTML($('[data-agent-grants]',root),permissionMarkup(entry,agents,more));
+      const panel=$('[data-lock-grants]',root);
+      panel.open=entry.lockGrants.open;
+      renderLockGrants(panel,entry);
       for (const group of root.querySelectorAll('[data-permission-group]')) {
         syncPermissionChecks(group);
         if (group.dataset.scope==='selected') targetPreview(group);
       }
+    }
+    function renderLockGrants(panel,entry) {
+      const draft=entry.lockGrants,count=lockGrantCount(entry);
+      setText($('summary .meta',panel),count?`${count} of 2 actions`:'None');
+      if(!panel.open)return;
+      const names=new Set(draft.items.filter(item=>item.name!=null).map(item=>item.name));
+      for(const action of lockGrantActions)for(const name of draft[action].names)names.add(name);
+      const row=(name,all)=>{
+        const label=all?'All current and future project locks':name;
+        const cells=lockGrantActions.map(action=>{
+          const grant=draft[action],inherited=!all&&grant.all;
+          return `<label class="inline-check"><input type="checkbox" data-lock-action="${action}" ${all?'data-all-locks':`data-lock-key="${encodeURIComponent(name)}"`} aria-label="${action==='lock-enable'?'Enable':'Disable'} · ${esc(label)}"${grant.all||grant.names.has(name)?' checked':''}${inherited?' disabled data-inherited':''}></label>`;
+        }).join('');
+        return `<div class="lock-grant-row" data-generation="${entry.generation}"><span>${esc(label)}</span>${cells}</div>`;
+      };
+      const clipped=draft.items.filter(item=>item.name==null).map(item=>
+        `<button type="button" class="small" data-grant-read-lock="${Number(item.id)}">Load lock #${Number(item.id)}</button>`).join(' ');
+      const pending=draft.loading?' disabled data-loading':'';
+      const more=draft.page?.has_more||draft.error?`<button type="button" class="small" data-grant-more-locks${pending}>${draft.error?'Retry loading locks':'Load more locks'}</button>`:'';
+      const status=draft.error||(draft.loading?'Loading project locks…':draft.page&&!draft.items.length?'No project locks yet.':'');
+      setHTML($('.permission-body',panel),`<p class="meta">Disabling blocks new claims and renewals. The current holder keeps its lease.</p><div class="lock-grant-row meta" aria-hidden="true"><span>Lock</span><span>Disable</span><span>Enable</span></div>${row('',true)}${[...names].map(name=>row(name,false)).join('')}${clipped}${more}<span role="status" class="meta">${esc(status)}</span>`);
     }
     function renderPermissionEditor() {
       const entry=permissionEntry();if (!entry) return;
@@ -3732,6 +3783,62 @@
         const entry=getEntry();
         return entry && node && Number(node.dataset.generation)===entry.generation ? entry : null;
       };
+      async function loadLocks(entry,id,more=false) {
+        const draft=entry.lockGrants,project=entry.project;
+        if(!project||draft.loading)return;
+        const active=()=>entry.lockGrants===draft;
+        const paint=()=>{
+          const panel=$('[data-lock-grants]',root);
+          if(active()&&getEntry()===entry&&panel){renderLockGrants(panel,entry);controls();}
+        };
+        draft.loading=true;draft.error='';paint();
+        try {
+          if(id) {
+            const item=await record(projectPath('/locks/'+id,project),undefined,active);
+            if(active())draft.items=draft.items.map(old=>old.id===id?{id,name:item.name}:old);
+          } else {
+            const fetchPage=cursor=>api(query('/locks',{limit:40,max_bytes:pageBytes,...cursor}),{project});
+            let page,append=more&&draft.page?.has_more;
+            if(append){
+              try {page=await fetchPage({before:draft.page.next_before,through:draft.page.through,revision:draft.page.revision});}
+              catch(error){if(error.status!==409)throw error;append=false;}
+            }
+            if(!append&&active())page=await fetchPage();
+            if(active()){
+              const items=page.items.map(item=>({id:item.id,name:item.truncated?null:item.name}));
+              draft.items=append?[...draft.items,...items]:items;
+              draft.page={has_more:page.has_more,next_before:page.next_before,through:page.through,revision:page.revision};
+            }
+          }
+        } catch(error) {
+          if(active())draft.error=error.message;
+        } finally {draft.loading=false;paint();}
+      }
+      root.addEventListener('toggle',event=>{
+        const panel=event.target,entry=getEntry();
+        if(!entry||!panel.matches('[data-lock-grants]')||!panel.isConnected)return;
+        const draft=entry.lockGrants,wasOpen=draft.open;draft.open=panel.open;
+        if(panel.open && (!wasOpen||!draft.page) && !draft.loading)loadLocks(entry);
+        else {renderLockGrants(panel,entry);controls();}
+      },true);
+      root.addEventListener('change',event=>{
+        const input=event.target,action=input.dataset.lockAction,entry=current(input.closest('.lock-grant-row'));
+        if(!action||!entry||entry.saving||entry.readOnly||entry.loaded===false)return;
+        const grant=entry.lockGrants[action];
+        if(input.hasAttribute('data-all-locks'))grant.all=input.checked;
+        else if(!grant.all){
+          const name=decodeURIComponent(input.dataset.lockKey);
+          if(input.checked)grant.names.add(name);else grant.names.delete(name);
+        }
+        entry.error=null;
+        const panel=input.closest('[data-lock-grants]'),focus=document.activeElement===input;
+        renderLockGrants(panel,entry);controls();
+        if(focus)[...panel.querySelectorAll('[data-lock-action]')].find(box=>box.dataset.lockAction===action&&box.dataset.lockKey===input.dataset.lockKey)?.focus({preventScroll:true});
+      });
+      root.addEventListener('click',event=>{
+        const button=event.target.closest('[data-grant-more-locks],[data-grant-read-lock]'),entry=getEntry();
+        if(button&&entry&&!entry.saving&&!entry.readOnly&&entry.loaded!==false)loadLocks(entry,Number(button.dataset.grantReadLock)||null,button.hasAttribute('data-grant-more-locks'));
+      });
       root.addEventListener('toggle',event=>{
         const node=event.target;
         if (node.matches('[data-permission-group]')) {
@@ -3808,9 +3915,9 @@
       const button=event.target.closest('button');if(!button)return;
       const entry=permissionEntry(),request=agentRequest;
       if (!entry||entry.saving||((entry.readOnly||!entry.loaded)&&button.id!=='permission-reset')) return;
-      if (button.id==='permission-revoke') entry.groups=permissionGroups();
+      if (button.id==='permission-revoke') Object.assign(entry,permissionSelection());
       else if (button.id==='permission-reset') {
-        entry.groups=permissionGroups(entry.baseline);entry.conflict=false;entry.error=null;entry.loaded=false;entry.generation++;renderPermissionEditor();await loadPermissions(entry.id,request);return;
+        Object.assign(entry,permissionSelection(entry.baseline));entry.conflict=false;entry.error=null;entry.loaded=false;entry.generation++;renderPermissionEditor();await loadPermissions(entry.id,request);return;
       } else if (button.id==='permission-save') {
         if(entry.conflict||entry.loading||!permissionDirty(entry))return;
         let grants;try{grants=permissionValue(entry);}catch(error){entry.error=error.message;permissionControls();return;}
@@ -3818,16 +3925,17 @@
         entry.saving=true;permissionControls();
         try {
           const result=await api(path,{method:'PUT',body:JSON.stringify({version,grants})});
-          savedPermissions(entry,result.grants||grants);entry.version=result.version??version;entry.error=null;entry.conflict=false;entry.generation++;
+          if(typeof result.version!=='string'||(!result.result_truncated&&!Array.isArray(result.grants)))throw new Error('Incomplete save receipt. Reload permissions to check the saved grants.');
+          savedPermissions(entry,result.result_truncated?grants:result.grants);entry.version=result.version;entry.error=null;entry.conflict=false;entry.generation++;
         } catch(error) {entry.error=error.status===409?'Permissions changed or this agent is no longer eligible. Discard changes to load the saved permissions.':error.message;if(error.status===409)entry.conflict=true;}
         finally {entry.saving=false;if(entry.project===state.selectedProject&&entry.id===selectedAgent&&$('#agent-dialog').open)renderPermissionEditor();}
         return;
       } else return;
       entry.error=null;entry.generation++;renderPermissionEditor();
     });
-    const launchPermissions={id:null,project:null,groups:permissionGroups(),generation:0};
+    const launchPermissions={id:null,project:null,...permissionSelection(),generation:0};
     function launchPermissionControls() {
-      const count=launchPermissions.groups.reduce((n,group)=>n+Object.keys(group.actions).length,0);
+      const count=lockGrantCount(launchPermissions)+launchPermissions.groups.reduce((n,group)=>n+Object.keys(group.actions).length,0);
       setText($('#launch-permission-count'),count?`· ${count} grant${count===1?'':'s'}`:'· none');
       let invalid='';try {permissionValue(launchPermissions);} catch(error) {invalid=error.message;}
       setText($('#launch-permission-status'),invalid);
@@ -4088,7 +4196,12 @@
       }
     }
 
-    $('#agent-dialog').addEventListener('close', () => { if (!$('#agent-dialog').open) { selectedAgent = null; agentRequest++; } });
+    $('#agent-dialog').addEventListener('close', () => {
+      if ($('#agent-dialog').open) return;
+      const entry=permissionDrafts.get(localKey(selectedAgent));
+      if(entry)entry.lockGrants={...entry.lockGrants,open:false,items:[],page:null,loading:false,error:''};
+      selectedAgent=null;agentRequest++;
+    });
     $('#agent-dialog').addEventListener('keydown',event=>{if(event.key==='Enter'&&event.target.matches('input:not([type=checkbox])'))event.preventDefault();});
     document.addEventListener('close', event => {
       const feedback = $('#toast');
@@ -5140,7 +5253,7 @@
           const project=state.selectedProject,agent=await record(projectPath(`/agents/${id}`,project));
           if (project!==state.selectedProject||!action.isConnected) return;
           $('#launch-project-select').innerHTML=projectOptions(agent.project);
-          launchPermissions.groups=permissionGroups();launchPermissions.generation++;clearContent($('#launch-permission-rules'));
+          Object.assign(launchPermissions,permissionSelection());launchPermissions.generation++;clearContent($('#launch-permission-rules'));
           const dialog = $('#launch-dialog'); openDialog(dialog);
           const session = dialog._session; await setLaunchProject();
           if (!dialog.open || dialog._session !== session) return;
@@ -5318,8 +5431,8 @@
       syncLaunchHold();
       const project=$('#launch-project-select').value;
       if(launchPermissions.project!==project) {
-        if(launchPermissions.groups.some(group=>Object.keys(group.actions).length||group.targets))toast('Delegated controls cleared for the new project.');
-        launchPermissions.project=project;launchPermissions.groups=permissionGroups();launchPermissions.generation++;clearContent($('#launch-permission-rules'));
+        if(lockGrantCount(launchPermissions)||launchPermissions.groups.some(group=>Object.keys(group.actions).length||group.targets))toast('Delegated controls cleared for the new project.');
+        launchPermissions.project=project;Object.assign(launchPermissions,permissionSelection());launchPermissions.generation++;clearContent($('#launch-permission-rules'));
       }
       renderLaunchPermissions();
       let p = state.projects.find(x => x.id === $('#launch-project-select').value);
@@ -5473,7 +5586,7 @@
           if (!submission.current() || !/confirm|hard limit/i.test(error.message) || !confirm(`${error.message}\n\nLaunch anyway?`)) throw error;
           result = await mutate('/agents', {...data, force: true});
         }
-        if (submission.current()) { $('#launch-dialog').close(); form.reset(); launchPermissions.groups=permissionGroups();launchPermissions.generation++;clearContent($('#launch-permission-rules'));renderLaunchPermissions();$('#launch-permissions').open=false;setLaunchChoices(); }
+        if (submission.current()) { $('#launch-dialog').close(); form.reset(); Object.assign(launchPermissions,permissionSelection());launchPermissions.generation++;clearContent($('#launch-permission-rules'));renderLaunchPermissions();$('#launch-permissions').open=false;setLaunchChoices(); }
         toast(result.result_truncated ? 'Agent launched. See the completed-action result below.' : ['Agent launched', ...(result.warnings || [])].join('\n'));
       } catch (error) { toast(error.message, true); }
       finally { if (button && submission.latest()) button.disabled = false; }

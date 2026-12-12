@@ -1682,28 +1682,33 @@ impl St {
         project: i64,
         name: &str,
         enabled: bool,
-        by: &str,
+        caller: Option<i64>,
     ) -> R<bool> {
         let changed = self.atomic(|st| {
+            if let Some(id) = caller {
+                controls::check_lock(st, id, project, name, enabled)?;
+            }
+            let by = who(caller.unwrap_or(0));
             let lease = App::lock_row(st, project, name)?;
             let disabled = !enabled;
             if lease.disabled == disabled {
                 return Ok(false);
             }
-            st.db.execute(
-                "INSERT INTO lock_controls(project,name,disabled,generation) VALUES(?1,?2,?3,1)
-                 ON CONFLICT(project,name) DO UPDATE SET disabled=excluded.disabled,generation=generation+1",
-                params![project,name,disabled],
-            )?;
             let action = if enabled { "enabled" } else { "disabled" };
             st.db.execute(
                 "INSERT INTO events(project,at,kind,actor,agent,lock,details) VALUES(?1,?2,?3,?4,?5,?6,?7)",
-                params![project,now(),format!("lock.{action}"),by,lease.holder,name,json!({"available":enabled && lease.holder.is_none()}).to_string()],
+                params![project,now(),format!("lock.{action}"),by,lease.holder,name,json!({"global":false,"available":enabled && lease.holder.is_none()}).to_string()],
+            )?;
+            // The toggle event ID both invalidates older queue tickets and identifies the actor.
+            st.db.execute(
+                "INSERT INTO lock_controls(project,name,disabled,generation) VALUES(?1,?2,?3,?4)
+                 ON CONFLICT(project,name) DO UPDATE SET disabled=excluded.disabled,generation=excluded.generation",
+                params![project,name,disabled,st.db.last_insert_rowid()],
             )?;
             if !enabled && let Some(holder) = lease.holder {
                 st.notice(holder, &format!("Lock `{name}` was disabled. Finish using it and release it. Your current lease still expires and cannot be renewed while disabled."))?;
             }
-            st.log(Some(project), by, &format!("{action} lock {name}"))?;
+            st.log(Some(project), &by, &format!("{action} lock {name}"))?;
             Ok(true)
         })?;
         if changed && !enabled {
@@ -5291,10 +5296,16 @@ impl App {
             })
     }
 
-    pub fn set_lock_enabled(&self, project: i64, name: &str, enabled: bool, by: &str) -> R<bool> {
+    pub fn set_lock_enabled(
+        &self,
+        project: i64,
+        name: &str,
+        enabled: bool,
+        caller: Option<i64>,
+    ) -> R<bool> {
         let changed = self
             .lock()
-            .set_local_lock_enabled(project, name, enabled, by)?;
+            .set_local_lock_enabled(project, name, enabled, caller)?;
         if changed {
             self.cv.notify_all();
         }
@@ -6893,7 +6904,10 @@ impl App {
 
     fn lock_sql() -> &'static str {
         "SELECT l.rowid id,l.project,l.name,l.about,l.holder,a.name holder_name,a.state holder_state,
-         l.acquired_at,l.expires_at,coalesce(c.disabled,0) disabled FROM locks l LEFT JOIN agents a ON a.id=l.holder LEFT JOIN lock_controls c ON c.project=l.project AND c.name=l.name"
+         l.acquired_at,l.expires_at,coalesce(c.disabled,0) disabled,d.actor disabled_by,d.at disabled_at
+         FROM locks l LEFT JOIN agents a ON a.id=l.holder LEFT JOIN lock_controls c ON c.project=l.project AND c.name=l.name
+         LEFT JOIN events d ON c.disabled=1 AND d.id=c.generation AND d.project=l.project AND d.lock=l.name
+            AND d.kind='lock.disabled' AND json_extract(d.details,'$.global')=0"
     }
 
     fn attach_queue(st: &St, item: &mut Value) {
@@ -8554,8 +8568,8 @@ mod tests {
             assert!(Instant::now() < deadline, "acquisition did not queue");
             std::thread::sleep(Duration::from_millis(5));
         }
-        assert!(app.set_lock_enabled(1, "device", false, "user").unwrap());
-        assert!(!app.set_lock_enabled(1, "device", false, "user").unwrap());
+        assert!(app.set_lock_enabled(1, "device", false, None).unwrap());
+        assert!(!app.set_lock_enabled(1, "device", false, None).unwrap());
         assert_eq!(lock(&app.lock(), "device"), original);
         let view = app
             .lock_view(LockLookup::Name("device".into()), Some(1))
@@ -8580,7 +8594,7 @@ mod tests {
         .unwrap();
         assert_eq!(notices.len(), 1);
         assert!(notices[0]["text"].as_str().unwrap().contains("disabled"));
-        assert!(app.set_lock_enabled(1, "device", true, "user").unwrap());
+        assert!(app.set_lock_enabled(1, "device", true, None).unwrap());
         app.release(1, "device").unwrap();
         let error = waiter.join().unwrap().unwrap_err();
         assert_eq!(error.0, 409);
@@ -8608,10 +8622,8 @@ mod tests {
         // Model all three operations beating the sleeping request to the mutex.
         {
             let mut st = app.lock();
-            st.set_local_lock_enabled(1, "device", false, "user")
-                .unwrap();
-            st.set_local_lock_enabled(1, "device", true, "user")
-                .unwrap();
+            st.set_local_lock_enabled(1, "device", false, None).unwrap();
+            st.set_local_lock_enabled(1, "device", true, None).unwrap();
             st.release_lock(1, "device", None).unwrap();
             st.queues.insert(key.clone(), vec![2]); // a fresh request by the same agent
         }
@@ -8643,12 +8655,12 @@ mod tests {
         assert!(available());
         for expire in [false, true] {
             app.acquire(1, "device", 0, None).unwrap();
-            app.set_lock_enabled(1, "device", false, "user").unwrap();
+            app.set_lock_enabled(1, "device", false, None).unwrap();
             assert!(!available());
-            app.set_lock_enabled(1, "device", true, "user").unwrap();
+            app.set_lock_enabled(1, "device", true, None).unwrap();
             assert_eq!(last_event(), json!({"kind":"lock.enabled","available":0}));
             assert!(!available());
-            app.set_lock_enabled(1, "device", false, "user").unwrap();
+            app.set_lock_enabled(1, "device", false, None).unwrap();
             if expire {
                 app.lock()
                     .db
@@ -8661,7 +8673,7 @@ mod tests {
                 assert_eq!(last_event(), json!({"kind":"lock.released","available":0}));
             }
             assert!(!available());
-            app.set_lock_enabled(1, "device", true, "user").unwrap();
+            app.set_lock_enabled(1, "device", true, None).unwrap();
             assert!(available());
             assert_eq!(last_event(), json!({"kind":"lock.enabled","available":1}));
         }
@@ -8678,9 +8690,7 @@ mod tests {
             BEGIN SELECT RAISE(ABORT,'switch rejected'); END;",
             )
             .unwrap();
-        let error = app
-            .set_lock_enabled(1, "device", false, "user")
-            .unwrap_err();
+        let error = app.set_lock_enabled(1, "device", false, None).unwrap_err();
         assert_eq!(error.0, 500);
         let st = app.lock();
         assert!(!App::lock_row(&st, 1, "device").unwrap().disabled);
@@ -15102,7 +15112,7 @@ mod tests {
     #[test]
     fn launch_grants_are_committed_before_starting_and_invalid_rules_roll_back() {
         let app = waiting_client_app();
-        let rule = PermissionGrant {
+        let rule = controls::LifecycleGrant {
             action: "close".into(),
             scope: "launched".into(),
             agents: None,
@@ -15124,7 +15134,7 @@ mod tests {
         }
         let mut invalid_state = rule.clone();
         invalid_state.states = vec!["replaced".into()];
-        let invalid_targets = [2, 3, 999].map(|target| PermissionGrant {
+        let invalid_targets = [2, 3, 999].map(|target| controls::LifecycleGrant {
             scope: "selected".into(),
             agents: Some(vec![target]),
             ..rule.clone()
@@ -15136,7 +15146,7 @@ mod tests {
                     None,
                     Some(1),
                     replacement_request(),
-                    Some(vec![invalid])
+                    Some(vec![PermissionGrant::Lifecycle(invalid)])
                 )
                 .is_err()
             );
@@ -15153,7 +15163,7 @@ mod tests {
                 None,
                 Some(1),
                 replacement_request(),
-                Some(vec![rule.clone()]),
+                Some(vec![PermissionGrant::Lifecycle(rule.clone())]),
             )
             .unwrap();
         assert_eq!(app.permissions(id, None).unwrap()["grants"], json!([rule]));

@@ -193,7 +193,7 @@ test('new owner workflows reject invalid inputs without changing state, maintena
   const duplicate=await cli(scoped(['--json','launch','--task','Synthetic task','--grants-file','-']),{input:'[{"action":"close","action":"pause","scope":"project","states":["idle"]}]'});
   assert.notEqual(duplicate.code,0);assert.match(JSON.parse(duplicate.stderr).error,/duplicate/);
   const noTask=await cli(scoped(['launch','--grants-file','-']),{input:'[]'});assert.notEqual(noTask.code,0);assert.match(noTask.stderr,/--task/);
-  const grants=[{action:'close',scope:'launched',states:['idle']}];
+  const grants=[{action:'close',scope:'launched',states:['idle']},{action:'lock-enable',scope:'project'}];
   // Missing provider binary intentionally fails startup, leaving the committed identity/grants visible.
   const launch=await cli(scoped(['--json','launch','--task','Synthetic task','--grants-file','-']),{input:JSON.stringify(grants)});
   assert.notEqual(launch.code,0);

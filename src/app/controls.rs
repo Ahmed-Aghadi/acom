@@ -12,12 +12,39 @@ const ACTIONS: [&str; 4] = ["pause", "resume", "close", "reopen"];
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct PermissionGrant {
+pub struct LifecycleGrant {
     pub action: String,
     pub scope: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agents: Option<Vec<i64>>,
     pub states: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum LockAction {
+    #[serde(rename = "lock-disable")]
+    Disable,
+    #[serde(rename = "lock-enable")]
+    Enable,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "scope", rename_all = "lowercase", deny_unknown_fields)]
+pub enum LockGrant {
+    Project {
+        action: LockAction,
+    },
+    Selected {
+        action: LockAction,
+        locks: Vec<String>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum PermissionGrant {
+    Lifecycle(LifecycleGrant),
+    Lock(LockGrant),
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -98,7 +125,35 @@ fn normalize_rules(
     if rules.len() > 64 {
         return Err(bad("at most 64 grants are allowed"));
     }
-    for rule in &mut rules {
+    let mut lock_actions = std::collections::BTreeSet::new();
+    for grant in &mut rules {
+        let rule = match grant {
+            PermissionGrant::Lifecycle(rule) => rule,
+            PermissionGrant::Lock(grant) => {
+                let action = match grant {
+                    LockGrant::Project { action } => action,
+                    LockGrant::Selected { action, locks } => {
+                        if locks.is_empty() || locks.len() > 200 {
+                            return Err(bad("select 1–200 project locks"));
+                        }
+                        locks.sort();
+                        locks.dedup();
+                        let mut lookup =
+                            db.prepare("SELECT 1 FROM locks WHERE project=?1 AND name=?2")?;
+                        for name in locks {
+                            if !lookup.exists(params![project, name.as_str()])? {
+                                return Err(not_found(format!("no project lock {name:?}")));
+                            }
+                        }
+                        action
+                    }
+                };
+                if !lock_actions.insert(*action) {
+                    return Err(bad("choose one scope per lock action"));
+                }
+                continue;
+            }
+        };
         if !ACTIONS.contains(&rule.action.as_str()) {
             return Err(bad("unknown permission action"));
         }
@@ -131,6 +186,13 @@ fn normalize_rules(
     }
     rules.sort_by_cached_key(|rule| json!(rule).to_string());
     rules.dedup();
+    if serde_json::to_vec(&rules)
+        .map_err(|e| bad(e.to_string()))?
+        .len()
+        > 524288
+    {
+        return Err(bad("permissions exceed 512 KiB"));
+    }
     Ok(rules)
 }
 
@@ -282,7 +344,10 @@ pub(super) fn check(st: &St, guard: Option<&ControlGuard>, target: i64, action: 
     }
     if guard.agent != 0 {
         let mut permitted = false;
-        for grant in grants(st, guard.agent)? {
+        for rule in grants(st, guard.agent)? {
+            let PermissionGrant::Lifecycle(grant) = rule else {
+                continue;
+            };
             if grant.action != action || !grant.states.contains(&a.state) {
                 continue;
             }
@@ -306,6 +371,40 @@ pub(super) fn check(st: &St, guard: Option<&ControlGuard>, target: i64, action: 
                 ),
             ));
         }
+    }
+    Ok(())
+}
+
+pub(super) fn check_lock(st: &St, caller: i64, project: i64, name: &str, enabled: bool) -> R<()> {
+    let agent = st.agent(caller)?;
+    if agent.project != project
+        || agent.state != "working"
+        || st.stopping_agents.contains(&caller)
+        || st.procs.get(&caller).is_some_and(|p| p.stopping)
+    {
+        return Err(Fail(
+            403,
+            "lock control requires a working caller in this project".into(),
+        ));
+    }
+    let operation = if enabled {
+        LockAction::Enable
+    } else {
+        LockAction::Disable
+    };
+    let allowed = grants(st, caller)?.iter().any(|grant| match grant {
+        PermissionGrant::Lock(LockGrant::Project { action }) => *action == operation,
+        PermissionGrant::Lock(LockGrant::Selected { action, locks }) => {
+            *action == operation && locks.iter().any(|lock| lock == name)
+        }
+        PermissionGrant::Lifecycle(_) => false,
+    });
+    if !allowed {
+        let action = if enabled { "enable" } else { "disable" };
+        return Err(Fail(
+            403,
+            format!("no grant to {action} project lock {name:?}"),
+        ));
     }
     Ok(())
 }
@@ -611,12 +710,12 @@ mod tests {
         targets: Option<Vec<i64>>,
         states: &[&str],
     ) -> PermissionGrant {
-        PermissionGrant {
+        PermissionGrant::Lifecycle(LifecycleGrant {
             action: action.into(),
             scope: scope.into(),
             agents: targets,
             states: states.iter().map(|s| (*s).into()).collect(),
-        }
+        })
     }
 
     fn request(action: &str, targets: Value) -> ControlRequest {
@@ -660,7 +759,7 @@ mod tests {
             .unwrap();
         validate_archive(&st.db).unwrap();
         assert!(grants(&st, 1).unwrap().is_empty());
-        assert_eq!(grants(&st, 6).unwrap()[0].agents, Some(vec![2]));
+        assert_eq!(json!(grants(&st, 6).unwrap())[0]["agents"], json!([2]));
     }
 
     #[test]
@@ -694,6 +793,39 @@ mod tests {
                 "INSERT INTO control_lineage(agent,ancestor) VALUES(1,1)",
                 [],
             )
+            .unwrap();
+        assert!(validate_archive(&st.db).is_err());
+    }
+
+    #[test]
+    fn only_the_committed_successor_inherits_project_lock_grants() {
+        let app = fixture();
+        app.new_lock(1, "Device", "Reusable resource").unwrap();
+        let grants = serde_json::from_value(
+            json!([{"action":"lock-disable","scope":"selected","locks":["Device"]}]),
+        )
+        .unwrap();
+        app.set_permissions(1, grants, "user").unwrap();
+        let st = app.lock();
+        add(&st, 6, 1);
+        add(&st, 7, 1);
+        st.db
+            .execute("UPDATE agents SET state='working' WHERE id IN (6,7)", [])
+            .unwrap();
+        assert!(check_lock(&st, 6, 1, "Device", false).is_err());
+        inherit(&st, 1, 7).unwrap();
+        st.db
+            .execute("UPDATE agents SET state='replaced' WHERE id=1", [])
+            .unwrap();
+        validate_archive(&st.db).unwrap();
+        check_lock(&st, 7, 1, "Device", false).unwrap();
+        assert!(check_lock(&st, 7, 1, "Device", true).is_err());
+        assert!(check_lock(&st, 7, 2, "Device", false).is_err());
+        for id in [1, 6] {
+            assert!(check_lock(&st, id, 1, "Device", false).is_err());
+        }
+        st.db
+            .execute("DELETE FROM locks WHERE name='Device'", [])
             .unwrap();
         assert!(validate_archive(&st.db).is_err());
     }

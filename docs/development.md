@@ -138,7 +138,7 @@ Set `ACOM_BINARY` to an isolated binary when developing beside a running server.
 
 ## Proposal for agents to delegate lifecycle controls
 
-Today only the owner assigns lifecycle grants. This proposal would let an owner authorize an agent to issue grants within one project. [Current lifecycle controls](../SPEC.md#delegated-lifecycle-controls)
+Today only the owner assigns grants. This proposal would let an owner authorize an agent to issue lifecycle grants within one project. [Current delegated controls](../SPEC.md#delegated-controls)
 
 - **Issuing authority.** Keep delegation off by default. The owner could allow an agent to use a control, grant it to others, or both. Define who may receive grants separately from the actions, eligible target states and agents those grants may cover. Allow grants when launching a helper or appointing an existing agent. Receiving a grant should leave an idle agent idle.
 - **Whose workers.** Say whose direct workers a scope covers. For example, the owner could let Launcher grant Coordinator permission to pause *Coordinator’s* idle workers, including future ones. Coordinator could pass that scope to a deputy while keeping it anchored to Coordinator. Switching the scope to the deputy’s own workers would require explicit authority. The owner could also let Launcher grant Coordinator permission to pause *Launcher*. The agent executing a control still cannot target itself.

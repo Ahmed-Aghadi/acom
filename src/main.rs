@@ -126,7 +126,7 @@ Agent commands (your ID comes from ACOM_ID; they act on your project):
   status <text>                           Set your status text
   group <name>                            Put yourself in a group
   done                                    Mark your task finished, then end your turn
-  permissions [ID]                       Inspect delegated lifecycle permissions (default: yourself)
+  permissions [ID]                       Inspect delegated agent and lock permissions (default: yourself)
   control pause|resume|close|reopen --agents IDs|all|launched [--if-state STATES]
                                           Apply owner-granted controls without waking agents to ask them
   wait [--timeout duration | --ack ID] [--idle] [watch flags]
@@ -174,6 +174,7 @@ Agent commands (your ID comes from ACOM_ID; they act on your project):
   lock acquire <name> [--global] [--wait <dur>] [--ttl <dur>]
                                           TTL defaults to the applicable maximum; larger TTLs fail
   lock release <name> [--global]
+  lock disable|enable <name>              With a matching project lock grant (see permissions)
 
 User commands (they act on the project the current folder is in):
   serve [--port N] [--hold]               Run the server; --hold blocks agent starts across projects
@@ -221,7 +222,7 @@ User commands (they act on the project the current folder is in):
   lock new <name> --global [--projects all|UUID,...] --about <text> [--max-ttl <dur>]
                                           Create a cross-project lock
   lock access <name> --projects all|UUID,...   Set which projects can use a global lock
-  lock disable|enable <name> [--global]   Block or allow new acquisitions and renewals
+  lock disable|enable <name> [--global]   Manage availability; global changes are owner-only
   lock free <name> [--global]             Release a lock whoever holds it
 
 Selectors: active, working, idle, paused, done, closed, crashed, replaced, group:<name>.
@@ -1573,7 +1574,7 @@ enum Cmd {
         #[arg(long, value_parser = clap::value_parser!(i64).range(0..))]
         through: Option<i64>,
     },
-    /// Inspect the owner-assigned lifecycle grants for an agent.
+    /// Inspect the agent's owner-assigned lifecycle and project lock grants.
     #[command(args_conflicts_with_subcommands = true)]
     Permissions {
         #[command(subcommand)]
@@ -4181,15 +4182,22 @@ fn main() {
                 }
             }
             LockCmd::Disable { ref name, global } | LockCmd::Enable { ref name, global } => {
-                if my_id().is_some() {
-                    die("only the project owner can disable or enable a lock");
-                }
                 let disabled = matches!(cmd, LockCmd::Disable { .. });
                 let action = if disabled { "disable" } else { "enable" };
-                let result = post(
-                    &format!("/locks/{action}"),
-                    json!({"name":name,"global":global}),
-                );
+                let result = if let Some(caller) = my_id() {
+                    if global {
+                        die("only the owner can disable or enable a global lock");
+                    }
+                    post(
+                        &format!("/agents/{caller}/locks/{action}"),
+                        json!({"name":name}),
+                    )
+                } else {
+                    post(
+                        &format!("/locks/{action}"),
+                        json!({"name":name,"global":global}),
+                    )
+                };
                 let Some(changed) = result["changed"]
                     .as_bool()
                     .filter(|_| result["disabled"].as_bool() == Some(disabled))

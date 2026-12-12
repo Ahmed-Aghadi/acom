@@ -22,7 +22,7 @@ The audit approach was inspired by [Find implicit state machines](https://kevin-
 | Notification delivery | Pending sources → immutable receipt → acknowledged receipt | `take_turn_updates`, wait/hook delivery paths, `update_deliveries`. Issued receipts survive retries; truncated sources must remain pending. |
 | Deferred/persistent watches | Active → resolved/canceled; persistent cursor → queued updates → delivered | [subscriptions.rs](../src/app/subscriptions.rs): registration, `process`, `enqueue`, `take`. Once-only waits resolve once, while persistent subscriptions retain later crossings. Events cannot override paused/finished lifecycle states. |
 | Shared-event replay | Account/configuration journal → project cursor and local effects | [accounts.rs](../src/app/accounts.rs). Advance cursors with local effects atomically; bounded catch-up barriers prevent creating agents against stale rules. |
-| Delegated authority | Versioned grants → checked action → audited result; replacement transfers authority | [controls.rs](../src/app/controls.rs). Recheck grants, target state and caller turn at mutation, including after blocking work. |
+| Delegated authority | Versioned grants → checked action → audited result; replacement transfers authority | [controls.rs](../src/app/controls.rs). Recheck grants, target state and caller turn at mutation, including after blocking work. Project lock toggles check the action and lock scope in the transaction recording the change. |
 
 ## Usage, storage and settings
 

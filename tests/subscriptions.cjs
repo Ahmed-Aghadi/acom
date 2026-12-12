@@ -915,6 +915,72 @@ test('lock reads accept exact names and global holder labels follow project name
   assert.equal(await label(),other.name);
 }));
 
+test('delegated lock actions respect scope, revocation and the recorded actor',async()=>fixture(async({cli,api,db,project,other,start,stop})=>{
+  const name="Build device", second="Other lock", id=1;
+  const grantPath='/agents/1/permissions';
+  const grant=async rules=>{
+    const {version}=await api('GET',grantPath);
+    await api('PUT',grantPath,{version,grants:rules});
+  };
+  const command=async(args,caller,ok=true)=>{
+    const result=await cli(['--json',...args],caller);
+    assert.equal(result.status===0,ok,result.stderr||result.stdout);
+    if(ok)return JSON.parse(result.stdout);
+  };
+  const lock=()=>api('GET','/locks/by-name?name='+encodeURIComponent(name));
+  const changes=()=>db(c=>c.prepare("SELECT actor, at, kind FROM events WHERE lock=? AND kind IN ('lock.disabled','lock.enabled') ORDER BY id").all(name));
+  for(const resource of [name,second])await api('POST','/locks',{project:project.id,name:resource,about:'Test'});
+  await api('POST','/locks',{project:project.id,name,about:'Shared',global:true});
+  await api('POST','/p/'+other.id+'/locks',{name,about:'Other project'});
+  db(c=>c.exec('UPDATE agents SET id=1 WHERE id=8'),other.id);
+  await command(['lock','acquire',name],2);
+  await command(['lock','disable',name],id,false);
+  const selected={action:'lock-disable',scope:'selected',locks:[name]};
+  const all={action:'lock-enable',scope:'project'};
+  await grant([selected,all]);
+  for(const invalid of [
+    {...selected,locks:[]},{...selected,locks:['missing']},{...selected,states:['working']},
+    {...all,locks:null},{...all,agents:[1]},{...selected,scope:'launched'},[selected,{...selected,scope:'project',locks:undefined}]
+  ]) {
+    const {version}=await api('GET',grantPath);
+    await api('PUT',grantPath,{version,grants:Array.isArray(invalid)?invalid:[invalid]},[400,404]);
+    assert.equal((await api('GET',grantPath)).version,version);
+  }
+  await command(['lock','disable',second],id,false);
+  await command(['lock','disable',name,'--global'],id,false);
+  const endpoint='/agents/1/locks/disable';
+  await api('POST',endpoint,{name,global:true},400);
+  await api('POST',endpoint,{name,project:other.id},400);
+  await api('POST','/p/'+other.id+endpoint,{name},403);
+  assert.deepEqual(changes(),[]);
+  assert.deepEqual(await command(['lock','disable',name],id),{changed:true,disabled:true});
+  const disabled=await lock();
+  assert.equal(disabled.disabled_by,'agent 1');assert.ok(disabled.disabled_at>0);assert.equal(disabled.holder,2);
+  assert.deepEqual(await command(['lock','disable',name],id),{changed:false,disabled:true});
+  assert.equal(changes().length,1);
+  assert.deepEqual(await command(['lock','enable',name],id),{changed:true,disabled:false});
+  assert.equal((await lock()).disabled_by,null);
+  assert.deepEqual(changes().map(row=>row.actor),['agent 1','agent 1']);
+  assert.equal(changes()[0].at,disabled.disabled_at);
+  await grant([{action:'lock-disable',scope:'project'}]);
+  await api('POST','/locks',{project:project.id,name:'Future lock',about:'Created after the grant'});
+  await command(['lock','disable','Future lock'],id);
+  await command(['lock','enable','Future lock'],id,false);
+  await command(['lock','disable',name],id);
+  const beforeRestart=await lock();
+  await stop();await start();
+  assert.equal((await lock()).disabled_by,'agent 1');
+  assert.equal((await lock()).disabled_at,beforeRestart.disabled_at);
+  await command(['lock','disable',second],id,false);
+  await grant([]);
+  db(c=>c.exec("UPDATE agents SET state='working' WHERE id=1"));
+  await command(['lock','disable',name],id,false);
+  await command(['lock','enable',name]);
+  await command(['lock','disable',name]);
+  assert.equal((await lock()).disabled_by,'user');
+  assert.equal((await api('GET',`/p/${project.id}/global-locks/by-name?name=`+encodeURIComponent(name))).disabled,false);
+}));
+
 test('disabled project and shared locks preserve watches until an enabled lock becomes free', async () => fixture(async ({cli, api, project, other}) => {
   const name = 'maintenance device';
   const run = async (args, agent) => {
