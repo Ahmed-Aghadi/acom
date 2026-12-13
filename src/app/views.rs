@@ -1248,8 +1248,19 @@ impl App {
             st.stopping_agents.contains(&id) || st.procs.get(&id).is_some_and(|p| p.stopping)
         );
         a["replacement_request"]=json!(rows(&st.db,"SELECT json_extract(request,'$.harness') harness,json_extract(request,'$.model') model,blocked FROM agent_handoffs WHERE agent_id=?1",[id])?.pop());
-        a["replacement_start"]=json!(rows(&st.db,"SELECT predecessor,attempted,CASE WHEN attempted=1 THEN coalesce(blocked,'Startup attempt interrupted; waiting to record failure') ELSE blocked END blocked FROM agent_starts WHERE agent_id=?1 AND predecessor>0",[id])?.pop());
-        a["initial_start"]=json!(rows(&st.db,"SELECT attempted,CASE WHEN attempted=1 THEN coalesce(blocked,'Startup attempt interrupted; waiting to record failure') ELSE blocked END blocked FROM agent_starts WHERE agent_id=?1 AND predecessor<=0",[id])?.pop());
+        let start = rows(&st.db, "SELECT predecessor,attempted,
+            CASE WHEN attempted=1 THEN coalesce(blocked,'Startup attempt interrupted. Waiting to record failure')
+            ELSE blocked END blocked FROM agent_starts WHERE agent_id=?1", [id])?.pop();
+        a["replacement_start"] = Value::Null;
+        if let Some(mut start) = start {
+            if start["predecessor"].as_i64().is_some_and(|id| id > 0) {
+                a["replacement_start"] = start;
+            } else {
+                start.as_object_mut().unwrap().remove("predecessor");
+                a["initial_start"] = start;
+                a["initial_start_pending"] = json!(true);
+            }
+        }
         a["replacement"]=json!(rows(&st.db,"SELECT json_extract(details,'$.replacement') id FROM events WHERE agent=?1 AND kind='agent.replaced' ORDER BY id DESC LIMIT 1",[id])?.pop().map(|v|v["id"].clone()));
         a["replacement_pending"] = json!(!a["replacement_request"].is_null());
         a["replacement_start_pending"] = json!(!a["replacement_start"].is_null());

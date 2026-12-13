@@ -2995,6 +2995,15 @@ fn print_agent(a: &Value) {
             println!("Replacement waiting: {why}");
         }
     }
+    if let Some(initial) = a["initial_start"].as_object() {
+        println!(
+            "First launch pending. {}",
+            initial
+                .get("blocked")
+                .and_then(|reason| reason.as_str())
+                .unwrap_or("Check the next status update.")
+        );
+    }
     if let Some(predecessor) = a["replacement_start"]["predecessor"].as_i64() {
         println!("Replacement of agent {predecessor}: waiting for first startup");
         if let Some(why) = a["replacement_start"]["blocked"].as_str() {

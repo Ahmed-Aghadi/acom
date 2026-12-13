@@ -4562,6 +4562,8 @@ test('agent details prioritize task and attention with direct investigation dest
   assert.equal(await page.locator('#agent-dialog').isVisible(),false);
   assert.equal(await page.locator('#page-issues').evaluate(node=>node.classList.contains('active')),true);
   assert.equal(await page.locator('#page-issues').evaluate(node=>node===document.activeElement),true);
+  assert.equal(await page.locator('#page-issues select').inputValue(),projectId(1));
+  assert.equal(await page.locator('#page-issues input[aria-label="Agent ID"]').inputValue(),'1');
 }));
 
 for(const theme of ['light','dark'])for(const width of [1440,390,320])test(`agent detail overview stays usable at ${width}px in ${theme} theme`,async()=>fixture(async(page,data)=>{
@@ -5757,6 +5759,21 @@ test('Overview exposes a pending replacement, preserves selected text and perman
   assert.match(await page.locator('#agent-title').textContent(),/New owner/);
   assert.match(await page.locator('#agent-details').textContent(),/replacement waiting.*Predecessor agent #1.*Target capacity still full/s);
   assert.equal(data.requests.length,0);
+}));
+
+test('a pending regular launch is visible in the roster and detail without replacement language',async()=>fixture(async(page,data)=>{
+  data.agents=[{id:2,project:projectId(1),name:'Initial worker',state:'idle',harness:'codex',model:'gpt-6.1-sol',effort:'medium',initial_start:{attempted:1,blocked:'Waiting for failure record'},initial_start_pending:true}];
+  await manualPolling(page);await reloadPage(page);
+  const row=page.locator('[data-agent="2"]');
+  assert.match(await row.textContent(),/First launch.*Waiting for failure record/s);
+  assert.doesNotMatch(await row.textContent(),/replacement/i);
+  await row.locator('[data-action=details]').click();
+  await page.locator('#agent-field-initial_start').waitFor();
+  assert.match(await page.locator('#agent-field-initial_start').textContent(),/Waiting for failure record/);
+  Object.assign(data.agents[0],{initial_start:null,initial_start_pending:false,state:'crashed',problem:'Startup failed'});
+  await page.evaluate(()=>refresh());
+  assert.equal(await page.locator('#agent-field-initial_start').count(),0);
+  assert.doesNotMatch(await row.textContent(),/First launch/);
 }));
 
 test('pending first startup uses replacement-specific suspended actions and allows configuration but not continuation', async () => fixture(async (page,data) => {

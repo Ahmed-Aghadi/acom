@@ -306,7 +306,7 @@
     .agent:hover { background:var(--surface); }
     .agent-name { display:flex; align-items:center; flex-wrap:wrap; gap:4px 8px; margin-bottom:5px; }
     .agent-name > span:first-child { overflow-wrap:anywhere; font-weight:650; font-size:15px; }
-    .agent-name .pill { padding:2px 6px; font-size:11px; font-weight:600; }
+    .agent-name .pill { padding:2px 6px; font-size:12px; font-weight:600; }
     .agent-name .pill::before { content:''; display:block; width:6px; height:6px; border-radius:50%; background:currentColor; flex:none; }
     .agent .meta { font-size:12px; white-space:normal; overflow-wrap:anywhere; }
     .agent-id { color:var(--muted); font:12px/1.5 var(--mono); }
@@ -3104,6 +3104,9 @@
       });
     }
     function replacementSummary(a) {
+      if (a.initial_start || a.initial_start_pending) {
+        return `<div class="meta"><span class="pill waiting">First launch pending</span><div>${esc(a.initial_start?.blocked || 'Check the next status update.')}</div></div>`;
+      }
       if (a.replacement) return `<div class="meta"><button type="button" class="small" data-action="details" data-id="${esc(a.replacement)}">Replacement agent #${esc(a.replacement)}</button></div>`;
       if (a.replacement_start || a.replacement_start_pending) {
         const start = a.replacement_start;
@@ -4124,7 +4127,7 @@
         if (request !== agentRequest || id !== selectedAgent || !$('#agent-dialog').open) return;
         rememberWaiting(a);
         for (const summary of [state.agents.find(item => item.id === id), state.agentBrowser.find(item => item.id === id)]) if (summary?.truncated && a.project === state.selectedProject) {
-          Object.assign(summary, a, {replacement_pending:!!a.replacement_request, replacement_start_pending:!!a.replacement_start,
+          Object.assign(summary, {initial_start:null,initial_start_pending:false}, a, {replacement_pending:!!a.replacement_request, replacement_start_pending:!!a.replacement_start,
             task_preview:a.task?.slice(0,400), problem_preview:a.problem?.slice(0,400), has_problem:!!a.problem,
             model_unavailable:/model.*(not supported|not available|not found)|not supported.*account/i.test(a.problem || '')});
           delete summary.truncated; renderAgents();
@@ -4163,6 +4166,7 @@
         const replacement = a.replacement ?? a.retry?.replacement;
         if (replacement) fields.push({key:'replacement',label:'replacement',content:`<button type="button" class="small" data-action="details" data-id="${esc(replacement)}">Replacement agent #${esc(replacement)}</button>`});
         if (a.replacement_request) fields.push({key:'replacement_request',label:'pending replacement',content:`${esc(a.replacement_request.harness)} / ${esc(a.replacement_request.model)}<br>${a.replacement_request.blocked ? `Waiting: ${esc(a.replacement_request.blocked)}` : 'A new provider session after the current turn exits'}`});
+        if (a.initial_start) fields.push({key:'initial_start',label:'first launch',content:replacementSummary(a)});
         if (a.replacement_start) fields.push({key:'replacement_start',label:'replacement waiting',content:replacementSummary(a)});
         if (a.continuation) fields.push({key:'continuation',label:'pending continuation',content:`${esc(a.continuation.text)}<br>${a.continuation.blocked ? `Waiting: ${esc(a.continuation.blocked)}` : 'One turn after the current turn succeeds'}`});
         updateAgentDetails(fields);
@@ -7395,8 +7399,10 @@
       $('#agent-backups').scrollIntoView({block:'start'});
     });
     $('#agent-jump-issues').addEventListener('click',()=>{
+      const agent=selectedAgent, project=state.selectedProject;
       $('#agent-dialog').close();
       $('[data-page=issues]').click();
+      if (agent && project) issuesView?.showAgent(project, agent);
       $('#page-issues').tabIndex=-1;
       $('#page-issues').focus({preventScroll:true});
     });

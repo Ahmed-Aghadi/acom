@@ -7626,6 +7626,9 @@ fn failed_first_start_failure_save_is_reconciled_after_restart_without_relaunch(
         )
         .unwrap();
     assert_eq!(start, (0, 1));
+    assert_eq!(created["initial_start_pending"], true);
+    assert_eq!(created["initial_start"]["attempted"], 1);
+    assert!(created["replacement_start"].is_null());
     let home = app.home.clone();
     drop(app);
     let app = App::open(home, "http://127.0.0.1:0".into()).unwrap();

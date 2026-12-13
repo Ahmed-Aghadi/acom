@@ -194,6 +194,7 @@ fn stub(item: &Value) -> Value {
         "holder_stopping",
         "disabled",
         "replacement_start_pending",
+        "initial_start_pending",
         "wake_queued_at",
         "is_waiting",
         "has_diagnostics",

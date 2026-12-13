@@ -347,6 +347,17 @@
     document.addEventListener('selectionchange', applyDeferred);
     syncProjects(); renderRows(); renderDetail(); load({ force: true });
     return {
+      showAgent(project, agent) {
+        activeState='open';
+        activeProject=project;
+        activeAgent=String(agent);
+        syncProjects();
+        projectSelect.value=activeProject;
+        agentInput.value=activeAgent;
+        filterError.hidden=true;
+        agentInput.removeAttribute('aria-invalid');
+        filterChanged();
+      },
       refresh() { if (visible()) { syncProjects(); applyDeferred(); load(); } },
       destroy() { destroyed = true; generation++; document.removeEventListener('selectionchange', applyDeferred); root.remove(); },
     };
