@@ -1,0 +1,315 @@
+(() => {
+  'use strict';
+
+  const css = `
+    .acom-issues{min-width:0;color:var(--ink)}
+    .acom-issues *{box-sizing:border-box}
+    .acom-issues button,.acom-issues input,.acom-issues select{font:inherit}
+    .acom-issues button{cursor:pointer;min-height:36px;padding:8px 12px;border:1px solid var(--line);border-radius:8px;background:var(--panel);color:var(--ink)}
+    .acom-issues button:hover:not(:disabled){background:var(--surface);border-color:var(--muted)}
+    .acom-issues button:disabled{cursor:default;opacity:.55}
+    .acom-issues :focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+    .acom-issues .is-head{display:flex;align-items:start;justify-content:space-between;gap:16px;margin-bottom:22px}
+    .acom-issues .is-eyebrow{margin:0 0 4px;color:var(--muted);font-size:12px;font-weight:600;letter-spacing:.06em;text-transform:uppercase}
+    .acom-issues h1{margin:0;font-size:clamp(24px,2.4vw,30px);line-height:1.2;letter-spacing:-.035em}
+    .acom-issues .is-description{max-width:62ch;margin:8px 0 0;color:var(--secondary)}
+    .acom-issues .is-head button{flex:none}
+    .acom-issues .is-tabs{display:flex;gap:6px;flex-wrap:wrap;border-bottom:1px solid var(--line);margin-bottom:18px;padding-bottom:10px}
+    .acom-issues .is-tabs button{border-color:transparent;background:transparent;color:var(--secondary);font-weight:600}
+    .acom-issues .is-tabs button[aria-pressed=true]{background:var(--accent-soft);color:var(--accent)}
+    .acom-issues .is-tabs .is-count{margin-left:6px;font-size:12px;font-weight:500}
+    .acom-issues .is-filters{display:flex;align-items:end;gap:12px;flex-wrap:wrap;margin-bottom:18px}
+    .acom-issues .is-field{display:grid;gap:5px;min-width:0}
+    .acom-issues .is-field>span{font-size:12px;color:var(--muted);font-weight:600}
+    .acom-issues .is-project{flex:1 1 240px;max-width:420px}
+    .acom-issues .is-agent{width:128px}
+    .acom-issues input,.acom-issues select{width:100%;min-height:38px;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--panel);color:var(--ink);min-width:0}
+    .acom-issues select{overflow:hidden;text-overflow:ellipsis}
+    .acom-issues .is-filter-error{color:var(--danger);margin:-10px 0 14px}
+    .acom-issues .is-notice{border:1px solid var(--line);border-radius:9px;padding:10px 13px;margin-bottom:14px;background:var(--surface);color:var(--secondary)}
+    .acom-issues .is-notice[data-error=true]{border-color:var(--danger);color:var(--danger)}
+    .acom-issues .is-layout{display:grid;grid-template-columns:minmax(280px,1fr) minmax(320px,.9fr);gap:18px;align-items:start}
+    .acom-issues .is-list,.acom-issues .is-detail{min-width:0;border:1px solid var(--line);border-radius:12px;background:var(--panel);box-shadow:var(--shadow)}
+    .acom-issues .is-list-head{padding:15px 18px;border-bottom:1px solid var(--line);display:flex;justify-content:space-between;gap:10px;align-items:baseline;color:var(--secondary)}
+    .acom-issues .is-list-head strong{color:var(--ink);font-size:15px}
+    .acom-issues .is-list-head span{font-size:12px}
+    .acom-issues .is-rows{list-style:none;margin:0;padding:0}
+    .acom-issues .is-rows li+li{border-top:1px solid var(--line)}
+    .acom-issues .is-row{display:block;width:100%;padding:15px 18px;border:0;border-radius:0;text-align:left;background:transparent;min-width:0}
+    .acom-issues .is-row:hover:not(:disabled){background:var(--surface);border-color:transparent}
+    .acom-issues .is-row[aria-current=true]{background:var(--accent-soft)}
+    .acom-issues .is-row-top{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+    .acom-issues .is-row-title{font-weight:650;overflow-wrap:anywhere;min-width:0}
+    .acom-issues .is-row-message{display:block;margin-top:5px;color:var(--secondary);overflow-wrap:anywhere}
+    .acom-issues .is-row-meta{display:flex;gap:5px 10px;flex-wrap:wrap;margin-top:8px;color:var(--muted);font-size:12px}
+    .acom-issues .is-severity{display:inline-flex;align-items:center;border-radius:5px;padding:2px 7px;font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.03em}
+    .acom-issues .is-severity[data-severity=error]{color:var(--danger);background:color-mix(in srgb,var(--danger) 12%,transparent)}
+    .acom-issues .is-severity[data-severity=warning]{color:var(--warn);background:color-mix(in srgb,var(--warn) 12%,transparent)}
+    .acom-issues .is-severity[data-severity=info]{color:var(--info);background:color-mix(in srgb,var(--info) 12%,transparent)}
+    .acom-issues .is-empty{padding:36px 20px;text-align:center;color:var(--secondary)}
+    .acom-issues .is-empty strong{display:block;color:var(--ink);font-size:16px;margin-bottom:4px}
+    .acom-issues .is-page{padding:12px 18px;border-top:1px solid var(--line)}
+    .acom-issues .is-detail{padding:20px;position:sticky;top:20px}
+    .acom-issues .is-detail h2{font-size:19px;line-height:1.3;margin:10px 0;overflow-wrap:anywhere}
+    .acom-issues .is-detail h3{font-size:13px;margin:22px 0 6px}
+    .acom-issues .is-detail p{margin:5px 0 0;color:var(--secondary);overflow-wrap:anywhere}
+    .acom-issues .is-detail .is-action{color:var(--ink)}
+    .acom-issues .is-detail dl{display:grid;grid-template-columns:minmax(100px,auto) minmax(0,1fr);gap:7px 16px;margin:12px 0;font-size:13px}
+    .acom-issues .is-detail dt{color:var(--muted)}
+    .acom-issues .is-detail dd{margin:0;overflow-wrap:anywhere}
+    .acom-issues .is-detail-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:20px}
+    .acom-issues .is-primary{background:var(--primary);border-color:var(--primary);color:var(--on-primary)}
+    .acom-issues .is-primary:hover:not(:disabled){background:var(--primary);filter:brightness(.94)}
+    .acom-issues .is-detail-hint{font-size:12px;color:var(--muted);margin-top:12px}
+    @media(max-width:850px){.acom-issues .is-layout{grid-template-columns:minmax(0,1fr)}.acom-issues .is-detail{position:static}}
+    @media(max-width:520px){.acom-issues .is-head{align-items:start}.acom-issues .is-head button{padding:7px 9px}.acom-issues .is-tabs button{padding:7px 9px}.acom-issues .is-filters{gap:9px}.acom-issues .is-project{flex-basis:100%;max-width:none}.acom-issues .is-detail{padding:17px}}
+  `;
+
+  const el = (tag, cls, value) => {
+    const node = document.createElement(tag);
+    if (cls) node.className = cls;
+    if (value != null) node.textContent = String(value);
+    return node;
+  };
+  const stateOf = row => row.resolved_at != null ? 'resolved' : row.acknowledged_at != null ? 'acknowledged' : 'open';
+  const date = seconds => seconds == null ? '—' : new Date(seconds * 1000).toLocaleString();
+  const label = key => key.replaceAll('_', ' ').replace(/\b\w/g, character => character.toUpperCase());
+  const safeDetails = ['revision', 'previous', 'before_revision', 'changes', 'first_difference', 'kind'];
+
+  function mount(host, { request, inspect, projects, current, onChange = () => {} }) {
+    if (!(host instanceof Element)) throw new TypeError('Issues host is required');
+    let destroyed = false, generation = 0, activeState = 'open', activeProject = '', activeAgent = '';
+    let page = null, rows = [], selected = null, pending = false, loading = false, paging = false, deferred = null;
+    const root = el('section', 'acom-issues');
+    const style = el('style'); style.textContent = css;
+    root.append(style);
+    const head = el('header', 'is-head');
+    const titleBox = el('div');
+    titleBox.append(el('p', 'is-eyebrow', 'Operations'), el('h1', '', 'Issues'), el('p', 'is-description', 'Review durable problems across projects, acknowledge what you are handling, and reopen anything that needs attention again.'));
+    const refreshButton = el('button', '', 'Refresh'); refreshButton.type = 'button';
+    head.append(titleBox, refreshButton);
+    const tabs = el('div', 'is-tabs'); tabs.setAttribute('role', 'group'); tabs.setAttribute('aria-label', 'Issue status');
+    const tabButtons = {};
+    for (const state of ['open', 'acknowledged', 'resolved', 'all']) {
+      const button = el('button'); button.type = 'button'; button.dataset.state = state;
+      button.append(el('span', '', label(state)), el('span', 'is-count'));
+      button.addEventListener('click', () => { if (activeState !== state) { activeState = state; selected = null; filterChanged(); } });
+      tabs.append(button); tabButtons[state] = button;
+    }
+    const filters = el('div', 'is-filters');
+    const projectLabel = el('label', 'is-field is-project'); projectLabel.append(el('span', '', 'Project'));
+    const projectSelect = el('select'); projectSelect.setAttribute('aria-label', 'Project'); projectLabel.append(projectSelect);
+    const agentLabel = el('label', 'is-field is-agent'); agentLabel.append(el('span', '', 'Agent ID'));
+    const agentInput = el('input'); agentInput.type = 'text'; agentInput.inputMode = 'numeric'; agentInput.placeholder = 'Any agent'; agentInput.setAttribute('aria-label', 'Agent ID'); agentLabel.append(agentInput);
+    const apply = el('button', '', 'Apply filters'); apply.type = 'button';
+    const clear = el('button', '', 'Clear'); clear.type = 'button';
+    filters.append(projectLabel, agentLabel, apply, clear);
+    const filterError = el('p', 'is-filter-error'); filterError.hidden = true; filterError.id = `issues-filter-error-${Math.random().toString(36).slice(2)}`;
+    agentInput.setAttribute('aria-describedby', filterError.id);
+    const notice = el('div', 'is-notice'); notice.setAttribute('role', 'status'); notice.hidden = true;
+    const layout = el('div', 'is-layout');
+    const list = el('section', 'is-list'); list.setAttribute('aria-label', 'Issue list');
+    const listHead = el('div', 'is-list-head'); const listTitle = el('strong', '', 'Open issues'); const listTotal = el('span'); listHead.append(listTitle, listTotal);
+    const listBody = el('div'); const pageBar = el('div', 'is-page');
+    const older = el('button', '', 'Load older issues'); older.type = 'button'; pageBar.append(older); pageBar.hidden = true;
+    list.append(listHead, listBody, pageBar);
+    const detail = el('aside', 'is-detail'); detail.setAttribute('aria-label', 'Issue details');
+    layout.append(list, detail);
+    root.append(head, tabs, filters, filterError, notice, layout);
+    host.replaceChildren(root);
+
+    const visible = () => !destroyed && !!current() && host.isConnected && !host.hidden && !host.closest('[hidden]');
+    const hasSelectedText = () => {
+      const selection = window.getSelection();
+      return selection && !selection.isCollapsed && root.contains(selection.anchorNode) && root.contains(selection.focusNode);
+    };
+    const applyDeferred = () => {
+      if (!deferred || hasSelectedText() || !visible()) return;
+      const saved = deferred; deferred = null;
+      if (saved.generation === generation) applyPage(saved.data, false);
+    };
+    const report = (message, error = false) => { notice.textContent = message; notice.dataset.error = String(error); notice.hidden = !message; };
+    const call = (path, options) => request(path, { ...options, global: true });
+    const query = (olderPage = false, useSince = false) => {
+      const params = new URLSearchParams({ state: activeState, limit: '50', max_bytes: '16000' });
+      if (activeProject) params.set('project', activeProject);
+      if (activeAgent) params.set('agent_id', activeAgent);
+      if (olderPage && page) {
+        params.set('before', String(page.next_before));
+        params.set('through', String(page.through));
+        params.set('revision', page.revision);
+      } else if (useSince && page?.revision) params.set('since', page.revision);
+      return `/issues?${params}`;
+    };
+    function syncProjects() {
+      const choices = [{ id: '', name: 'All projects' }, ...(projects() || []).filter(x => x && typeof x.id === 'string').map(x => ({ id: x.id, name: x.name || x.id }))];
+      if (activeProject && !choices.some(x => x.id === activeProject)) choices.push({ id: activeProject, name: `Unavailable project (${activeProject})` });
+      const key = JSON.stringify(choices);
+      if (projectSelect.dataset.choices !== key) {
+        const draft = projectSelect.value;
+        projectSelect.replaceChildren(...choices.map(choice => {
+          const option = el('option', '', choice.name); option.value = choice.id; option.title = choice.name; return option;
+        }));
+        projectSelect.dataset.choices = key;
+        projectSelect.value = choices.some(x => x.id === draft) ? draft : activeProject;
+      }
+    }
+    function renderCounts() {
+      for (const [state, button] of Object.entries(tabButtons)) {
+        button.setAttribute('aria-pressed', String(activeState === state));
+        button.querySelector('.is-count').textContent = page?.counts?.[state] == null ? '' : String(page.counts[state]);
+      }
+      listTitle.textContent = `${label(activeState)} issues`;
+      listTotal.textContent = page?.total == null ? '' : `${rows.length} of ${page.total}`;
+    }
+    function renderRows() {
+      const focused = document.activeElement?.closest?.('.is-row')?.dataset.issueId;
+      const contents = el('ul', 'is-rows');
+      if (!rows.length) {
+        const empty = el('div', 'is-empty');
+        empty.append(el('strong', '', `No ${activeState === 'all' ? '' : `${activeState} `}issues`), el('span', '', 'Adjust the filters or refresh to check for new issues.'));
+        listBody.replaceChildren(empty);
+      } else {
+        for (const row of rows) {
+          const li = el('li'); const button = el('button', 'is-row'); button.type = 'button'; button.dataset.issueId = String(row.id);
+          button.setAttribute('aria-current', String(selected?.id === row.id));
+          const top = el('span', 'is-row-top');
+          const severity = el('span', 'is-severity', row.severity || 'info'); severity.dataset.severity = row.severity || 'info';
+          top.append(severity, el('span', 'is-row-title', row.title || row.code || `Issue #${row.id}`));
+          button.append(top, el('span', 'is-row-message', row.message || ''));
+          const meta = el('span', 'is-row-meta');
+          meta.append(el('span', '', `#${row.id}`), el('span', '', label(stateOf(row))), el('span', '', `${row.occurrences || 1} occurrence${row.occurrences === 1 ? '' : 's'}`), el('span', '', `Last seen ${date(row.last_at)}`));
+          button.append(meta);
+          button.addEventListener('click', () => { selected = row; renderRows(); renderDetail(); });
+          li.append(button); contents.append(li);
+        }
+        listBody.replaceChildren(contents);
+      }
+      if (focused) listBody.querySelector(`[data-issue-id="${CSS.escape(focused)}"]`)?.focus();
+      pageBar.hidden = !page?.has_more;
+      older.disabled = paging;
+      older.textContent = paging ? 'Loading…' : 'Load older issues';
+      renderCounts();
+    }
+    function renderDetail() {
+      if (!selected) {
+        detail.replaceChildren(el('h2', '', 'Select an issue'), el('p', '', 'Choose a row to see its impact, next step and evidence.'));
+        return;
+      }
+      const row = selected;
+      const severity = el('span', 'is-severity', row.severity || 'info'); severity.dataset.severity = row.severity || 'info';
+      detail.replaceChildren(severity, el('h2', '', row.title || row.code || `Issue #${row.id}`), el('p', '', row.message || ''));
+      detail.append(el('h3', '', 'Suggested next step'), el('p', 'is-action', row.action || 'Inspect this issue.'));
+      const facts = [
+        ['Status', label(stateOf(row))], ['Code', row.code], ['Project', (projects() || []).find(x => x.id === row.project)?.name || row.project || '—'],
+        ['Agent', row.agent == null ? '—' : `#${row.agent}`], ['Turn', row.turn == null ? '—' : `#${row.turn}`],
+        ['First seen', date(row.first_at)], ['Last seen', date(row.last_at)], ['Occurrences', row.occurrences],
+        ['Acknowledged', date(row.acknowledged_at)], ['Resolved', date(row.resolved_at)],
+      ];
+      const dl = el('dl');
+      for (const [name, value] of facts) { dl.append(el('dt', '', name), el('dd', '', value ?? '—')); }
+      detail.append(dl);
+      if (row.details && typeof row.details === 'object') {
+        const evidence = safeDetails.filter(key => ['string', 'number'].includes(typeof row.details[key]));
+        if (evidence.length) {
+          detail.append(el('h3', '', 'Evidence'));
+          const evidenceList = el('dl');
+          for (const key of evidence) evidenceList.append(el('dt', '', label(key)), el('dd', '', row.details[key]));
+          detail.append(evidenceList);
+        }
+      }
+      const actions = el('div', 'is-detail-actions');
+      if (typeof inspect === 'function' && (row.agent != null || row.session)) {
+        const jump = el('button', '', 'Inspect context'); jump.type = 'button'; jump.addEventListener('click', () => inspect(row)); actions.append(jump);
+      }
+      if (stateOf(row) !== 'resolved') {
+        const action = stateOf(row) === 'open' ? 'acknowledge' : 'reopen';
+        const button = el('button', action === 'acknowledge' ? 'is-primary' : '', label(action)); button.type = 'button';
+        button.disabled = pending; button.addEventListener('click', () => mutate(row, action)); actions.append(button);
+      }
+      detail.append(actions);
+      if (stateOf(row) === 'resolved') detail.append(el('p', 'is-detail-hint', 'Resolved issues are read only.'));
+    }
+    function applyPage(data, append) {
+      if (append) rows = [...rows, ...(data.items || []).filter(row => !rows.some(existing => existing.id === row.id))];
+      else rows = data.items || [];
+      page = data;
+      if (selected) selected = rows.find(row => row.id === selected.id) || null;
+      renderRows(); renderDetail();
+    }
+    async function load({ olderPage = false, force = false } = {}) {
+      if (!visible() || (pending && !force) || (olderPage ? paging || !page?.has_more : loading)) return;
+      syncProjects();
+      const token = generation;
+      if (olderPage) paging = true; else loading = true;
+      refreshButton.disabled = loading; older.disabled = paging;
+      const path = query(olderPage, !olderPage && !force);
+      try {
+        const data = await call(path);
+        if (destroyed || token !== generation || !visible()) return;
+        if (!data.unchanged) {
+          if (!olderPage && hasSelectedText()) deferred = { generation, data };
+          else applyPage(data, olderPage);
+          report('');
+        }
+      } catch (error) {
+        if (destroyed || token !== generation) return;
+        if (olderPage && error.status === 409) {
+          report('The issue list changed. Showing the latest page.');
+          page = null; rows = []; selected = null; generation++;
+          loading = false; paging = false;
+          await load({ force: true });
+          return;
+        }
+        report(error.status === 403 ? `Issues are unavailable: ${error.message || 'access denied'}.` : `Issues unavailable: ${error.message || 'Request failed'}`, true);
+      } finally {
+        if (token === generation) { loading = false; paging = false; refreshButton.disabled = false; older.disabled = false; }
+      }
+    }
+    function filterChanged() {
+      generation++; page = null; rows = []; selected = null; deferred = null; loading = false; paging = false;
+      renderRows(); renderDetail(); onChange(); load({ force: true });
+    }
+    function applyFilters() {
+      const draft = agentInput.value.trim();
+      if (draft && (!/^[1-9]\d*$/.test(draft) || !Number.isSafeInteger(Number(draft)))) {
+        filterError.textContent = 'Enter a positive agent ID.'; filterError.hidden = false; agentInput.setAttribute('aria-invalid', 'true'); return;
+      }
+      filterError.hidden = true; agentInput.removeAttribute('aria-invalid');
+      const nextProject = projectSelect.value, nextAgent = draft;
+      if (nextProject !== activeProject || nextAgent !== activeAgent) {
+        activeProject = nextProject; activeAgent = nextAgent; filterChanged();
+      }
+    }
+    async function mutate(row, action) {
+      if (pending || stateOf(row) === 'resolved' || !visible()) return;
+      pending = true; renderDetail();
+      try {
+        const updated = await call(`/issues/${row.id}/${action}`, { method: 'POST', body: JSON.stringify({ version: row.version }) });
+        if (destroyed) return;
+        if (selected?.id === row.id) selected = updated;
+        report(action === 'acknowledge' ? 'Issue acknowledged.' : 'Issue reopened.');
+        onChange(); generation++; page = null; rows = []; deferred = null; loading = false; paging = false;
+        await load({ force: true });
+      } catch (error) {
+        if (destroyed) return;
+        report(error.status === 409 ? 'This issue changed. Refreshing the latest state.' : `Could not ${action} issue: ${error.message || 'Request failed'}`, true);
+        if (error.status === 409) { generation++; page = null; rows = []; loading = false; await load({ force: true }); }
+      } finally { pending = false; if (!destroyed) renderDetail(); }
+    }
+    refreshButton.addEventListener('click', () => load({ force: true }));
+    older.addEventListener('click', () => load({ olderPage: true }));
+    projectSelect.addEventListener('change', applyFilters);
+    agentInput.addEventListener('keydown', event => { if (event.key === 'Enter') applyFilters(); });
+    apply.addEventListener('click', applyFilters);
+    clear.addEventListener('click', () => { projectSelect.value = ''; agentInput.value = ''; applyFilters(); });
+    document.addEventListener('selectionchange', applyDeferred);
+    syncProjects(); renderRows(); renderDetail(); load({ force: true });
+    return {
+      refresh() { if (visible()) { syncProjects(); applyDeferred(); load(); } },
+      destroy() { destroyed = true; generation++; document.removeEventListener('selectionchange', applyDeferred); root.remove(); },
+    };
+  }
+
+  window.acomIssues = { mount };
+})();

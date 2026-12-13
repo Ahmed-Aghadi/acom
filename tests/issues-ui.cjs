@@ -1,0 +1,165 @@
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const playwright = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
+
+const project = n => `10000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+const issue = (id, extra = {}) => ({
+  id, version: 1, first_at: 1700000000, last_at: 1700000400, occurrences: 2,
+  acknowledged_at: null, resolved_at: null, project: project(1), agent: 7, turn: 3,
+  session: 'example', code: 'native.rewrite', title: `Backup changed ${id}`,
+  severity: 'warning', message: 'A backup changed after capture.',
+  action: 'Inspect the history before recovery.',
+  details: { revision: 3, previous: 1, changes: 2, first_difference: 11, kind: 'rewrite' },
+  ...extra,
+});
+
+async function pageFixture(t, items = [issue(3), issue(2), issue(1)]) {
+  const browser = await playwright.chromium.launch({ headless: true, executablePath: process.env.PLAYWRIGHT_CHROMIUM || undefined });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1200, height: 800 } });
+  await page.setContent('<!doctype html><html data-theme="light"><head><style>:root{--bg:#f7f8f8;--panel:#fff;--surface:#eff2f2;--ink:#172328;--secondary:#3f5055;--muted:#55666c;--line:#dce3e4;--accent:#00675e;--accent-soft:#dcf3ed;--primary:#006e61;--on-primary:#fff;--warn:#89500b;--danger:#b32c41;--success:#126b4a;--info:#3c56a4;--shadow:0 1px 2px #122c3010;--overlay-shadow:0 12px 48px #07181f26} :root[data-theme=dark]{--bg:#101213;--panel:#191c1e;--surface:#23282b;--ink:#f0f5f6;--secondary:#c5cfd1;--muted:#a1afb4;--line:#30383b;--accent:#76dfc8;--accent-soft:#183b35;--primary:#73dfc1;--on-primary:#062f29;--warn:#f1be74;--danger:#ff959c;--success:#78dfaa;--info:#abbdff;--shadow:none;--overlay-shadow:0 16px 56px #0006}body{margin:0;background:var(--bg);color:var(--ink);font:14px system-ui}*{box-sizing:border-box}button,input,select{font:inherit}#host{padding:24px;max-width:1300px;margin:auto}</style></head><body><main id="host"></main></body></html>');
+  await page.addScriptTag({ path: path.join(__dirname, '../src/issues.js') });
+  await page.evaluate(({ items, p1, p2 }) => {
+    window.fixture = { items, calls: [], changes: 0, inspections: [], projects: [{ id: p1, name: 'Alpha' }, { id: p2, name: 'A very long project name that should wrap safely within its control instead of widening the entire screen' }], active: true, fail: null };
+    const counts = () => ({ open: window.fixture.items.filter(x => !x.acknowledged_at && !x.resolved_at).length, acknowledged: window.fixture.items.filter(x => x.acknowledged_at && !x.resolved_at).length, resolved: window.fixture.items.filter(x => x.resolved_at).length, all: window.fixture.items.length });
+    const request = async (url, options = {}) => {
+      window.fixture.calls.push({ url, options });
+      if (!options.global) throw new Error('Issues calls must be installation scoped');
+      if (window.fixture.fail) throw Object.assign(new Error(window.fixture.fail.message), { status: window.fixture.fail.status });
+      if (options.method === 'POST') {
+        const match = url.match(/^\/issues\/(\d+)\/(acknowledge|reopen)$/);
+        if (!match) throw new Error('unexpected mutation');
+        const row = window.fixture.items.find(x => x.id === Number(match[1]));
+        if (row.version !== JSON.parse(options.body).version) throw Object.assign(new Error('changed'), { status: 409 });
+        row.version++;
+        row.acknowledged_at = match[2] === 'acknowledge' ? 1700000500 : null;
+        return structuredClone(row);
+      }
+      const u = new URL(url, 'http://example.test');
+      if (u.pathname === '/issues/summary') return counts();
+      if (u.pathname !== '/issues') throw new Error('unexpected request');
+      const state = u.searchParams.get('state') || 'open';
+      const rows = window.fixture.items.filter(x => (!u.searchParams.has('project') || x.project === u.searchParams.get('project')) && (!u.searchParams.has('agent_id') || String(x.agent) === u.searchParams.get('agent_id')) && (state === 'all' || (x.resolved_at ? 'resolved' : x.acknowledged_at ? 'acknowledged' : 'open') === state)).sort((a, b) => b.id - a.id);
+      const revision = `rev-${state}-${u.searchParams.get('project') || ''}-${u.searchParams.get('agent_id') || ''}-${rows.map(x => x.version).join('.')}`;
+      if (u.searchParams.get('revision') && u.searchParams.get('revision') !== revision) throw Object.assign(new Error('collection changed'), { status: 409 });
+      if (u.searchParams.get('since') === revision) return { unchanged: true, revision };
+      const visible = rows.filter(x => !u.searchParams.has('through') || x.id <= Number(u.searchParams.get('through')));
+      const candidates = visible.filter(x => !u.searchParams.has('before') || x.id < Number(u.searchParams.get('before')));
+      const page = candidates.slice(0, 2);
+      const response = { items: structuredClone(page), counts: counts(), has_more: candidates.length > page.length, next_before: page.at(-1)?.id || null, total: visible.length, through: Number(u.searchParams.get('through')) || rows[0]?.id || 0, revision };
+      if (window.fixture.holdNext) {
+        window.fixture.holdNext = false;
+        await new Promise(resolve => { window.fixture.release = resolve; });
+      }
+      return response;
+    };
+    window.screen = window.acomIssues.mount(document.querySelector('#host'), { request, inspect: item => window.fixture.inspections.push(item.id), projects: () => window.fixture.projects, current: () => window.fixture.active, onChange: () => window.fixture.changes++ });
+  }, { items, p1: project(1), p2: project(2) });
+  return page;
+}
+
+test('filters, details, safe text and accessible controls survive refresh', async t => {
+  const page = await pageFixture(t, [issue(3, { title: '<img src=x onerror=alert(1)>', severity: 'error' }), issue(2), issue(1)]);
+  await page.getByRole('heading', { name: 'Issues' }).waitFor();
+  await page.getByRole('button', { name: /<img src=x onerror=alert\(1\)>/i }).click();
+  assert.match(await page.locator('#host').innerText(), /First Difference/);
+  assert.equal(await page.locator('#host img').count(), 0);
+  await page.getByRole('button', { name: /inspect context/i }).click();
+  assert.deepEqual(await page.evaluate(() => window.fixture.inspections), [3]);
+  const agent = page.getByRole('textbox', { name: /agent/i });
+  await agent.fill('7');
+  await page.evaluate(() => window.screen.refresh());
+  assert.equal(await agent.inputValue(), '7');
+  await page.getByRole('button', { name: /apply filters/i }).click();
+  assert.ok((await page.evaluate(() => window.fixture.calls)).some(x => x.url.includes('agent_id=7')));
+  await page.screenshot({ path: `${process.env.ACOM_UI_SCREENSHOT_DIR}/issues-desktop-light.png`, fullPage: true });
+  await page.evaluate(() => { document.documentElement.dataset.theme = 'dark'; });
+  await page.screenshot({ path: `${process.env.ACOM_UI_SCREENSHOT_DIR}/issues-desktop-dark.png`, fullPage: true });
+});
+
+test('pagination, stale continuation, acknowledge and reopen use versions', async t => {
+  const page = await pageFixture(t);
+  await page.getByRole('button', { name: /load older/i }).click();
+  assert.equal(await page.getByRole('button', { name: /backup changed/i }).count(), 3);
+  const calls = await page.evaluate(() => window.fixture.calls);
+  assert.ok(calls.some(x => x.url.includes('before=2') && x.url.includes('revision=') && x.url.includes('through=')));
+  await page.getByRole('button', { name: /backup changed 3/i }).click();
+  await page.getByRole('button', { name: 'Acknowledge', exact: true }).click();
+  await page.waitForFunction(() => document.querySelectorAll('.is-row').length === 2);
+  await page.getByRole('button', { name: /^acknowledged/i }).click();
+  await page.getByRole('button', { name: /backup changed 3/i }).click();
+  await page.getByRole('button', { name: /^reopen/i }).click();
+  await page.waitForFunction(() => document.querySelectorAll('.is-row').length === 0);
+  assert.ok(await page.evaluate(() => window.fixture.changes >= 3));
+  const posts = (await page.evaluate(() => window.fixture.calls)).filter(x => x.options.method === 'POST');
+  assert.deepEqual(posts.map(x => JSON.parse(x.options.body)), [{ version: 1 }, { version: 2 }]);
+});
+
+test('narrow dark layout, missing project, read-only failure, hidden refresh', async t => {
+  const page = await pageFixture(t, [issue(1, { project: project(2), resolved_at: 1700000600 })]);
+  await page.setViewportSize({ width: 375, height: 780 });
+  await page.evaluate(() => { document.documentElement.dataset.theme = 'dark'; window.fixture.projects = []; });
+  await page.getByRole('button', { name: /^resolved/i }).click();
+  await page.getByRole('button', { name: /backup changed 1/i }).click();
+  assert.equal(await page.getByRole('button', { name: 'Acknowledge', exact: true }).count(), 0);
+  assert.ok((await page.evaluate(() => document.documentElement.scrollWidth)) <= 375);
+  await page.screenshot({ path: `${process.env.ACOM_UI_SCREENSHOT_DIR}/issues-narrow-dark.png`, fullPage: true });
+  await page.evaluate(() => { document.documentElement.dataset.theme = 'light'; });
+  await page.screenshot({ path: `${process.env.ACOM_UI_SCREENSHOT_DIR}/issues-narrow-light.png`, fullPage: true });
+  await page.evaluate(() => { window.fixture.fail = { status: 403, message: 'Read only' }; });
+  await page.getByRole('button', { name: /refresh/i }).click();
+  assert.match(await page.locator('#host').innerText(), /Read only/);
+  await page.evaluate(() => { window.fixture.active = false; document.querySelector('#host').hidden = true; });
+  const before = await page.evaluate(() => window.fixture.calls.length);
+  await page.evaluate(() => window.screen.refresh());
+  assert.equal(await page.evaluate(() => window.fixture.calls.length), before);
+});
+
+test('stale filter response is ignored and a changed continuation restarts', async t => {
+  const page = await pageFixture(t);
+  await page.evaluate(() => { window.fixture.holdNext = true; });
+  await page.locator('.is-tabs [data-state="all"]').click();
+  await page.waitForFunction(() => typeof window.fixture.release === 'function');
+  await page.locator('.is-tabs [data-state="resolved"]').click();
+  await page.evaluate(() => window.fixture.release());
+  assert.equal(await page.locator('.is-list-head strong').innerText(), 'Resolved issues');
+  assert.equal(await page.locator('.is-row').count(), 0);
+  await page.setViewportSize({ width: 375, height: 780 });
+  await page.screenshot({ path: `${process.env.ACOM_UI_SCREENSHOT_DIR}/issues-narrow-empty.png`, fullPage: true });
+  await page.locator('.is-tabs [data-state="open"]').click();
+  await page.evaluate(() => { window.fixture.items[0].version++; });
+  await page.getByRole('button', { name: /load older/i }).click();
+  await page.waitForFunction(() => document.querySelectorAll('.is-row').length === 2 && window.fixture.calls.filter(x => x.url.startsWith('/issues?')).length >= 5);
+  assert.equal(await page.locator('.is-list-head strong').innerText(), 'Open issues');
+});
+
+test('changing project choices keeps the active filter and new labels', async t => {
+  const page = await pageFixture(t, [issue(1)]);
+  await page.getByRole('combobox', { name: 'Project' }).selectOption(project(1));
+  await page.evaluate(() => { window.fixture.projects = [{ id: '10000000-0000-4000-8000-000000000002', name: 'Renamed project' }]; window.screen.refresh(); });
+  assert.equal(await page.getByRole('combobox', { name: 'Project' }).inputValue(), project(1));
+  assert.match(await page.getByRole('combobox', { name: 'Project' }).innerText(), /Unavailable project/);
+  await page.getByRole('combobox', { name: 'Project' }).selectOption(project(2));
+  assert.ok((await page.evaluate(() => window.fixture.calls)).some(x => x.url.includes(`project=${project(2)}`)));
+});
+
+test('live refresh preserves selected text and failed action stays reviewable', async t => {
+  const page = await pageFixture(t);
+  await page.getByRole('button', { name: /backup changed 3/i }).click();
+  await page.evaluate(() => {
+    const text = document.querySelector('.is-detail p').firstChild;
+    const range = document.createRange(); range.selectNodeContents(text);
+    const selection = window.getSelection(); selection.removeAllRanges(); selection.addRange(range);
+    window.fixture.items[0].version++;
+    window.fixture.items[0].message = 'Updated impact summary.';
+  });
+  await page.evaluate(() => window.screen.refresh());
+  assert.match(await page.locator('.is-detail').innerText(), /A backup changed after capture/);
+  await page.evaluate(() => window.getSelection().removeAllRanges());
+  await page.waitForFunction(() => document.querySelector('.is-detail').textContent.includes('Updated impact summary.'));
+  await page.evaluate(() => { window.fixture.fail = { status: 403, message: 'Read only' }; });
+  await page.getByRole('button', { name: 'Acknowledge', exact: true }).click();
+  assert.match(await page.locator('.is-notice').innerText(), /Could not acknowledge issue: Read only/);
+  assert.equal(await page.getByRole('button', { name: /backup changed 3/i }).count(), 1);
+});
