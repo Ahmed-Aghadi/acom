@@ -135,6 +135,7 @@
         const dates=element('div','abh-meta');add(dates,document.createTextNode('Before '),time(row.before_captured_at),document.createTextNode(' · After '),time(row.after_captured_at));add(card,dates);
         const key=`${revision}:${row.path}`;
         if(before===revision)add(card,status(kind+' updated this revision in place. The earlier bytes were not retained for comparison.'));
+        else if(row.comparable===false)add(card,status('The earlier revision is no longer retained. The change record remains available.'));
         else add(card,button(`Compare revision ${revision} · ${row.path}`,()=>void compare(row),`compare-${row.id||key}`));
         if(state.compareKey===key) {
           if(state.compareLoading)add(card,status('Loading bytes around this change…'));

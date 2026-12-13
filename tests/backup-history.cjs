@@ -132,7 +132,7 @@ test('pagination is bounded and cleanup needs preview, typed confirmation and a 
       request:async(path,options={})=>{
         calls.push({path,options});
         if(path.includes('/revisions'))return pruned?{...revisions,items:revisions.items.filter(row=>row.revision!==7)}:calls.filter(x=>x.path.includes('/revisions')).length===1?{...revisions,items:revisions.items.slice(0,2),has_more:true,next_after:8}:{...revisions,items:revisions.items.slice(2)};
-        if(path.includes('/changes'))return pruned?{items:[],has_more:false}:changes;
+        if(path.includes('/changes'))return pruned?{items:[{...changes.items[1],comparable:false}],has_more:false}:changes;
         if(path.includes('/prune')){if(JSON.parse(options.body).confirm){pruned=true;return {versions:1,latest_revision:9};}return {through:7,latest_revision:9,versions:1,bytes:100,releasable_payload_bytes:25,preview_token:'preview-1'};}
       },
       recoverCommand:revision=>`recover --revision ${revision}`
@@ -152,6 +152,8 @@ test('pagination is bounded and cleanup needs preview, typed confirmation and a 
   const posts=await page.evaluate(()=>calls.filter(x=>x.path.includes('/prune')).map(x=>JSON.parse(x.options.body)));
   assert.deepEqual(posts,[{through:7,confirm:false},{through:7,confirm:true,preview_token:'preview-1'}]);
   assert.equal(await page.getByRole('button',{name:/Revision 7/}).count(),0);
+  assert.equal(await page.getByRole('button',{name:/Compare revision 8/}).count(),0);
+  assert.match(await page.locator('.abh-change').innerText(),/earlier revision is no longer retained/);
 }));
 
 test('change windows render text and hex safely at the first changed byte',async()=>browser(async page=>{

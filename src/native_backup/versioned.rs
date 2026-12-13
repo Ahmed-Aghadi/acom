@@ -383,12 +383,22 @@ pub(super) fn finalize(
             }
         }
     }
-    sql(db.execute(
+    sql(bump_generation(db, session))?;
+    Ok(notice)
+}
+
+fn bump_generation(db: &Connection, session: i64) -> rusqlite::Result<usize> {
+    db.execute(
         "INSERT INTO history_state(session,generation) VALUES(?1,1)
         ON CONFLICT(session) DO UPDATE SET generation=generation+1",
         [session],
-    ))?;
-    Ok(notice)
+    )
+}
+
+fn history_reader(home: &Path, agent: i64) -> R<Connection> {
+    read_db(&path(home, agent))
+        .map_err(crate::archive::io)?
+        .ok_or_else(|| app::not_found("agent has no captured native session"))
 }
 
 fn open_session(db: &Connection, session: &str) -> R<i64> {
@@ -427,9 +437,8 @@ pub fn list_revisions(
     max_bytes: usize,
 ) -> R<Value> {
     checked_page(after, limit, max_bytes)?;
-    let db = read_db(&path(home, agent))
-        .map_err(crate::archive::io)?
-        .ok_or_else(|| app::not_found("agent has no captured native session"))?;
+    let mut reader = history_reader(home, agent)?;
+    let db = reader.transaction()?;
     let sid = open_session(&db, session)?;
     if !db.table_exists(None, "revisions")? {
         return Ok(json!({"items":[],"has_more":false,"next_after":null,"latest_revision":0}));
@@ -484,16 +493,17 @@ pub fn list_changes(
     max_bytes: usize,
 ) -> R<Value> {
     checked_page(after, limit, max_bytes)?;
-    let db = read_db(&path(home, agent))
-        .map_err(crate::archive::io)?
-        .ok_or_else(|| app::not_found("agent has no captured native session"))?;
+    let mut reader = history_reader(home, agent)?;
+    let db = reader.transaction()?;
     let sid = open_session(&db, session)?;
     if !db.table_exists(None, "native_changes")? {
         return Ok(json!({"items":[],"has_more":false,"next_after":null}));
     }
     let mut stmt = db.prepare(
         "SELECT id,before_revision,revision,path,kind,first_difference,old_bytes,new_bytes,
-        before_captured_at,after_captured_at,before_complete,after_complete
+        before_captured_at,after_captured_at,before_complete,after_complete,
+        before_revision<>revision AND EXISTS(SELECT 1 FROM revisions r
+          WHERE r.session=native_changes.session AND r.id=native_changes.before_revision)
         FROM native_changes WHERE session=? AND id>? ORDER BY id LIMIT ?",
     )?;
     let rows = stmt.query_map(params![sid, after, limit + 1], |r| {
@@ -503,7 +513,8 @@ pub fn list_changes(
             "kind":r.get::<_,String>(4)?,"first_difference":r.get::<_,u64>(5)?,
             "old_bytes":r.get::<_,u64>(6)?,"new_bytes":r.get::<_,u64>(7)?,
             "before_captured_at":r.get::<_,i64>(8)?,"after_captured_at":r.get::<_,i64>(9)?,
-            "before_complete":r.get::<_,bool>(10)?,"after_complete":r.get::<_,bool>(11)?}),
+            "before_complete":r.get::<_,bool>(10)?,"after_complete":r.get::<_,bool>(11)?,
+            "comparable":r.get::<_,bool>(12)?}),
         )
     })?;
     let mut items = Vec::new();
@@ -826,9 +837,8 @@ pub fn compare_window(
             "specify a valid relative path and 1–4096 before/after bytes",
         ));
     }
-    let db = read_db(&super::path(home, agent))
-        .map_err(crate::archive::io)?
-        .ok_or_else(|| app::not_found("agent has no captured native session"))?;
+    let mut reader = history_reader(home, agent)?;
+    let db = reader.transaction()?;
     let sid = open_session(&db, session)?;
     let selected = selected_revision(&db, sid, revision)?;
     let latest = current_revision(&db, sid)
@@ -869,7 +879,8 @@ pub fn compare_window(
     )
 }
 
-fn preview(db: &Connection, sid: i64, through: i64) -> R<Value> {
+fn preview(db: &Connection, store: &Path, session: &str, through: i64) -> R<Value> {
+    let sid = open_session(db, session)?;
     let latest = current_revision(db, sid)
         .map_err(crate::archive::io)?
         .unwrap_or(0);
@@ -883,14 +894,13 @@ fn preview(db: &Connection, sid: i64, through: i64) -> R<Value> {
     {
         return Err(bad("through must identify an existing historical revision"));
     }
-    let generation: i64 = db
-        .query_row(
-            "SELECT generation FROM history_state WHERE session=?",
-            [sid],
-            |r| r.get(0),
-        )
-        .optional()?
-        .unwrap_or(0);
+    // Displaced chunks are shared across sessions. A cleanup in another
+    // session can change the amount released by this very same selection.
+    let generation: i64 = db.query_row(
+        "SELECT coalesce(sum(generation),0) FROM history_state",
+        [],
+        |r| r.get(0),
+    )?;
     let (versions, bytes): (i64, u64) = db.query_row(
         "SELECT count(*),coalesce((SELECT sum(size) FROM revision_files
             WHERE revision IN (SELECT id FROM revisions WHERE session=?1 AND id<=?2)),0)
@@ -907,8 +917,18 @@ fn preview(db: &Connection, sid: i64, through: i64) -> R<Value> {
         params![sid, through],
         |r| r.get(0),
     )?;
+    let mut fingerprint = Context::new(&SHA256);
+    fingerprint.update(store.as_os_str().as_bytes());
+    fingerprint.update(&[0]);
+    fingerprint.update(session.as_bytes());
+    fingerprint.update(&[0]);
+    for value in [sid, latest, through, generation, versions] {
+        fingerprint.update(&value.to_be_bytes());
+    }
+    fingerprint.update(&bytes.to_be_bytes());
+    fingerprint.update(&releasable_payload_bytes.to_be_bytes());
     Ok(json!({"through":through,"latest_revision":latest,
-        "preview_token":format!("{latest}:{generation}"),
+        "preview_token":hex(fingerprint.finish().as_ref()),
         "versions":versions,"bytes":bytes,
         "releasable_payload_bytes":releasable_payload_bytes}))
 }
@@ -924,38 +944,41 @@ pub fn cleanup_revisions(
     if !safe_session(session) {
         return Err(bad("invalid provider session identity"));
     }
+    let store = path(home, agent);
     if !confirm {
-        let db = read_db(&super::path(home, agent))
-            .map_err(crate::archive::io)?
-            .ok_or_else(|| app::not_found("agent has no captured native session"))?;
+        let mut reader = history_reader(home, agent)?;
+        let db = reader.transaction()?;
         if !db.table_exists(None, "revisions")? {
             return Err(bad("no historical native revisions to clean up"));
         }
-        let sid = open_session(&db, session)?;
-        return preview(&db, sid, through);
+        return preview(&db, &store, session, through);
     }
     let expected = expected_token
         .filter(|v| !v.is_empty())
         .ok_or_else(|| bad("confirmed cleanup requires the preview token"))?;
-    let store = super::path(home, agent);
     if !store.try_exists().map_err(crate::archive::io)? {
         return Err(app::not_found("agent has no captured native session"));
     }
-    let mut db = db_at(&store, true).map_err(crate::archive::io)?;
+    // Confirmation must never create a missing store or migrate an old one.
+    let mut db = open_db(&store, OpenFlags::SQLITE_OPEN_READ_WRITE).map_err(crate::archive::io)?;
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    let sid = open_session(&tx, session)?;
-    let result = preview(&tx, sid, through)?;
+    if !tx.table_exists(None, "revisions")? {
+        return Err(bad("no historical native revisions to clean up"));
+    }
+    let result = preview(&tx, &store, session, through)?;
     if result["preview_token"] != expected {
         return Err(crate::app::conflict(
             "native history changed; preview cleanup again",
         ));
     }
+    let sid = open_session(&tx, session)?;
     tx.execute(
         "DELETE FROM revisions WHERE session=? AND id<=?",
         params![sid, through],
     )?;
     tx.execute("DELETE FROM history_blobs WHERE NOT EXISTS(
         SELECT 1 FROM revision_chunks WHERE revision_chunks.hash=history_blobs.hash AND revision_chunks.size=history_blobs.size)",[])?;
+    bump_generation(&tx, sid)?;
     tx.commit()?;
     let mut result = result;
     result["cleaned"] = json!(true);

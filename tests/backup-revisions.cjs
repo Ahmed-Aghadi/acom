@@ -246,6 +246,7 @@ test('a synthetic resumed session retains, compares, recovers and explicitly pru
   const rewrite = JSON.parse(changes.out).items.find(item => item.before_revision === first && item.revision === latest);
   assert.ok(rewrite, changes.out);
   assert.equal(issue.details.change_id, rewrite.id);
+  assert.equal(rewrite.comparable,true);
   const comparison = await api(`${base}/${session}/compare?revision=${latest}&path=${encodeURIComponent(rewrite.path)}&before=8&after=8`);
   assert.equal(comparison.status, 200, JSON.stringify(comparison.value));
   assert.equal(comparison.value.before_revision, first);
@@ -274,6 +275,8 @@ test('a synthetic resumed session retains, compares, recovers and explicitly pru
   assert.equal(removed.code, 0, removed.err);
   const after = await api(`${base}/${session}/revisions`);
   assert.deepEqual(after.value.items.map(item => item.revision), [latest]);
+  const changeHistory = await api(`${base}/${session}/changes`);
+  assert.equal(changeHistory.value.items.find(row => row.id === rewrite.id).comparable, false);
   const deletedOutput = path.join(root, 'deleted-revision');
   const unavailable = await api(`${base}/recover`, { session, destination: deletedOutput, revision: first });
   assert.notEqual(unavailable.status, 200, 'removed revisions cannot be recovered');

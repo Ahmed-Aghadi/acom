@@ -169,16 +169,21 @@ fn path(home: &Path, agent: i64) -> PathBuf {
     home.join("native").join(format!("{agent}.db"))
 }
 
+fn open_db(path: &Path, flags: OpenFlags) -> io::Result<Connection> {
+    let db = Connection::open_with_flags(path, flags | OpenFlags::SQLITE_OPEN_NOFOLLOW)
+        .map_err(invalid)?;
+    db.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA foreign_keys=ON")
+        .map_err(invalid)?;
+    Ok(db)
+}
+
 fn db_at(path: &Path, writable: bool) -> io::Result<Connection> {
     let flags = if writable {
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE
     } else {
         OpenFlags::SQLITE_OPEN_READ_ONLY
     };
-    let db = Connection::open_with_flags(path, flags | OpenFlags::SQLITE_OPEN_NOFOLLOW)
-        .map_err(invalid)?;
-    db.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA foreign_keys=ON")
-        .map_err(invalid)?;
+    let db = open_db(path, flags)?;
     if writable {
         db.execute_batch("PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL")
             .map_err(invalid)?;
@@ -605,7 +610,8 @@ pub fn list(home: &Path, agent: i64, after: i64, limit: usize, max_bytes: usize)
     let mut items = Vec::new();
     let mut has_more = false;
     let mut bytes = 128;
-    if let Some(db) = read_db(&path(home, agent)).map_err(crate::archive::io)? {
+    if let Some(mut reader) = read_db(&path(home, agent)).map_err(crate::archive::io)? {
+        let db = reader.transaction()?;
         let history = db.table_exists(None, "revisions")?;
         let revision_sql = if history {
             "(SELECT coalesce(max(id),0) FROM revisions WHERE session=s.id)"
@@ -1154,6 +1160,8 @@ mod tests {
         assert_eq!(notice.changes, 1);
         let changes = list_changes(&f.home, 1, "test-session", 0, 20, 16000).unwrap();
         assert_eq!(changes["items"][1]["kind"], "rewrite");
+        assert_eq!(changes["items"][1]["comparable"], true);
+        assert_eq!(changes["items"][0]["comparable"], false);
         assert_eq!(changes["items"][1]["first_difference"], 4);
         let prior = changes["items"][0]["revision"].as_i64().unwrap();
         assert_eq!(notice.previous, prior);
@@ -1217,10 +1225,9 @@ mod tests {
         assert!(
             recover_revision(&f.home, 1, "test-session", prior, &f.tmp.0.join("pruned")).is_err()
         );
-        assert_eq!(
-            list_changes(&f.home, 1, "test-session", 0, 20, 16000).unwrap()["items"][1]["revision"],
-            selected
-        );
+        let pruned = list_changes(&f.home, 1, "test-session", 0, 20, 16000).unwrap();
+        assert_eq!(pruned["items"][1]["revision"], selected);
+        assert_eq!(pruned["items"][1]["comparable"], false);
         fs::write(&main, b"A B X E F").unwrap();
         f.capture(true).unwrap();
         let newest =
@@ -2013,6 +2020,31 @@ mod tests {
         assert_eq!(session["items"][0]["retained_history_payload_bytes"], total);
         let preview = cleanup_revisions(&f.home, 1, "test-session", first, None, false).unwrap();
         assert_eq!(preview["releasable_payload_bytes"], released);
+        // A preview for the first revision cannot authorize deleting the second.
+        let error = cleanup_revisions(
+            &f.home,
+            1,
+            "test-session",
+            second,
+            preview["preview_token"].as_str(),
+            true,
+        )
+        .unwrap_err();
+        assert_eq!(error.0, 409);
+        let other = path(&f.home, 2);
+        fs::copy(&store, &other).unwrap();
+        let error = cleanup_revisions(
+            &f.home,
+            2,
+            "test-session",
+            first,
+            preview["preview_token"].as_str(),
+            true,
+        )
+        .unwrap_err();
+        assert_eq!(error.0, 409);
+        let through_second =
+            cleanup_revisions(&f.home, 1, "test-session", second, None, false).unwrap();
         cleanup_revisions(
             &f.home,
             1,
@@ -2026,6 +2058,16 @@ mod tests {
             list(&f.home, 1, 0, 10, 16000).unwrap()["items"][0]["retained_history_payload_bytes"],
             total - released
         );
+        let error = cleanup_revisions(
+            &f.home,
+            1,
+            "test-session",
+            second,
+            through_second["preview_token"].as_str(),
+            true,
+        )
+        .unwrap_err();
+        assert_eq!(error.0, 409);
         assert!(
             recover_revision(
                 &f.home,
@@ -2086,6 +2128,9 @@ mod tests {
         let first_preview =
             cleanup_revisions(&f.home, 1, "test-session", first_revision, None, false).unwrap();
         assert_eq!(first_preview["releasable_payload_bytes"], 0);
+        let stale =
+            cleanup_revisions(&f.home, 1, "test-session2", second_revision, None, false).unwrap();
+        assert_eq!(stale["releasable_payload_bytes"], 0);
         cleanup_revisions(
             &f.home,
             1,
@@ -2098,6 +2143,16 @@ mod tests {
         let second_preview =
             cleanup_revisions(&f.home, 1, "test-session2", second_revision, None, false).unwrap();
         assert_eq!(second_preview["releasable_payload_bytes"], bytes);
+        let error = cleanup_revisions(
+            &f.home,
+            1,
+            "test-session2",
+            second_revision,
+            stale["preview_token"].as_str(),
+            true,
+        )
+        .unwrap_err();
+        assert_eq!(error.0, 409);
     }
 
     #[test]
