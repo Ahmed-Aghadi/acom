@@ -10294,7 +10294,7 @@ test('Jump to shows only installation views outside a project',async()=>fixture(
   data.projects=[];await manualPolling(page);await page.goto(new URL('/',page.url()).href);
   await page.locator('#jump-open').click();
   const dialog=page.locator('#jump-dialog');
-  assert.deepEqual(await dialog.locator('[role=option] > span:first-child').allTextContents(),['All projects','Application settings','Storage & archives']);
+  assert.deepEqual(await dialog.locator('[role=option] > span:first-child').allTextContents(),['All projects','Application settings','Issues','Storage & archives']);
   await dialog.getByRole('option',{name:/Application settings/}).click();
   await page.locator('#page-application').waitFor();
   assert.equal(await dialog.isVisible(),false);
@@ -10552,5 +10552,47 @@ test('Overview keeps the directory and resource panels usable across roster size
     assert.equal(await page.locator('#overview-attention').getAttribute('data-state'),populated?'review':'clear');
     assert.equal(await page.locator('.overview-support').evaluate(node=>getComputedStyle(node).gridTemplateColumns.split(' ').length),label==='desktop'?2:1);
     if(process.env.ACOM_UI_SCREENSHOT_DIR)await page.screenshot({path:path.join(process.env.ACOM_UI_SCREENSHOT_DIR,`overview-${populated?'populated':'empty'}-${theme}-${label}.png`),fullPage:true});
+  }
+}));
+
+test('installation directory gives an actionable project scan across themes and widths', async () => fixture(async (page,data) => {
+  data.agents=[
+    {id:1,project:projectId(1),state:'working',name:'Builder',harness:'codex'},
+    {id:2,project:projectId(1),state:'crashed',name:'Reviewer',harness:'codex'},
+    {id:3,project:projectId(2),state:'paused',name:'Writer',harness:'claude'}
+  ];
+  data.threads=[{id:1,project:projectId(2),title:'Review',members:[0],messages:[{id:1,sender:3,at:1720000000,text:'Please review'}]}];
+  await page.goto(new URL('/',page.url()).href);
+  await page.locator('#dashboard-rows tr').last().waitFor();
+  assert.equal(await page.locator('[data-dashboard-summary=projects]').innerText(),'2');
+  assert.equal(await page.locator('[data-dashboard-summary=active]').innerText(),'1');
+  assert.equal(await page.locator('[data-dashboard-summary=attention]').innerText(),'2');
+  assert.equal(await page.locator('[data-dashboard-summary=unread]').innerText(),'1');
+  const projectRows=page.locator('#dashboard-rows tr');
+  assert.equal(await projectRows.first().locator('.dashboard-next-action').getAttribute('href'),`/?project=${projectId(1)}#agents-crashed`);
+  assert.equal(await projectRows.last().locator('.dashboard-next-action').getAttribute('href'),`/?project=${projectId(2)}#threads-unread`);
+  assert.match(await projectRows.last().locator('.dashboard-signal').innerText(),/1 unread/);
+  await page.locator('#dashboard-issues').click();
+  await page.locator('#page-issues.active').waitFor();
+  await page.locator('#all-projects-link').click();
+  for(const theme of ['light','dark'])for(const width of [1440,390,320]) {
+    await page.setViewportSize({width,height:800});await page.emulateMedia({colorScheme:theme});await page.evaluate(theme=>{document.documentElement.dataset.theme=theme;},theme);await page.waitForTimeout(180);
+    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),true,`${theme} ${width}px directory fits`);
+    assert.equal(await projectRows.first().locator('.dashboard-next-action').isVisible(),true);
+    if(process.env.ACOM_UI_SCREENSHOT_DIR)await page.screenshot({path:path.join(process.env.ACOM_UI_SCREENSHOT_DIR,`directory-populated-${theme}-${width}.png`),fullPage:true});
+  }
+  const nextAction=projectRows.first().locator('.dashboard-next-action');
+  await nextAction.focus();
+  data.agents[1].state='done';await page.evaluate(()=>refresh());
+  assert.equal(await nextAction.getAttribute('href'),`/?project=${projectId(1)}`);
+  assert.equal(await nextAction.evaluate(node=>node===document.activeElement),true,'polling keeps the focused project action');
+  assert.equal(await page.locator('[data-dashboard-summary=attention]').innerText(),'1');
+  data.agents=[];data.threads=[];data.projects=[];
+  await page.evaluate(()=>refresh());
+  await page.getByText('No projects yet.',{exact:true}).waitFor();
+  for(const theme of ['light','dark'])for(const width of [1440,390]) {
+    await page.setViewportSize({width,height:800});await page.emulateMedia({colorScheme:theme});await page.evaluate(theme=>{document.documentElement.dataset.theme=theme;},theme);await page.waitForTimeout(180);
+    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),true,`${theme} ${width}px empty directory fits`);
+    if(process.env.ACOM_UI_SCREENSHOT_DIR)await page.screenshot({path:path.join(process.env.ACOM_UI_SCREENSHOT_DIR,`directory-empty-${theme}-${width}.png`),fullPage:true});
   }
 }));

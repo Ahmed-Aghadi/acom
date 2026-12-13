@@ -48,6 +48,7 @@ window.createProjectDashboard = function ({api, onStatus}) {
     const hold = child(cell, 'span', 'dashboard-hold');
     hold.textContent = 'Starts on hold';
     const path = child(cell, 'span', 'dashboard-path');
+    const signal = child(cell, 'span', 'dashboard-signal');
     const counts = metrics.map(([key, label, hash]) => {
       const cell = child(row, 'td', 'dashboard-metric');
       cell.dataset.metric = key;
@@ -58,12 +59,30 @@ window.createProjectDashboard = function ({api, onStatus}) {
       const mobileLabel = child(link, 'span', 'dashboard-metric-label');
       return {link, number, key, label, mobileLabel};
     });
-    return {row, name, hold, path, counts};
+    const actionCell = child(row, 'td', 'dashboard-action-cell');
+    actionCell.setAttribute('role', 'cell');
+    const action = child(actionCell, 'a', 'dashboard-next-action');
+    const actionText = child(action, 'span');
+    const arrow = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    arrow.setAttribute('class', 'icon');
+    arrow.setAttribute('viewBox', '0 0 24 24');
+    arrow.setAttribute('aria-hidden', 'true');
+    arrow.innerHTML = '<path d="M5 12h14m-6-6 6 6-6 6"/>';
+    action.append(arrow);
+    return {row, name, hold, path, signal, counts, action, actionText};
   }
 
   function render(page) {
     const totals = (count, noun) => count.toLocaleString() + ' ' + noun + (count === 1 ? '' : 's');
     for (const field of view.querySelectorAll('[data-total]')) write(field, page[field.dataset.total]?.toLocaleString() ?? '—');
+    const summary = {
+      projects: page.total_projects,
+      agents: page.total_agents,
+      active: page.total_working == null || page.total_idle == null ? null : page.total_working + page.total_idle,
+      attention: page.total_crashed == null || page.total_paused == null ? null : page.total_crashed + page.total_paused,
+      unread: page.total_unread
+    };
+    for (const field of view.querySelectorAll('[data-dashboard-summary]')) write(field, summary[field.dataset.dashboardSummary]?.toLocaleString() ?? '—');
     const keep = new Set(page.items.map(project => project.id));
     for (const [id, item] of rows) {
       if (!keep.has(id)) { item.row.remove(); rows.delete(id); }
@@ -76,6 +95,21 @@ window.createProjectDashboard = function ({api, onStatus}) {
       write(item.name, projectName);
       write(item.path, project.path ?? 'Path omitted from this page.');
       item.hold.hidden = !project.starts_held;
+      const signals = [
+        ['crashed', 'crashed'], ['unread', 'unread'], ['paused', 'paused']
+      ].filter(([key]) => project[key] > 0).map(([key, label]) => `${project[key].toLocaleString()} ${label}`);
+      if (project.starts_held) signals.push('starts on hold');
+      const statusKnown = ['crashed', 'unread', 'paused'].every(key => project[key] != null);
+      write(item.signal, signals.join(' · ') || (statusKnown ? 'No paused, crashed or unread' : 'Status unavailable'));
+      item.row.dataset.attention = signals.length ? 'true' : 'false';
+      const priority = project.crashed > 0 ? ['Review crashes', 'agents-crashed']
+        : project.unread > 0 ? ['Read messages', 'threads-unread']
+        : project.paused > 0 ? ['Review pauses', 'agents-paused']
+        : project.starts_held ? ['Review start hold', '']
+        : ['Open project', ''];
+      write(item.actionText, priority[0]);
+      item.action.href = item.name.getAttribute('href') + (priority[1] ? '#' + priority[1] : '');
+      item.action.setAttribute('aria-label', `${priority[0]} in ${projectName}`);
       for (const {link, number, key, label, mobileLabel} of item.counts) {
         const count = project[key];
         const units = count === 1 ? label.replace(/s$/, '') : label;
@@ -164,6 +198,8 @@ window.createProjectDashboard = function ({api, onStatus}) {
       if (body.childElementCount === 0) empty.hidden = true;
     });
   }
+
+  find('#dashboard-issues').addEventListener('click', () => document.querySelector('[data-page=issues]')?.click());
 
   search.addEventListener('input', () => {
     deactivate();

@@ -79,7 +79,7 @@ test('dashboard keeps a stable visible page as counts, queries and layouts chang
   assert.equal(await rows.last().locator('[data-metric="unread"] a').getAttribute('href'), '/?project=30#threads-unread');
   assert.equal(await rows.last().locator('[data-metric="working"]').isVisible(), true);
   await page.setViewportSize({width: 390, height: 844});
-  for (const hash of destinations) assert.equal(await rows.last().locator(`a[href$="#${hash}"]`).isVisible(),true);
+  for (const hash of destinations) assert.equal(await rows.last().locator(`.dashboard-metric a[href$="#${hash}"]`).isVisible(),true);
   const unreadLink = rows.last().locator('[data-metric="unread"] a');
   await unreadLink.focus();
   await page.evaluate(async () => { entries.at(-1).unread=0; delete entries.at(-1).working; window.rev++; await dash.refresh(); });
