@@ -127,7 +127,7 @@ Under **Model weights and notes**, save dated observations and optional relative
 - **Pause project** and **Resume project** affect the current project. Global controls are under **All-project actions**. Agent-list filters never narrow those actions.
 - Choose exactly which states an agent can pause, resume, close or reopen for its helpers, selected agents, or the whole project. Under **Delegated controls → Project locks**, grant **Disable** and **Enable** separately for named locks or all current and future project locks. Grants start empty. Only the user manages global lock availability.
 
-Reported tokens and context appear alongside activity. Historical charts support inspection, zoom and optional live following. Missing or incomplete accounting stays distinct from measured zero. See [limits, recovery and metrics](docs/usage.md) for their exact behavior.
+Reported tokens and context appear alongside activity. In [Usage history](docs/usage.md#historical-metrics), drag across a chart or choose **Select range** and tap two endpoints. Adjust the times, then choose **Zoom to range**. **Reset view** restores the previous period. Missing or incomplete accounting stays distinct from measured zero. See [limits, recovery and metrics](docs/usage.md) for their exact behavior.
 
 ## Data and shutdown
 

@@ -1185,6 +1185,23 @@ test('replaced agents have read-only delegated controls and failed permission wr
   assert.match(await page.locator('#permission-status').textContent(),/Replaced agents/);
 }));
 
+test('opening Usage before the initial project response loads its history without waiting for a poll',async()=>fixture(async(page,data)=>{
+  await manualPolling(page);
+  const held=await holdRequest(page,url=>url.pathname==='/overview','GET');
+  const status=page.locator('#overview-history-host p[role=status]');
+  try{
+    await page.reload();await held.started;
+    await page.locator('[data-page=usage]').click();
+    await status.waitFor();
+    assert.equal(data.wireRequests.some(request=>request.url.startsWith('/metrics/projects?')),false);
+  }finally{held.release();await held.remove();}
+  await page.waitForFunction(()=>!refreshPending);
+  await status.filter({hasText:/history records? loaded/}).waitFor({timeout:2000});
+  const reads=data.wireRequests.filter(request=>request.url.startsWith('/metrics/projects?'));
+  assert.equal(reads.length,1);
+  assert.equal(new URL(reads[0].url,'http://fixture').searchParams.get('projects'),projectId(1));
+}));
+
 test('history panels load only on demand and keep project, agent and account request scopes distinct',async()=>fixture(async(page,data)=>{
   data.agents=[{id:1,project:projectId(1),name:'History worker',state:'idle'}];
   await manualPolling(page);await reloadPage(page);
@@ -9946,4 +9963,68 @@ test('Jump to shows only installation views outside a project',async()=>fixture(
   await dialog.getByRole('option',{name:/Application settings/}).click();
   await page.locator('#page-application').waitFor();
   assert.equal(await dialog.isVisible(),false);
+}));
+
+for(const [width,theme] of [[320,'dark'],[390,'light'],[1280,'dark'],[1560,'light']])test('usage range drafts in project and agent views at '+width+'px',async()=>fixture(async(page,data)=>{
+  await manualPolling(page);
+  data.agents=[{id:1,project:projectId(1),name:'Documentation',state:'idle',task:'Review the examples'}];
+  await page.setViewportSize({width,height:930});await page.emulateMedia({colorScheme:theme});await reloadPage(page);
+  const reads=[];
+  await page.route(/\/metrics(?:\/projects)?\?/,async route=>{
+    const url=new URL(route.request().url()),params=url.searchParams;
+    const from=Number(params.get('from')),to=Number(params.get('to'));
+    reads.push({url,from,to});
+    const items=Array.from({length:36},(_,i)=>{
+      const at=from+Math.floor(i*(to-from)/36);
+      const point={observed_at:at,value_observed_at:at,value:{kind:'counter',value:String(15200+i*700+Math.floor(i/9)*15000)},quality:'final'};
+      return {id:i+1,series:{entity:'agent:1',metric:'total_tokens',kind:'counter'},project:projectId(1),origin:{id:'sample-origin'},envelope:{first:point,last:point,minimum:point,maximum:point,qualities:['final']}};
+    });
+    await route.fulfill({json:{items,range:{from,to},next:null}});
+  });
+  const project=page.locator('#overview-history-host'),agent=page.locator('#agent-history-host');
+  await openSidebar(page);await page.locator('[data-page=usage]').click();
+  for(const host of [project,agent]){
+    if(host===agent){
+      await openSidebar(page);await page.locator('[data-page=overview]').click();
+      await page.locator('[data-action=details]').first().click();await page.locator('#agent-tabs-usage').click();
+    }
+    const plot=host.locator('svg'),apply=host.getByRole('button',{name:'Zoom to range'});
+    await plot.waitFor();await plot.evaluate(el=>el.scrollIntoView({block:'center'}));
+    const bounds=await plot.boundingBox(),y=bounds.y+100;
+    assert.ok(bounds.width<=width&&bounds.x>=0&&bounds.x+bounds.width<=width+1,'the plot fits in the visible viewport');
+    const loaded=reads.length;
+    const filters=host.getByRole('button',{name:'History filters',exact:true});
+    if(width<600){
+      assert.ok(await filters.isVisible(),'phone filters use a disclosure above the plot');
+      assert.ok(!await host.getByLabel('Time range',{exact:true}).isVisible());
+      assert.ok(await host.getByRole('button',{name:'Refresh',exact:true}).isVisible());
+      await filters.click();assert.ok(await host.getByLabel('Time range',{exact:true}).isVisible());
+      await filters.click();await plot.evaluate(el=>el.scrollIntoView({block:'center'}));
+    }else assert.ok(!await filters.isVisible());
+    await page.mouse.move(bounds.x+bounds.width*.4,y);await page.mouse.down();await page.mouse.move(bounds.x+bounds.width*.8,y,{steps:5});await page.mouse.up();
+    await apply.waitFor();
+    const stamp=await host.getByLabel('Selection start').inputValue();
+    await page.evaluate(()=>refresh());
+    assert.equal(await host.getByLabel('Selection start').inputValue(),stamp);
+    assert.equal(reads.length,loaded,'a draft is local until the owner applies it');
+    assert.ok(await host.evaluate(el=>el.scrollWidth<=el.clientWidth+1),'labels and controls stay inside their chart');
+    if(process.env.ACOM_UI_SCREENSHOT_DIR){
+      await plot.evaluate(el=>el.scrollIntoView({block:'center'}));
+      await page.screenshot({path:path.join(process.env.ACOM_UI_SCREENSHOT_DIR,'range-'+(host===project?'project':'agent')+'-'+width+'.png'),fullPage:host===project});
+    }
+    await apply.click();
+    await host.getByRole('status').filter({hasText:/history records loaded/}).waitFor();
+    assert.equal(reads.length,loaded+1,'one request for the applied interval');
+    const {url,from,to}=reads.at(-1);
+    assert.equal(url.pathname,host===project?'/metrics/projects':'/p/'+projectId(1)+'/metrics');
+    assert.ok(from<to&&from>reads[loaded-1].from&&to<reads[loaded-1].to);
+    assert.equal(await host.getByLabel('Time range',{exact:true}).inputValue(),'custom');
+    assert.ok(await host.evaluate(el=>el.scrollWidth<=el.clientWidth+1),'custom dates fit the available width');
+    if(host===agent){
+      await host.getByRole('button',{name:'Select range',exact:true}).click();
+      await host.getByLabel('Selection start').press('Escape');
+      assert.equal(await page.locator('#agent-dialog').isVisible(),true,'Escape cancels the range without closing agent details');
+    }
+  }
+  assert.equal(data.requests.length,0,'range selection never changes recorded data');
 }));

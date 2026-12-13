@@ -101,7 +101,8 @@ ACOM_BROWSER_TEST=1 node --test tests/search.cjs
 With Playwright WebKit available, use `ACOM_UI_BROWSER=webkit` to exercise the same responsive views in a second browser engine. For example:
 
 ```sh
-ACOM_UI_BROWSER=webkit node --test --test-name-pattern='workspace design has readable|phone navigation|phone agent view' tests/ui.cjs
+ACOM_UI_BROWSER=webkit node --test tests/charts.cjs
+ACOM_UI_BROWSER=webkit node --test --test-name-pattern='workspace design has readable|phone navigation|phone agent view|opening Usage before|usage range drafts' tests/ui.cjs
 ```
 
 For the real-server browser dashboard, project setup, settings and filter flows:

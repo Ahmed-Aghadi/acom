@@ -462,6 +462,8 @@ Source writes mark a durable monotonic capture generation; optional-history call
 
 Project history contains agent token/context series. Global history contains account usage/check observations, not project records. All-project views query explicit project UUIDs and keep local IDs/origins qualified. Known subtotals include quality/unknown/correction coverage, not a fabricated continuous aggregate timeline. Scopes are all stored history, recorded_here (installation UUID), and since_import (exact current recording-origin ID). Imports always create a new origin/baseline, including same-second/same-installation restores; wall time alone cannot separate archived work.
 
+Chart selections are local drafts. Dragging, tapping two endpoints or editing local times keeps the displayed time scale fixed, including when an earlier follow request completes. Applying a valid subrange requests those bounds and stops following. Cancelling keeps the original view. Reset restores the pre-zoom period. Changing the project, agent or query discards an unfinished selection. Maintenance previews require an applied range and use the displayed source. Account history always uses global endpoints, independent of any hidden project selection.
+
 Endpoint parameters and maintenance contracts are in the [metrics API reference](#metrics-endpoints).
 
 ## Project archives
