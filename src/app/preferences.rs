@@ -56,14 +56,6 @@ impl Filter {
     }
 }
 
-fn present<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-    T: Deserialize<'de>,
-{
-    T::deserialize(deserializer).map(Some)
-}
-
 fn decode<T: serde::de::DeserializeOwned>(value: &Value) -> R<T> {
     if !value.is_object() {
         return Err(bad("preferences and preference limits must be objects"));
@@ -327,7 +319,7 @@ fn editor_limits(
         "edit"
     };
     let limits =
-        controls::matching_preferences(st, actor, a.id, &format!("{action}-{kind}"), &a.state)?;
+        controls::matching_grant_limits(st, actor, a.id, &format!("{action}-{kind}"), &a.state)?;
     let owner_controlled: bool = st.db.query_row(
         "SELECT EXISTS(SELECT 1 FROM preferences WHERE agent=?1 AND kind=?2 AND author=0)
              OR (?2='wake' AND EXISTS(SELECT 1 FROM wake_rules WHERE project=?3 AND (audience='' OR audience=?4)))",

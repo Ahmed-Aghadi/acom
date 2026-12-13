@@ -433,6 +433,16 @@ pub struct Prompts {
     pub resume: String,
     pub compact: String,
 }
+
+// Only an omitted field gets None. Decode any supplied value, including null, as T.
+fn present<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(deserializer).map(Some)
+}
+
 // Serde also decodes a struct from a positional array. An empty array would
 // silently stand in for a policy initialized entirely from its defaults.
 fn object_only<'de, D, T>(d: D) -> Result<T, D::Error>

@@ -1228,7 +1228,15 @@ test('self preference grants are independent, versioned, field-limited and subor
   const guidance={text:'Inspect changes',occasions:['wake']};
   await refuse({guidance});
   const original=await api('GET',permissions);
-  for(const invalid of [['self-wake','self',null,['working']],{...selfGrant('wake'),scope:'project'},{...selfGrant('wake'),limits:null},{...selfGrant('guidance'),states:['idle']},{...selfGrant('guidance'),limits:{occasions:null}},{...selfGrant('wake'),limits:{tags:['x','x']}}]){
+  for(const invalid of [
+    ['self-wake','self',null,['working']],
+    {...selfGrant('wake'),scope:'project'},
+    {...selfGrant('wake'),agents:null},
+    {...selfGrant('wake'),limits:null},
+    {...selfGrant('guidance'),states:['idle']},
+    {...selfGrant('guidance'),limits:{occasions:null}},
+    {...selfGrant('wake'),limits:{tags:['x','x']}},
+  ]){
     await denied('PUT',permissions,{version:original.version,grants:[invalid]});
     assert.deepEqual(await api('GET',permissions),original);
   }
@@ -1306,6 +1314,10 @@ test('delegation is independent from use and can be narrowed, traced and revoked
   await invalid(1,2,[grant,selfGrant('wake')]);
   assert.equal((await permissions(2)).effective?.length||0,0);
   const file=path.join(root,'synthetic-grants.json');
+  fs.writeFileSync(file,JSON.stringify([delegation({...grant,agents:null})]));
+  const refused=cli(['--json','permissions','issue','2','--file',file],1);
+  assert.notEqual(refused.status,0,'an explicitly null target list is invalid inside a delegated grant');
+  assert.equal((await permissions(2)).delegation,undefined);
   fs.writeFileSync(file,JSON.stringify([delegation(grant)]));
   const assigned=cli(['--json','permissions','issue','2','--file',file],1);
   assert.equal(assigned.status,0,assigned.stderr);

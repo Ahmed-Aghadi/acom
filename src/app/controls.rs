@@ -18,20 +18,19 @@ const ACTIONS: [&str; 4] = ["pause", "resume", "close", "reopen"];
 pub struct LifecycleGrant {
     pub action: String,
     pub scope: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
     pub agents: Option<Vec<i64>>,
     pub states: Vec<String>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "present_limits"
+        deserialize_with = "present"
     )]
     pub limits: Option<Value>,
-}
-
-// Explicit null must not be decoded as an omitted, unrestricted grant.
-fn present_limits<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Value>, D::Error> {
-    Value::deserialize(d).map(Some)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -396,10 +395,10 @@ pub(super) fn authorize(st: &St, caller: i64, target: i64, action: &str, state: 
     if caller == 0 {
         return Ok(());
     }
-    matching_preferences(st, caller, target, action, state).map(|_| ())
+    matching_grant_limits(st, caller, target, action, state).map(|_| ())
 }
 
-pub(super) fn matching_preferences(
+pub(super) fn matching_grant_limits(
     st: &St,
     caller: i64,
     target: i64,
