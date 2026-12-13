@@ -4978,7 +4978,14 @@
     $('#agent-dialog').addEventListener('close', () => {
       if ($('#agent-dialog').open) return;
       const entry=permissionDrafts.get(localKey(selectedAgent));
-      if(entry)entry.lockGrants={...entry.lockGrants,open:false,items:[],page:null,loading:false,error:''};
+      if(entry){
+        entry.lockGrants={...entry.lockGrants,open:false,items:[],page:null,loading:false,error:''};
+        // A saved draft can be fetched on demand. Never pin detached editor
+        // nodes or a large delegation history for every agent ever inspected.
+        entry.advanced.view=null;
+        entry.sourceKey=null;entry.records=null;entry.sources=null;
+        if(!entry.saving&&!entry.notify&&!permissionDirty(entry))permissionDrafts.delete(localKey(selectedAgent));
+      }
       selectedAgent=null;agentRequest++;
     });
     $('#agent-dialog').addEventListener('keydown',event=>{if(event.key==='Enter'&&event.target.matches('input:not([type=checkbox])'))event.preventDefault();});
@@ -6510,7 +6517,15 @@
       event.preventDefault();
       const form = event.currentTarget;
       const button = event.submitter;
-      const submission = dialogSubmission(form,()=>launchPermissions.groups);
+      // Unnamed permission inputs are deliberately absent from FormData. Keep the
+      // draft even if a later edit is incomplete and cannot yet be submitted.
+      const submission = dialogSubmission(form,()=>[
+        launchPermissions.groups, launchPermissions.advanced.rows,
+        ...lockGrantActions.map(action=>{
+          const grant=launchPermissions.lockGrants[action];
+          return [grant.all,[...grant.names]];
+        })
+      ]);
       const data = Object.fromEntries(new FormData(form));
       if (button) button.disabled = true;
       try {

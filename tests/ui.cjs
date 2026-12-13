@@ -9823,3 +9823,59 @@ test('per-agent guidance policy can change and clear each byte limit without cha
   assert.deepEqual(data.settings.preference_limits,{guidance_bytes:null,compact_bytes:3500});
   for(const [key,value] of Object.entries(before))assert.equal(data.settings.prompts[key],value);
 }));
+
+for(const kind of ['self','lock','limit'])test('late launch completion preserves a new '+kind+' permission draft',async()=>fixture(async(page,data)=>{
+  const held=await holdRequest(page,'**/agents');
+  try{
+    await openLaunch(page);await addLaunchGrant(page);
+    const panel=page.locator('#launch-permissions');
+    const own=panel.getByRole('checkbox',{name:'Edit its own guidance',exact:true});
+    if(kind==='limit'){
+      await own.check();
+      await panel.getByText('Advanced permissions',{exact:true}).click();
+      await panel.locator('.po-card > summary').click();
+      await panel.getByLabel('Limit this preference permission').check();
+      await panel.getByLabel('Cap guidance size').check();
+      await panel.getByLabel('Maximum UTF-8 bytes').fill('500');
+    }
+    await page.locator('#launch-form [name=task]').fill('Review inputs');
+    await page.locator('#launch-form button.primary').click();await held.started;
+    if(kind==='self')await own.check();
+    if(kind==='limit')await panel.getByLabel('Maximum UTF-8 bytes').fill('750');
+    if(kind==='lock'){
+      await panel.locator('[data-lock-grants] > summary').click();
+      await panel.getByLabel('Enable · All current and future project locks').check();
+    }
+    held.release();await held.remove();
+    await page.waitForFunction(()=>document.querySelector('#toast').textContent==='Agent launched');
+    assert.equal(await page.locator('#launch-dialog').isVisible(),true);
+    assert.equal(await panel.locator('#launch-permission-count').textContent(),'· 2 grants');
+    const sent=data.requests.find(row=>row.url==='/agents').body.grants;
+    if(kind==='limit'){
+      assert.equal(sent.find(g=>g.action==='self-guidance').limits.max_bytes,500);
+      assert.equal(await panel.getByLabel('Maximum UTF-8 bytes').inputValue(),'750');
+    }else assert.equal(sent.length,1);
+  }finally{held.release();await held.remove();}
+}));
+
+test('only edited permission drafts survive inspecting different agents',async()=>fixture(async(page,data)=>{
+  await manualPolling(page);data.agents=designAgents();await reloadPage(page);
+  const open=async index=>{
+    await page.locator('[data-action=details]').nth(index).click();
+    await page.locator('#agent-tabs-configuration').click();
+    if(!await page.locator('#agent-permissions').evaluate(el=>el.open))await page.locator('#agent-permissions > summary').click();
+    await page.waitForFunction(()=>permissionEntry().loaded&&!permissionEntry().loading);
+  };
+  const close=async()=>{
+    await page.locator('#agent-dialog .dialog-close').click();
+    await page.waitForFunction(()=>selectedAgent==null);
+  };
+  await open(0);await close();
+  assert.equal(await page.evaluate(()=>permissionDrafts.size),0);
+  await open(1);
+  const own=page.locator('#agent-permissions').getByRole('checkbox',{name:'Edit its own guidance',exact:true});
+  await own.check();await close();
+  assert.equal(await page.evaluate(()=>permissionDrafts.size),1);
+  await open(0);await close();await open(1);
+  assert.equal(await own.isChecked(),true);
+}));
