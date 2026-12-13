@@ -10166,6 +10166,72 @@ test('wide conversations keep short-message actions together without wrapping th
   }
 }));
 
+test('thread rows put the unread signal beside the title and an empty list keeps one creation action',async()=>fixture(async(page,data)=>{
+  data.threads=[conversation([incoming(1,'Please review the final notes')],{title:'Review integration'})];
+  await manualPolling(page);await page.setViewportSize({width:320,height:700});await reloadPage(page);
+  await openSidebar(page);await page.locator('[data-page=threads]').click();
+  const row=page.locator('[data-thread="1"]');await row.waitFor();
+  const heading=await row.evaluate(node=>{
+    const title=node.querySelector('strong').getBoundingClientRect(),unread=node.querySelector('[data-part=unread]').getBoundingClientRect();
+    return {aligned:Math.abs(title.top-unread.top)<18,contained:unread.right<=node.getBoundingClientRect().right+1};
+  });
+  assert.equal(heading.aligned&&heading.contained,true,'title and unread count form one scannable row at 320px');
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+  data.threads=[];await page.evaluate(()=>refresh());
+  await page.locator('#thread-list .empty').filter({hasText:'Use New above'}).waitFor();
+  assert.equal(await page.locator('[data-open="thread-dialog"]').count(),1,'empty guidance does not duplicate the primary action');
+  await page.locator('.thread-list .panel-head [data-open="thread-dialog"]').click();
+  assert.equal(await page.locator('#thread-dialog').isVisible(),true);
+}));
+
+test('conversation composer keeps its message field above a compact action footer on desktop and phone',async()=>fixture(async(page,data)=>{
+  data.threads=[conversation([incoming(1,'Please check this draft'),{id:2,sender:0,at:1720000020,text:'I will review it.'}],{title:'Draft review'})];
+  data.reads[1]=2;
+  await manualPolling(page);await page.setViewportSize({width:1440,height:850});await reloadPage(page);
+  await page.locator('[data-page=threads]').click();await page.locator('[data-thread="1"]').click();
+  for(const width of [1440,320]){
+    await page.setViewportSize({width,height:850});
+    const layout=await page.locator('#message-form').evaluate(form=>{
+      const field=form.querySelector('textarea').getBoundingClientRect(),send=form.querySelector('button.primary').getBoundingClientRect(),box=form.getBoundingClientRect();
+      return {fieldAbove:field.bottom<=send.top+1,fieldWide:field.width>=Math.min(box.width-40,800),sendInside:send.right<=box.right+1,overflow:document.documentElement.scrollWidth-innerWidth};
+    });
+    assert.equal(layout.fieldAbove&&layout.fieldWide&&layout.sendInside&&layout.overflow<=0,true,`${width}px: ${JSON.stringify(layout)}`);
+  }
+}));
+
+test('conversation list and reading view remain bounded in light and dark at desktop and 320px',async()=>fixture(async(page,data)=>{
+  await manualPolling(page);
+  for(const theme of ['light','dark'])for(const width of [1440,320]){
+    data.threads=[];data.reads[1]=0;
+    await page.setViewportSize({width,height:720});await page.emulateMedia({colorScheme:theme});
+    await page.goto(new URL(`/?project=${projectId(1)}`,page.url()).href);
+    await page.waitForFunction(()=>document.querySelector('#live-text').textContent==='live');
+    await openSidebar(page);await page.locator('[data-page=threads]').click();
+    await page.locator('#thread-list .thread-empty').waitFor();
+    const capture=async name=>{
+      assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true,`${theme} ${width}px ${name} fits the viewport`);
+      if(process.env.ACOM_UI_SCREENSHOT_DIR)await page.screenshot({path:path.join(process.env.ACOM_UI_SCREENSHOT_DIR,`conversation-${name}-${theme}-${width}.png`)});
+    };
+    await capture('list-empty');
+    data.threads=[conversation([],{title:'Review notes'})];await page.evaluate(()=>refresh());
+    const row=page.locator('[data-thread="1"]');await row.waitFor();await capture('list-populated');
+    await row.click();await page.locator('#messages .empty').waitFor();await capture('thread-empty');
+    await page.locator('#thread-details > summary').click();await capture('thread-details');
+    if(width===320){
+      await page.locator('#toggle-thread-closed').scrollIntoViewIfNeeded();
+      assert.equal(await page.locator('#toggle-thread-closed').evaluate(button=>{const rect=button.getBoundingClientRect(),pane=button.closest('#thread-details').getBoundingClientRect();return rect.top>=pane.top&&rect.bottom<=pane.bottom;}),true,'thread management remains reachable inside the phone disclosure');
+    }
+    await page.locator('#thread-details > summary').click();
+    data.threads[0].messages.push({...incoming(1,'The review notes are ready. Please check the open questions.'),at:1720000000},{id:2,sender:0,at:1720000020,text:'I will check them and reply here.'});
+    await page.evaluate(()=>refresh());await page.locator('[data-message="2"]').waitFor();
+    await capture('thread-populated');
+    if(width===320){
+      const controls=await page.locator('#thread-message-search,#thread-details > summary,#close-thread,#message-form button.primary').evaluateAll(nodes=>nodes.map(node=>{const box=node.getBoundingClientRect();return {left:box.left,right:box.right,top:box.top,bottom:box.bottom};}));
+      assert.ok(controls.every(box=>box.left>=0&&box.right<=width&&box.top>=0&&box.bottom<=720),`${theme} phone controls remain in view: ${JSON.stringify(controls)}`);
+    }
+  }
+}));
+
 test('Jump to shows only installation views outside a project',async()=>fixture(async(page,data)=>{
   data.projects=[];await manualPolling(page);await page.goto(new URL('/',page.url()).href);
   await page.locator('#jump-open').click();

@@ -489,24 +489,29 @@
     main:has(> #page-threads.active) { display:flex; flex-direction:column; padding:0; }
     .thread-layout.panel { border:0; border-radius:0; }
     #page-threads.active { display: flex; flex-direction: column; flex: 1; min-height: 0; }
-    #threads-title { font-size:20px; }
-    .thread-layout { display: grid; grid-template-columns: clamp(284px,26%,350px) minmax(0,1fr); flex: 1; min-height: 0; }
-    .thread-list { min-height: 0; overflow-y: auto; overscroll-behavior: contain; border-right: 1px solid var(--line); background: var(--surface); }
-    .thread-list .panel-head { padding:14px 14px 0; border:0; min-height:0; }
-    .thread-list .panel-head button + button { margin-left:0; }
-    #open-message-search { display:grid; place-items:center; width:34px; padding:0; }
-    .thread-tools { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:8px; padding:12px 14px; border-bottom:1px solid var(--line); }
-    .thread-tools > :is(.search-field,.filter-actions,#thread-sort-status,details[open],details[open]+.thread-sort) { grid-column:1/-1; }
-    .thread-tools > .filter-actions { padding:0; gap:2px; }
-    .thread-tools .filter-actions button { flex:auto; padding-inline:4px; }
-    .thread-tools input { background:var(--panel); font-size:14px; }
-    .thread-sort select { padding:5px 6px; font-size:12px; }
-    .thread-sort { justify-self:end; }
+    #threads-title { font-size:20px; letter-spacing:-.03em; }
+    .thread-layout { display: grid; grid-template-columns: clamp(296px,29%,360px) minmax(0,1fr); flex: 1; min-height: 0; }
+    .thread-list { min-width:0; min-height: 0; overflow-y: auto; overscroll-behavior: contain; border-right: 1px solid var(--line); background: var(--panel); }
+    .thread-list .panel-head { flex-wrap:nowrap; gap:9px; padding:19px 18px 10px; border:0; min-height:0; }
+    .thread-list .panel-head .count { margin-right:auto; }
+    .thread-list .panel-head button { margin-left:0; }
+    .thread-list .panel-head [data-open="thread-dialog"] { display:flex; align-items:center; gap:3px; }
+    .thread-list .panel-head [data-open="thread-dialog"] .icon { width:15px; height:15px; }
+    #open-message-search { display:grid; place-items:center; width:36px; min-width:36px; padding:0; background:transparent; border-color:transparent; color:var(--secondary); }
+    #open-message-search:hover { background:var(--surface); }
+    .thread-tools { display:flex; flex-wrap:wrap; align-items:center; gap:10px 8px; padding:10px 18px 16px; border-bottom:1px solid var(--line); }
+    .thread-tools > .search-field, .thread-tools > .filter-actions, #thread-sort-status, .thread-tools > details[open] { flex-basis:100%; }
+    .thread-tools > .filter-actions { padding:0; gap:4px; }
+    .thread-tools .filter-actions button { flex:auto; min-height:32px; padding:5px 7px; border-radius:6px; white-space:nowrap; }
+    .thread-tools input { background:var(--bg); font-size:13px; }
+    .thread-sort select { padding:5px 7px; font-size:12px; background:transparent; border-color:transparent; }
+    .thread-sort { flex:0 0 auto; max-width:54%; margin-left:auto; }
     #thread-sort-status:empty { display:none; }
     #thread-sort-status { white-space:normal; overflow-wrap:anywhere; margin:0; font-size: 12px; }
     .thread-search-filters { margin:0; min-width:0; font-size:12px; }
     .thread-search-filters label { margin-top: 12px; }
     .thread-search-filters summary { cursor:pointer; padding-block:6px; color:var(--secondary); }
+    .thread-search-filters[open] { padding:0 10px 12px; border:1px solid var(--line); border-radius:8px; background:var(--bg); }
     #thread-filter-members-picker { max-height: 180px; overflow: auto; overscroll-behavior: contain; }
     #thread-filter-members-picker label { display: flex; align-items: center; gap: 8px; margin: 0; padding: 8px 0; }
     #thread-filter-members-picker input { width: auto; }
@@ -525,33 +530,47 @@
     mark { background: #ffdf84; color: #202124; }
     #agent-threads-items { max-height: 240px; overflow: auto; overscroll-behavior: contain; }
     #agent-threads-items button { display: block; margin: 8px 0; max-width: 100%; white-space: normal; overflow-wrap: anywhere; text-align: left; }
-    .thread-row { display:block; width:100%; min-height:0; padding:12px 16px; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; background: transparent; text-align: left; }
-    .thread-row:hover { background: var(--panel); }
-    .thread-row.active { background: var(--accent-soft); box-shadow: inset 3px 0 var(--accent); }
-    .thread-row strong { display:block; margin-bottom:4px; font-size:15px; font-weight:600; overflow-wrap: anywhere; }
-    .thread-row .meta { font-size:12px; margin-top:4px; white-space:normal; overflow-wrap:anywhere; }
-    .thread-row [data-part=summary] { display:flex; flex-wrap:wrap; gap:2px 12px; margin-top:7px; }
+    .thread-row { display:block; width:calc(100% - 16px); min-height:0; margin:5px 8px; padding:13px 14px; border:1px solid transparent; border-radius:10px; background:transparent; text-align:left; }
+    .thread-row:hover { background:var(--surface); }
+    .thread-row.active { background:var(--accent-soft); border-color:var(--line); box-shadow:inset 3px 0 var(--accent); }
+    .thread-row-top { display:flex; align-items:start; justify-content:space-between; gap:8px; min-width:0; }
+    .thread-row strong { display:block; min-width:0; color:var(--ink); font-size:14px; font-weight:650; line-height:1.4; overflow-wrap:anywhere; }
+    .thread-row .meta { font-size:12px; margin:0; white-space:normal; overflow-wrap:anywhere; }
+    .thread-row-context { display:flex; align-items:center; flex-wrap:wrap; gap:3px 10px; margin-top:5px; }
+    .thread-row [data-part=summary] { display:flex; flex-wrap:wrap; gap:2px 9px; margin-top:6px; color:var(--muted); }
     .thread-row .thread-fact { max-width:100%; }
-    .thread-row [data-part=participation] { padding:0; font-weight:500; background:none; }
-    .thread-row [data-part=unread] { margin-right:4px; }
-    .thread-row [data-part=last-message] { font-variant-numeric:tabular-nums; }
+    .thread-row [data-part=participation] { padding:0; font-weight:500; background:none; color:var(--secondary); }
+    .thread-row [data-part=unread] { flex:none; margin:0; padding:2px 6px; font-size:12px; white-space:nowrap; }
+    .thread-row [data-part=last-message] { margin-left:auto; font-variant-numeric:tabular-nums; color:var(--muted); }
+    .thread-empty { padding:48px 20px; }
+    .thread-empty .empty-symbol { width:44px; height:44px; color:var(--accent); background:var(--accent-soft); border-radius:12px; }
+    .thread-empty .empty-symbol .icon { width:22px; height:22px; }
     .thread-main { display: flex; min-width: 0; min-height: 0; flex-direction: column; background: var(--panel); }
     .thread-main > .empty { margin: auto; }
-    .thread-header { position: relative; display: flex; flex-direction: column; flex: 0 1 auto; min-height: 72px; max-height: 45%; overflow: hidden; padding: 8px 16px; border-bottom: 1px solid var(--line); }
-    .thread-title-row { display: flex; flex: none; align-items: center; gap: 8px; min-width: 0; min-height: 32px; padding-right: 110px; }
-    #close-thread { position: absolute; top: 8px; right: 12px; font-size: 20px; width: 32px; min-height: 32px; padding: 0; border-color: transparent; color: var(--muted); }
-    .thread-header h2 { min-width: 0; margin: 0; font-size: 17px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .thread-main > .empty .empty-symbol, .messages > .empty .empty-symbol { color:var(--accent); }
+    .thread-header { position: relative; display: flex; flex-direction: column; flex: 0 1 auto; min-height: 72px; max-height: 45%; overflow: hidden; padding: 10px 20px; border-bottom: 1px solid var(--line); background:var(--panel); }
+    .thread-title-row { display:flex; flex:none; align-items:center; gap:8px; min-width:0; min-height:38px; padding-right:110px; }
+    .thread-heading { min-width:0; flex:1; }
+    .thread-kicker { display:block; color:var(--accent); font-size:11px; font-weight:700; letter-spacing:.1em; line-height:1.2; text-transform:uppercase; }
+    #thread-message-search { display:inline-flex; align-items:center; gap:5px; flex:none; padding:4px 7px; min-height:30px; border-color:transparent; background:transparent; color:var(--secondary); }
+    #thread-message-search:hover { background:var(--surface); }
+    #thread-message-search .icon { width:14px; height:14px; }
+    #close-thread { position: absolute; top: 10px; right: 16px; display:grid; place-items:center; width:32px; min-height:32px; padding:0; border-color:transparent; background:transparent; color:var(--muted); }
+    #close-thread:hover { background:var(--surface); }
+    .thread-header h2 { min-width: 0; margin: 0; font-size: 18px; font-weight: 650; letter-spacing:-.025em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .thread-header:has(#thread-details[open]) h2 { white-space: normal; overflow-wrap: anywhere; max-height: 3.1em; overflow-y: auto; overscroll-behavior: contain; }
-    .thread-header:has(#thread-details[open]) .thread-title-row { align-items: flex-start; }
-    #thread-summary { flex: none; margin: 4px 0 0; font-size: 12px; white-space: normal; overflow-wrap: anywhere; }
+    .thread-header:has(#thread-details[open]) .thread-title-row { align-items:flex-start; }
+    #thread-summary { flex: none; margin: 3px 0 0; font-size: 12px; line-height:1.4; color:var(--muted); white-space: normal; overflow-wrap: anywhere; }
     #thread-details { min-height: 0; overflow-y: auto; overscroll-behavior: contain; margin: 0; }
-    #thread-details > summary { position: absolute; top: 8px; right: 52px; min-height: 32px; padding: 5px 8px; border: 1px solid transparent; border-radius: 8px; color: var(--muted); font-size: 12px; }
+    #thread-details > summary { position: absolute; top: 10px; right: 56px; min-height:32px; padding:5px 8px; border:1px solid transparent; border-radius:8px; color:var(--secondary); font-size:12px; }
     #thread-details > summary:hover, #thread-details[open] > summary { background: var(--surface); color: var(--ink); border-color: var(--line); }
-    .thread-details-content { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
-    #thread-metadata { white-space: normal; font-size: 12px; }
+    .thread-details-content { margin-top:12px; padding:14px 2px 6px; border-top:1px solid var(--line); }
+    #thread-metadata { white-space:normal; font-size:12px; line-height:1.6; }
+    .thread-detail-group { margin-top:15px; }
+    .thread-detail-group h3 { margin:0; color:var(--muted); font-size:11px; font-weight:700; letter-spacing:.09em; text-transform:uppercase; }
     button.agent-reference { max-width: 100%; min-height: 0; padding: 0; border: 0; border-radius: 2px; background: none; font: inherit; text-align: inherit; color: var(--accent); overflow-wrap: anywhere; text-decoration: underline; text-underline-offset: 2px; }
-    .thread-header .actions { margin-top: 8px; gap: 8px; }
-    .thread-header .actions button { min-height: 32px; padding: 5px 8px; font-size: 12px; }
+    .thread-header .actions { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); margin-top:7px; gap:7px; }
+    .thread-header .actions button { min-height:34px; padding:6px 9px; font-size:12px; text-align:left; }
     #thread-history { font-size: 12px; margin-top: 12px; }
     #thread-events { max-height: 180px; overflow: auto; }
     #thread-events .event { grid-template-columns: 140px minmax(0,1fr); padding: 12px 0; font-size: 12px; }
@@ -559,16 +578,17 @@
     .thread-main > .actions:not(:has(> button:not([hidden]))):has(> span:empty) { display: none; }
     #thread-older:not([hidden]) { display: block; inline-size: 12em; max-inline-size: 100%; margin: 0 auto 16px; }
     #thread-unread { margin-left: auto; }
-    .messages { --messages-padding: 24px; flex: 1; min-height: 160px; padding: var(--messages-padding); overflow: auto; overscroll-behavior: contain; background: var(--bg); }
-    .message { --message-bg: var(--panel); display: grid; grid-template-columns: minmax(0,1fr) 130px; align-items: center; column-gap: 16px; max-width: min(100%,906px); width: fit-content; margin-bottom: 18px; font-size: 14px; }
+    .messages { --messages-padding:24px; flex:1; min-height:160px; padding:var(--messages-padding) max(var(--messages-padding),calc((100% - 830px)/2)); overflow:auto; overscroll-behavior:contain; background:var(--bg); }
+    .messages > .empty { max-width:360px; margin:min(8vh,72px) auto 0; }
+    .message { --message-bg:var(--panel); display:grid; grid-template-columns:minmax(0,1fr) 130px; align-items:center; column-gap:16px; max-width:min(100%,906px); width:fit-content; margin-bottom:20px; font-size:14px; }
     .message.user { --message-bg:var(--accent-soft); grid-template-columns: 130px minmax(0,1fr); margin-left: auto; }
-    .message-bubble { grid-column: 1; grid-row: 1; min-width: 0; padding: 12px 16px; border: 1px solid var(--line); border-radius: 4px 12px 12px 12px; background: var(--message-bg); }
-    .message.user .message-bubble { grid-column: 2; border-radius: 12px 4px 12px 12px; }
+    .message-bubble { grid-column:1; grid-row:1; min-width:0; padding:15px 18px; border:1px solid var(--line); border-radius:12px; background:var(--message-bg); line-height:1.55; box-shadow:var(--shadow); }
+    .message.user .message-bubble { grid-column:2; border-radius:12px; }
     .message.sending .message-text { opacity: .75; }
     .message.failed .message-bubble, .message.unconfirmed .message-bubble { border-color: var(--warn); }
     .message-delivery { margin-top: 8px; color: var(--muted); font-size: 12px; }
     .message.failed .message-delivery, .message.unconfirmed .message-delivery { color: var(--warn); }
-    .message-head { --float-inset: max(0px,calc(min(50%,calc(var(--message-half-height,0px) - var(--messages-padding))) - var(--head-half-height,0px))); grid-column: 2; grid-row: 1; position: sticky; top: var(--float-inset); bottom: var(--float-inset); align-self: center; display: grid; grid-template-columns:minmax(0,1fr); gap:2px; color:var(--muted); font-size:12px; overflow-wrap:anywhere; }
+    .message-head { --float-inset:max(0px,calc(min(50%,calc(var(--message-half-height,0px) - var(--messages-padding))) - var(--head-half-height,0px))); grid-column:2; grid-row:1; position:sticky; top:var(--float-inset); bottom:var(--float-inset); align-self:center; display:grid; grid-template-columns:minmax(0,1fr); gap:3px; color:var(--muted); font-size:12px; overflow-wrap:anywhere; }
     .message.user .message-head { grid-column: 1; }
     @media(min-width:1201px) {
       .message { grid-template-columns:minmax(0,1fr) 168px; max-width:min(100%,944px); }
@@ -578,17 +598,21 @@
       [data-message-layout=side] .message.user .message-head { justify-content:flex-end; text-align:right; }
     }
     .message-head time { text-wrap:balance; font-variant-numeric:tabular-nums; }
-    .message-head > .receipt-button { grid-row: auto; grid-column: 1/-1; justify-self: start; text-align: left; padding: 2px 0; min-height: 24px; font-size: 12px; line-height: 1.35; color: var(--muted); background: transparent; border: 0; }
+    .message-author { display:inline-flex; align-items:center; flex-wrap:wrap; gap:4px 6px; min-width:0; font-weight:600; }
+    .message.user .message-author { justify-content:flex-end; }
+    .message-avatar { display:inline-grid; place-items:center; flex:none; width:23px; height:23px; border-radius:7px; background:var(--accent-soft); color:var(--accent); font-size:10px; font-weight:700; text-decoration:none; }
+    .message.user .message-avatar { background:var(--surface); color:var(--secondary); }
+    .message-head > .receipt-button { grid-row:auto; grid-column:1/-1; justify-self:start; text-align:left; padding:2px 0; min-height:24px; font-size:12px; line-height:1.35; color:var(--muted); background:transparent; border:0; }
     .receipt-button:hover { text-decoration: underline; }
     .message-details-button { display: none; }
     [data-message-layout=header] .message {
       position: relative; display: block; max-width: min(100%, 760px);
-      background: var(--message-bg); border: 1px solid var(--line); border-radius: 10px;
+      background:var(--message-bg); border:1px solid var(--line); border-radius:12px; box-shadow:var(--shadow);
     }
     [data-message-layout=header] .message-head {
       display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; text-align: left;
       top: calc(0px - var(--messages-padding)); bottom: auto; z-index: 1;
-      padding: 4px 8px; background: var(--message-bg); border-bottom: 1px solid var(--line); border-radius: 9px 9px 0 0;
+      padding:8px 11px; background:var(--message-bg); border-bottom:1px solid var(--line); border-radius:11px 11px 0 0;
     }
     [data-message-layout=header] .message-bubble { border: 0; background: transparent; }
     [data-message-layout=header] .message-target { outline: 2px solid var(--accent); }
@@ -602,7 +626,7 @@
     #message-receipts-dialog .meta, #thread-access-note, #thread-readonly { white-space: normal; }
     #thread-readonly { margin: 0; padding: 12px 16px; border-top: 1px solid var(--line); }
     #thread-readonly button { margin-left: 8px; }
-    .unread-divider { display: flex; align-items: center; gap: 12px; margin: 8px 0 24px; color: var(--danger); font-size: 12px; font-weight: 500; }
+    .unread-divider { display:flex; align-items:center; gap:12px; margin:8px 0 24px; color:var(--danger); font-size:12px; font-weight:600; letter-spacing:.025em; }
     .unread-divider::before, .unread-divider::after { content: ''; flex: 1; height: 1px; background: currentColor; }
     .message-head > span:first-child { font-weight: 500; color: var(--ink); }
     .record-text, .message-plain { white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -620,13 +644,13 @@
     .message-table { max-width: 100%; overflow-x: auto; }
     .message-table table { border-collapse: collapse; font-size: inherit; }
     .message-table th, .message-table td { padding: 6px 10px; border: 1px solid var(--line); }
-    .composer { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 8px 12px; padding: 16px 20px 12px; border-top: 1px solid var(--line); align-items: center; }
+    .composer { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:8px 12px; align-items:center; padding:14px max(20px,calc((100% - 830px)/2)); border-top:1px solid var(--line); background:var(--panel); }
     .message-tags { overflow-wrap:anywhere; margin-bottom:6px; }
     .composer-hint details { max-width:100%; }
     .composer-hint summary { cursor:pointer; }
-    .composer button.primary { align-self:stretch; padding-inline:20px; }
-    .composer textarea { min-height: 56px; max-height: 200px; resize: vertical; background: var(--bg); }
-    .composer-hint { grid-column: 1/-1; display: flex; flex-wrap: wrap; gap: 4px 12px; color: var(--muted); font-size: 12px; }
+    .composer button.primary { grid-row:2; grid-column:2; align-self:center; min-width:84px; min-height:38px; padding-inline:16px; }
+    .composer textarea { grid-row:1; grid-column:1/-1; min-height:64px; max-height:200px; resize:vertical; background:var(--bg); border-radius:10px; }
+    .composer-hint { grid-row:2; grid-column:1; display:flex; flex-wrap:wrap; align-items:center; gap:4px 12px; color:var(--muted); font-size:12px; }
     .draft-status { margin-left: auto; color: var(--muted); font-size: 12px; }
     .draft-status button { margin-left: 8px; }
     #back-to-threads { display: none; }
@@ -851,6 +875,16 @@
     }
     @media (max-width: 480px) {
       :root { --workspace-gutter: 12px; }
+      .thread-header { padding:9px 12px; }
+      .thread-title-row { gap:5px; padding-right:96px; }
+      #thread-details > summary { top:9px; right:43px; padding-inline:4px; }
+      #close-thread { top:9px; right:8px; }
+      #thread-message-search { width:30px; justify-content:center; padding:4px; }
+      #thread-message-search span { display:none; }
+      .thread-header .actions { grid-template-columns:minmax(0,1fr); }
+      .composer textarea { min-height:56px; }
+      .composer-hint { gap:4px 8px; }
+      .composer button.primary { min-width:72px; }
       .navigation button { min-height:40px; }
       .navigation .pill { font-size: 12px; }
       .top { min-height:52px; gap:4px; padding:6px 10px; }
@@ -1158,7 +1192,7 @@
     <section class="page" id="page-threads" aria-labelledby="threads-title">
       <section class="panel thread-layout">
         <div class="thread-list">
-          <div class="panel-head"><h1 id="threads-title">Threads</h1><span class="count" id="thread-count"></span><button type="button" class="small" id="open-message-search" title="Search messages" aria-label="Search messages"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 18H8l-5 3V5a2 2 0 0 1 2-2h13a2 2 0 0 1 2 2v3"/><circle cx="16" cy="14" r="4.5"/><path d="m19 17 3 3"/></svg></button><button class="small primary" data-open="thread-dialog">New</button></div>
+          <div class="panel-head"><h1 id="threads-title">Threads</h1><span class="count" id="thread-count"></span><button type="button" class="small" id="open-message-search" title="Search messages" aria-label="Search messages"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 18H8l-5 3V5a2 2 0 0 1 2-2h13a2 2 0 0 1 2 2v3"/><circle cx="16" cy="14" r="4.5"/><path d="m19 17 3 3"/></svg></button><button class="small primary" data-open="thread-dialog"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg> New</button></div>
           <div class="thread-tools"><label class="search-field"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/></svg><input type="search" id="thread-search" aria-label="Search thread titles" placeholder="Search thread titles…" maxlength="4096"></label><div class="filter-actions"><button class="small" data-thread-filter="mine">Mine</button><button class="small" data-thread-filter="unread">Unread</button><button class="small" data-thread-filter="all">All</button><button class="small" data-thread-filter="agents">Agent-only</button></div><details class="thread-search-filters" id="thread-search-filters"><summary>Thread filters</summary><label>Exact thread ID<input type="number" id="thread-search-id" min="1" step="1" placeholder="Any thread ID"></label><label>Current member IDs<input id="thread-member-filter" placeholder="e.g. 2,7 (0 is you)" aria-describedby="thread-members-help"></label><span class="meta launch-project" id="thread-members-help">Current membership, not earlier participation.</span><label>Selected members<select id="thread-member-match"><option value="all">Must include all</option><option value="any">Must include any</option></select></label><label>Find members<input type="search" id="thread-filter-member-search" placeholder="Agent name or ID"></label><div id="thread-filter-members-picker" role="region" aria-label="Filter by thread members" tabindex="0"></div><button type="button" class="small" id="thread-filter-members-more" hidden>More agents</button><button type="button" class="small" id="thread-filters-clear">Clear thread filters</button></details></div>
           <div id="thread-list" aria-busy="true"><div class="empty">Loading threads…</div></div>
           <button class="small" data-more="threads" hidden>Load more threads</button>
@@ -3241,10 +3275,12 @@
           : state.threadFilter === 'mine' ? 'No threads you’ve joined. Choose All to browse other threads.'
           : state.threadFilter === 'agents' ? 'No agent-only threads in this project.'
           : 'No threads in this project yet.';
-        setHTML($('#thread-list'), `<div class="empty">${label}</div>`);
+        const canCreate=confirmed&&!error&&!page.retrying&&!Object.keys(state.threadListFilter).length&&state.threadFilter!=='unread';
+        setHTML($('#thread-list'), `<div class="empty thread-empty">${canCreate?`<span class="empty-symbol"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11.5a7.5 7.5 0 0 1-7.5 7.5H7l-4 2V8.5a7.5 7.5 0 0 1 7.5-7.5h2A7.5 7.5 0 0 1 20 8.5"/><path d="M19 17v6m-3-3h6"/></svg></span>`:''}<strong>${esc(label)}</strong>${canCreate?'<p>Use New above to start a conversation in this project.</p>':''}</div>`);
       }
     }
 
+    const threadListClock=new Intl.DateTimeFormat(undefined,{month:'short',day:'numeric',year:'numeric',hour:'numeric',minute:'2-digit'});
     function threadRow(t) {
       const joined = typeof t.user_member === 'boolean' ? t.user_member : Array.isArray(t.members) ? t.members.includes(0) : null;
       const selected = state.selectedThread === t.id;
@@ -3254,11 +3290,14 @@
         Array.isArray(t.members) ? `${fmt(t.members.length)} member${t.members.length === 1 ? '' : 's'}` : 'See members in Details',
         ...(t.closed ? ['Closed'] : []), threadAccess(t),
       ];
-      const last = t.last_at ? `Last message ${when(t.last_at)}` : t.messages === 0 ? 'No messages yet' : 'Last message time unavailable';
+      const lastDate=t.last_at ? new Date(t.last_at*1000) : null;
+      const hasLast=lastDate && Number.isFinite(lastDate.getTime());
+      const last = hasLast ? threadListClock.format(lastDate) : t.messages === 0 ? 'No messages yet' : 'Message time unavailable';
+      const lastTitle = hasLast ? `Last message ${when(t.last_at)}` : last;
       return [`thread:${localKey(t.id,t.project)}`, `<button class="thread-row ${selected ? 'active' : ''}" data-thread="${t.id}"${selected ? ' aria-current="true"' : ''}>
-        <strong data-part="title">${esc(t.title || `Thread #${t.id}`)}</strong>${t.unread ? `<span data-part="unread" class="pill unread">${fmt(t.unread)} unread</span> ` : ''}<span data-part="participation" class="pill ${joined ? 'idle' : ''}">${joined == null ? 'Membership unavailable' : joined ? 'You’re a member' : 'Agent-only'}</span>
-        <div data-part="summary" class="meta">${facts.map(fact=>`<span class="thread-fact">${esc(fact)}</span>`).join(' ')}</div>
-        <div data-part="last-message" class="meta">${esc(last)}</div></button>`];
+        <span class="thread-row-top"><strong data-part="title">${esc(t.title || `Thread #${t.id}`)}</strong>${t.unread ? `<span data-part="unread" class="pill unread">${fmt(t.unread)} unread</span>` : ''}</span>
+        <span class="thread-row-context"><span data-part="participation" class="pill ${joined ? 'idle' : ''}">${joined == null ? 'Membership unavailable' : joined ? 'You’re a member' : 'Agent-only'}</span><span data-part="last-message" class="meta" title="${esc(lastTitle)}">${esc(last)}</span></span>
+        <span data-part="summary" class="meta">${facts.map(fact=>`<span class="thread-fact">${esc(fact)}</span>`).join(' ')}</span></button>`];
     }
 
     function messageCountLabel(count) {
@@ -3458,7 +3497,7 @@
       const key = localKey(thread,project);
       if (message == null && threadWindows.get(key)?.messageWindow) threadWindows.delete(key);
       messageTarget=message==null?null:{thread,message,project};
-      $('#thread-main').innerHTML='<div class="thread-header"><button type="button" id="close-thread" aria-label="Dismiss conversation pane" aria-keyshortcuts="Escape" title="Dismiss conversation pane (Esc)">×</button></div><div class="empty" role="status">Loading conversation…</div>';
+      $('#thread-main').innerHTML='<div class="thread-header"><button type="button" id="close-thread" aria-label="Dismiss conversation pane" aria-keyshortcuts="Escape" title="Dismiss conversation pane (Esc)"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5l14 14M19 5 5 19"/></svg><span class="visually-hidden">×</span></button></div><div class="empty" role="status">Loading conversation…</div>';
       $('[data-page=threads]').click();
       if (focusPane) threadFocusOrigin = document.activeElement;
       await refreshThread();
@@ -3615,7 +3654,7 @@
       const reference=local?'':`<span class="message-reference" data-message-id="${esc(m.id)}"><button type="button" data-copy-message-reference="${esc(m.id)}" aria-label="Copy reference for message #${esc(m.id)}" title="Copy message reference">#${esc(m.id)}</button><button type="button" data-copy-message-link="${esc(m.id)}" aria-label="Copy message link" title="Copy message link">${svgIcon('link')}</button></span>`;
       const receipts=local?'':`<button type="button" class="receipt-button" data-message-receipts="${esc(m.id)}" aria-haspopup="dialog" title="View recipient details for message #${esc(m.id)}">${esc(receiptLabel(m.receipts))}</button>`;
       const details=local?'':`<button type="button" class="message-details-button" data-message-details="${esc(m.id)}" aria-haspopup="dialog" aria-label="Details for message #${esc(m.id)}">Details</button>`;
-      return `<div class="message ${Number(m.sender) === 0 ? 'user' : ''} ${m.delivery || ''}" ${local ? 'data-pending-message' : 'data-message'}="${esc(m.id)}"><div class="message-head"><span>${Number(m.sender) === 0 ? 'you' : agentReference(m.sender, `agent ${m.sender}`)}${m.outside_membership ? ' · <span class="pill">Outside your membership</span>' : ''}</span><time>${when(m.at)}</time><span class="message-tools">${reference}<button type="button" class="copy-button small" data-copy-message="${esc(m.id)}" aria-label="Copy message" title="Copy message">${svgIcon('copy')}</button>${details}</span>${receipts}</div><div class="message-bubble">${m.tags?.length?`<div class="meta message-tags">${m.tags.map(tag=>esc('#'+tag)).join(' ')}</div>`:''}<div class="message-text">${includeText ? renderMessageText(m.text) : ''}</div>${delivery ? `<div class="message-delivery" role="status">${delivery}</div>` : ''}</div></div>`;
+      return `<div class="message ${Number(m.sender) === 0 ? 'user' : ''} ${m.delivery || ''}" ${local ? 'data-pending-message' : 'data-message'}="${esc(m.id)}"><div class="message-head"><span class="message-author"><span class="message-avatar" aria-hidden="true">${Number(m.sender) === 0 ? 'Y' : 'A'}</span>${Number(m.sender) === 0 ? 'you' : agentReference(m.sender, `agent ${m.sender}`)}${m.outside_membership ? ' · <span class="pill">Outside your membership</span>' : ''}</span><time>${when(m.at)}</time><span class="message-tools">${reference}<button type="button" class="copy-button small" data-copy-message="${esc(m.id)}" aria-label="Copy message" title="Copy message">${svgIcon('copy')}</button>${details}</span>${receipts}</div><div class="message-bubble">${m.tags?.length?`<div class="meta message-tags">${m.tags.map(tag=>esc('#'+tag)).join(' ')}</div>`:''}<div class="message-text">${includeText ? renderMessageText(m.text) : ''}</div>${delivery ? `<div class="message-delivery" role="status">${delivery}</div>` : ''}</div></div>`;
     }
     function messageText(id) {
       return state.thread?.messages.find(message => String(message.id) === id)?.text ?? [...outgoingMessages.values()].find(message => message.project===state.selectedProject&&message.thread===state.selectedThread&&(message.id === id || String(message.serverId) === id))?.text;
@@ -3789,9 +3828,9 @@
         if (!sameThread) {
           saveVisibleDraft();
           messageSizes.disconnect();
-          $('#thread-main').innerHTML = `<div class="thread-header"><div class="thread-title-row"><button type="button" id="back-to-threads" aria-label="All threads" title="All threads">←</button><h2>${esc(t.title)}</h2></div><p class="meta" id="thread-summary"></p><details id="thread-details"><summary aria-label="Thread details">Details</summary><div class="thread-details-content"><div class="meta" id="thread-metadata"></div><p class="meta launch-project" id="thread-watch" hidden></p><div class="actions"><button type="button" id="copy-thread">Copy reference</button><button type="button" id="thread-membership"></button><button type="button" id="add-thread-members">Add members</button><button type="button" id="remove-thread-members">Remove members</button><button type="button" id="change-thread-owner">Change owner</button><button type="button" id="change-thread-access">Change access</button><button type="button" id="toggle-thread-closed"></button></div><details id="thread-history" hidden><summary>Thread history</summary><div id="thread-events" role="region" aria-label="Thread history" tabindex="0"><button type="button" class="small" id="thread-events-older" hidden>Load older changes</button><p id="thread-events-empty" class="meta">No thread changes yet.</p><p id="thread-events-error" class="inline-error" role="status" hidden></p><div id="thread-event-rows"></div></div></details></div></details><button type="button" id="close-thread" aria-label="Dismiss conversation pane" aria-keyshortcuts="Escape" title="Dismiss conversation pane (Esc)">×</button><p class="inline-error" id="thread-read-error" role="status" hidden></p></div>
+          $('#thread-main').innerHTML = `<div class="thread-header"><div class="thread-title-row"><button type="button" id="back-to-threads" aria-label="All threads" title="All threads"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m14 5-7 7 7 7M7 12h14"/></svg></button><div class="thread-heading"><span class="thread-kicker" aria-hidden="true">Conversation</span><h2>${esc(t.title)}</h2></div></div><p class="meta" id="thread-summary"></p><details id="thread-details"><summary aria-label="Thread details">Details</summary><div class="thread-details-content"><div class="meta" id="thread-metadata"></div><p class="meta launch-project" id="thread-watch" hidden></p><div class="thread-detail-group"><h3>Share</h3><div class="actions"><button type="button" id="copy-thread">Copy reference</button></div></div><div class="thread-detail-group"><h3>Participants</h3><div class="actions"><button type="button" id="thread-membership"></button><button type="button" id="add-thread-members">Add members</button><button type="button" id="remove-thread-members">Remove members</button></div></div><div class="thread-detail-group"><h3>Manage thread</h3><div class="actions"><button type="button" id="change-thread-access">Change access</button><button type="button" id="toggle-thread-closed"></button><button type="button" id="change-thread-owner">Change owner</button></div></div><details id="thread-history" hidden><summary>Thread history</summary><div id="thread-events" role="region" aria-label="Thread history" tabindex="0"><button type="button" class="small" id="thread-events-older" hidden>Load older changes</button><p id="thread-events-empty" class="meta">No thread changes yet.</p><p id="thread-events-error" class="inline-error" role="status" hidden></p><div id="thread-event-rows"></div></div></details></div></details><button type="button" id="close-thread" aria-label="Dismiss conversation pane" aria-keyshortcuts="Escape" title="Dismiss conversation pane (Esc)"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5l14 14M19 5 5 19"/></svg><span class="visually-hidden">×</span></button><p class="inline-error" id="thread-read-error" role="status" hidden></p></div>
             <div class="actions"><button type="button" class="small" id="thread-newer" hidden>Load newer messages</button><span class="meta launch-project" id="thread-catchup" role="status"></span><button type="button" class="small" id="thread-live" hidden>Jump to latest</button><button type="button" class="small" id="thread-unread" hidden></button></div>
-            <div class="messages" id="messages" role="region" aria-label="Conversation messages" tabindex="0"><button type="button" class="small" id="thread-older" hidden>Load older messages</button><div class="empty">No messages yet</div></div>
+            <div class="messages" id="messages" role="region" aria-label="Conversation messages" tabindex="0"><button type="button" class="small" id="thread-older" hidden>Load older messages</button>${emptyState('chat', 'No messages yet', 'Start the conversation with a message.')}</div>
             <p id="thread-readonly" class="meta" hidden>This thread is closed to new messages.<button type="button" id="copy-closed-draft" class="small" hidden>Copy saved draft</button></p><form class="composer" id="message-form" data-draft-project="${t.project}" data-draft-thread="${t.id}"><textarea name="text" aria-label="Message" placeholder="Message this thread" required></textarea><button class="primary"${pendingSends.has(draftKey(t.project, t.id)) ? ' disabled' : ''}>Send</button><span class="composer-hint">Enter for a new line · Ctrl / ⌘ + Enter to send<details><summary>Tags</summary><input type="text" aria-label="Optional message tags" name="tags" placeholder="Separate tags with commas" maxlength="400"></details></span></form>`;
           $('.thread-layout').classList.add('conversation-open');
           $('#message-form textarea').value = threadDraft(t.project, t.id);
@@ -3833,7 +3872,7 @@
         }
         $('.thread-header h2', $('#thread-main')).title = t.title;
         $('.thread-header h2', $('#thread-main')).tabIndex = 0;
-        if(!$('#thread-message-search'))$('.thread-title-row').insertAdjacentHTML('beforeend','<button type="button" class="small" id="thread-message-search">Find</button>');
+        if(!$('#thread-message-search'))$('.thread-title-row').insertAdjacentHTML('beforeend',`<button type="button" class="small" id="thread-message-search" aria-label="Find messages in this thread">${svgIcon('search')}<span>Find</span></button>`);
         if(!$('#copy-thread-link'))$('#copy-thread').insertAdjacentHTML('afterend','<button type="button" id="copy-thread-link">Copy link</button>');
         const membership = Array.isArray(t.members) ? t.members.includes(0) ? 'You’re a member' : 'You’re viewing an agent-only thread' : 'Membership unavailable';
         const summary = `Thread #${t.id} · ${t.closed ? 'Closed · ' : ''}${threadAccess(t)}${t.watch?.length ? ' · Live' : ''} · ${Array.isArray(t.members) ? `${fmt(t.members.length)} member${t.members.length === 1 ? '' : 's'}` : 'Member count unavailable'} · ${membership}`;
@@ -6302,7 +6341,7 @@
         const id = Number(thread.dataset.thread);
         if (id !== state.selectedThread) {
           resetThread(); state.selectedThread = id;
-          $('#thread-main').innerHTML = `<div class="thread-header"><button type="button" id="close-thread" aria-label="Dismiss conversation pane" aria-keyshortcuts="Escape" title="Dismiss conversation pane (Esc)">×</button><h2>Thread #${id}</h2></div><div class="empty" role="status">Loading conversation…</div>`;
+          $('#thread-main').innerHTML = `<div class="thread-header"><button type="button" id="close-thread" aria-label="Dismiss conversation pane" aria-keyshortcuts="Escape" title="Dismiss conversation pane (Esc)"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5l14 14M19 5 5 19"/></svg><span class="visually-hidden">×</span></button><h2>Thread #${id}</h2></div><div class="empty" role="status">Loading conversation…</div>`;
         }
         $('.thread-layout').classList.add('conversation-open');
         restoreThreadScroll();
