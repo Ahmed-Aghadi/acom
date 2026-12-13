@@ -44,6 +44,7 @@ test('history is lazy, labels revisions and changes, and shows a selected recove
   await page.getByRole('button',{name:/Revision 8/}).click();
   const region=page.locator('#history');
   assert.match(await region.innerText(),/Older revision/);
+  assert.match(await region.innerText(),/1 file\b/);
   assert.match(await region.innerText(),/Latest revision/);
   assert.match(await region.innerText(),/Rewrite/);
   assert.match(await region.innerText(),/Sidecar difference/);
@@ -100,6 +101,28 @@ test('issue jump fetches a known older revision directly beyond the visible page
   assert.ok((await page.evaluate(()=>paths)).some(path=>path.includes('after=7')&&path.includes('limit=1')));
 }));
 
+test('an issue highlights the exact change beyond page one without fetching private excerpts',async()=>browser(async page=>{
+  await page.evaluate(async ({revisions,changes})=>{
+    window.paths=[];
+    window.historyPanel=AcomBackupHistory.mount(document.querySelector('#history'),{
+      project:'fixture-project',agent:4,session:'session-a',issue:{change_id:3,revision:9,previous:8},
+      request:async path=>{
+        paths.push(path);
+        if(path.includes('/revisions'))return revisions;
+        if(path.includes('after=2'))return {items:[changes.items[0]],has_more:false};
+        return {items:[changes.items[1]],has_more:true,next_after:2};
+      },recoverCommand:revision=>'recover '+revision
+    });
+    await historyPanel.open(9);
+  },{revisions,changes});
+  const cards=page.locator('.abh-change');
+  assert.match(await cards.first().innerText(),/Rewrite · Revision 8 → 9/);
+  assert.equal(await page.evaluate(()=>paths.filter(path=>path.includes('after=2')&&path.includes('limit=1')).length),1);
+  assert.equal(await page.evaluate(()=>paths.some(path=>path.includes('/compare'))),false);
+  await page.getByRole('button',{name:'Load more changes'}).click();
+  assert.equal(await cards.count(),2);
+}));
+
 test('pagination is bounded and cleanup needs preview, typed confirmation and a stale guard',async()=>browser(async page=>{
   await page.evaluate(({revisions,changes})=>{
     window.calls=[];
@@ -121,6 +144,7 @@ test('pagination is bounded and cleanup needs preview, typed confirmation and a 
   await page.getByRole('button',{name:/Revision 7/}).click();
   await page.getByRole('button',{name:/Preview cleanup/}).click();
   await page.getByRole('button',{name:/Delete older revisions/}).waitFor();
+  assert.match(await page.locator('.abh-cleanup').textContent(), /1 revision · 100 bytes before compression/);
   assert.match(await page.locator('.abh-cleanup').textContent(), /25 bytes of compressed data/);
   assert.equal(await page.getByRole('button',{name:/Delete older revisions/}).isDisabled(),true);
   await page.getByLabel('Type DELETE to confirm').fill('DELETE');
@@ -158,7 +182,7 @@ test('append has no false prior comparison and uncertain cleanup does not retry'
       project:'fixture-project',agent:4,session:'session-a',
       request:async(path,options={})=>{
         if(path.includes('/revisions'))return revisions;
-        if(path.includes('/changes'))return {items:[{id:4,revision:9,before_revision:9,path:'session.jsonl',kind:'append',first_difference:140,old_bytes:140,new_bytes:160,before_captured_at:1770000300,after_captured_at:1770000400}],has_more:false};
+        if(path.includes('/changes'))return {items:[{id:4,revision:9,before_revision:9,path:'session.jsonl',kind:'append',first_difference:140,old_bytes:140,new_bytes:160,before_captured_at:1770000300,after_captured_at:1770000400},{id:5,revision:9,before_revision:9,path:'extra',kind:'added',first_difference:0,old_bytes:0,new_bytes:1,before_captured_at:1770000300,after_captured_at:1770000400}],has_more:false};
         if(path.includes('/prune')){posts.push(JSON.parse(options.body));if(posts.at(-1).confirm)throw Object.assign(new Error('Preview expired'),{status:409});return {through:7,latest_revision:9,versions:1,bytes:100,preview_token:'one-time'};}
       },recoverCommand:revision=>`recover --revision ${revision}`
     });

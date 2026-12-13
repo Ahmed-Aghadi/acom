@@ -1114,6 +1114,28 @@ mod tests {
     }
 
     #[test]
+    fn mixed_capture_reports_the_conflict_instead_of_an_earlier_append() {
+        let f = Fixture::new("claude");
+        let main = f.provider_home.join(&f.main);
+        let output = main.with_extension("").join("tool-results");
+        fs::create_dir_all(&output).unwrap();
+        fs::write(&main, b"turn").unwrap();
+        fs::write(output.join("result"), b"sample 1").unwrap();
+        f.capture(true).unwrap();
+        fs::write(&main, b"turn two").unwrap();
+        fs::write(output.join("result"), b"sample 2").unwrap();
+        let notice = f.capture_notice(true).unwrap().unwrap();
+        assert_eq!(notice.changes, 2);
+        assert_eq!(notice.kind, "rewrite");
+        assert_eq!(notice.first_difference, 7);
+        let changes =
+            list_changes(&f.home, 1, "test-session", notice.change_id - 1, 1, 16000).unwrap();
+        assert_eq!(changes["items"][0]["kind"], "rewrite");
+        assert_eq!(changes["items"][0]["id"], notice.change_id);
+        assert_eq!(changes["items"][0]["revision"], notice.revision);
+    }
+
+    #[test]
     fn native_revisions_keep_rewrites_but_not_pure_appends() {
         let f = Fixture::new("codex");
         let main = f.provider_home.join(&f.main);

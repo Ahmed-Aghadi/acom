@@ -1153,7 +1153,7 @@ fn follow_side_file(
                             .subject(&format!("{}-{}", key, change.revision))
                             .record(
                                 serde_json::json!({"provider":harness,"revision":change.revision,
-                                "previous":change.previous,"changes":change.changes,
+                                "previous":change.previous,"changes":change.changes,"change_id":change.change_id,
                                 "first_difference":change.first_difference,"kind":change.kind}),
                             );
                         app.report_agent_error(id,format_args!(

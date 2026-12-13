@@ -183,7 +183,7 @@
       const agent=selectedAgent,project=state.selectedProject,target=backupTarget;
       resetBackups();
       backups=window.AcomBackupHistory.directory($('#agent-backups'),{
-        agent,project,target,when,fmt,
+        agent,project,target,when,
         request:(path,options)=>api(path,{...options,project}),
         command:(session,revision)=>`acom storage recover ${projectCommandArgs(project)}${revision?' --revision '+revision:''} -- ${agent} ${shellArg(session)} "$HOME"/${shellArg('acom-recovered-'+session+(revision?'-r'+revision:''))}`,
         copy:id=>{const button=document.createElement('template');button.innerHTML=copyButton(id,'Recovery command');return button.content;}

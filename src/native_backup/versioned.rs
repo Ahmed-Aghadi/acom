@@ -27,6 +27,7 @@ CREATE TABLE IF NOT EXISTS history_state(session INTEGER PRIMARY KEY REFERENCES 
 
 #[derive(Clone, Debug)]
 pub struct RevisionNotice {
+    pub change_id: i64,
     pub revision: i64,
     pub previous: i64,
     pub changes: usize,
@@ -41,6 +42,12 @@ struct Delta {
     offset: u64,
     old: u64,
     new: u64,
+}
+
+impl Delta {
+    fn conflicts(&self) -> bool {
+        !matches!(self.kind, "append" | "added")
+    }
 }
 
 pub(super) struct Plan {
@@ -233,7 +240,7 @@ pub(super) fn prepare(
         });
     }
     deltas.sort_by(|a, b| a.path.cmp(&b.path));
-    let rewrite = deltas.iter().any(|d| !matches!(d.kind, "append" | "added"));
+    let rewrite = deltas.iter().any(Delta::conflicts);
     if rewrite {
         sql(db.execute(
             "INSERT INTO revision_files(revision,path,size,signature)
@@ -338,9 +345,10 @@ pub(super) fn finalize(
             db.last_insert_rowid()
         }
     };
+    let mut notice = None;
     if let Some((old_at, old_complete)) = plan.prior {
         for d in &plan.deltas {
-            if !plan.rewrite && matches!(d.kind, "append" | "added") {
+            if !plan.rewrite {
                 let previous: Option<(i64, String, u64)> = sql(db
                     .query_row(
                         "SELECT id,kind,new_bytes FROM native_changes
@@ -361,6 +369,18 @@ pub(super) fn finalize(
             sql(db.execute("INSERT INTO native_changes(session,before_revision,revision,path,kind,first_difference,old_bytes,new_bytes,before_captured_at,after_captured_at,before_complete,after_complete)
                 VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
                 params![session,old_id.unwrap(),revision,d.path,d.kind,d.offset,d.old,d.new,old_at,now,old_complete,finished]))?;
+            // A checkpoint may append the transcript and rewrite a supporting
+            // file. Point at the first conflict, independent of path order.
+            if notice.is_none() && d.conflicts() {
+                notice = Some(RevisionNotice {
+                    change_id: db.last_insert_rowid(),
+                    revision,
+                    previous: old_id.unwrap(),
+                    changes: plan.deltas.len(),
+                    kind: d.kind.into(),
+                    first_difference: d.offset,
+                });
+            }
         }
     }
     sql(db.execute(
@@ -368,17 +388,7 @@ pub(super) fn finalize(
         ON CONFLICT(session) DO UPDATE SET generation=generation+1",
         [session],
     ))?;
-    Ok(if plan.rewrite {
-        plan.deltas.first().map(|d| RevisionNotice {
-            revision,
-            previous: old_id.unwrap(),
-            changes: plan.deltas.len(),
-            kind: d.kind.into(),
-            first_difference: d.offset,
-        })
-    } else {
-        None
-    })
+    Ok(notice)
 }
 
 fn open_session(db: &Connection, session: &str) -> R<i64> {

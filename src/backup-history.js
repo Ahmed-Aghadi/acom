@@ -40,16 +40,19 @@
   };
   const add=(parent,...children)=>{for(const child of children)if(child)parent.appendChild(child);return parent;};
   const validId=value=>Number.isSafeInteger(Number(value))&&Number(value)>0?Number(value):null;
-  const bytes=value=>Number.isFinite(Number(value))?`${Number(value).toLocaleString()} bytes`:'size unavailable';
+  const count=(value,unit)=>Number.isSafeInteger(value)&&value>=0
+    ? value.toLocaleString()+' '+unit+(value===1?'':'s')
+    : (unit==='byte'?'size':unit+' count')+' unavailable';
+  const bytes=value=>count(value,'byte');
   const time=value=>{
-    const date=new Date(Number(value)*1000);
+    const date=new Date(Number.isFinite(value)?value*1000:NaN);
     const label=Number.isFinite(date.valueOf())?date.toLocaleString(undefined,{dateStyle:'medium',timeStyle:'short'}):'Date unavailable';
     const node=element('time','',label);
     if(Number.isFinite(date.valueOf()))node.dateTime=date.toISOString();
     return node;
   };
   const pathPart=value=>encodeURIComponent(String(value));
-  const kinds={append:'Append',rewrite:'Rewrite',truncation:'Truncation',truncate:'Truncation',sidecar_difference:'Sidecar difference',sidecar:'Sidecar difference',removal:'Removed file',removed:'Removed file'};
+  const kinds={added:'Added file',append:'Append',rewrite:'Rewrite',truncation:'Truncation',truncate:'Truncation',sidecar_difference:'Sidecar difference',sidecar:'Sidecar difference',removal:'Removed file',removed:'Removed file'};
   const labelKind=value=>kinds[value]||String(value||'Change').replaceAll('_',' ');
   const toHexText=hex=>{
     if(typeof hex!=='string'||hex.length%2||!/^(?:[0-9a-f]{2})*$/i.test(hex))return '';
@@ -59,7 +62,10 @@
 
   function mount(root,options) {
     if(!(root instanceof Element))throw new TypeError('History root is required');
-    const {project,agent,session,request,recoverCommand}=options||{};
+    const {project,agent,session,request,recoverCommand,issue}=options||{};
+    const changeId=validId(issue?.change_id);
+    const issueChange=row=>changeId!=null && row.id===changeId
+      && row.revision===issue.revision && row.before_revision===issue.previous;
     if(!project||!validId(agent)||!session||typeof request!=='function'||typeof recoverCommand!=='function')throw new TypeError('History context is incomplete');
     const base=`/agents/${agent}/backups/${pathPart(session)}`;
     const shell=element('section','abh');
@@ -104,7 +110,7 @@
         const name=`Revision ${id} · ${latest?'Latest revision':'Older revision'} · ${bytes(row.bytes)}`;
         const pick=button('',()=>{state.selected=id;state.missing=false;state.preview=null;state.confirmText='';preserve(render);},`rev-${id}`);
         pick.className='abh-revision';pick.setAttribute('aria-pressed',String(chosen));
-        const meta=element('span','abh-meta');add(meta,time(row.captured_at),document.createTextNode(` · ${row.complete?'Complete':'In progress'} · ${Number(row.files||0).toLocaleString()} files`));
+        const meta=element('span','abh-meta');add(meta,time(row.captured_at),document.createTextNode(` · ${row.complete?'Complete':'In progress'} · ${count(row.files,'file')}`));
         add(pick,element('span','',name),document.createElement('br'),meta);
         add(revList,pick);
       }
@@ -113,19 +119,22 @@
       if(state.missing)add(body,status(state.targetChecked?'Selection no longer available. This revision may have been cleaned up.':'Checking the selected revision…',state.targetChecked));
       const changeSection=element('section','');add(changeSection,element('h4','abh-heading','Changes between revisions'));
       const changeList=element('div','abh-list');
-      if(!state.changes.length)add(changeList,status('No retained conflicting changes.'));
+      if(changeId && !state.loading && !state.changes.some(issueChange) && !state.error)
+        add(changeList,status('The change linked to this issue is no longer available. Check retained revisions before recovery.',true));
+      else if(!state.changes.length&&!state.loading&&!state.error)add(changeList,status('No retained changes.'));
       for(const row of state.changes) {
         const revision=validId(row.revision),before=validId(row.before_revision);
         if(!revision)continue;
         const card=element('div','abh-change');
         const kind=labelKind(row.kind);
+        if(issueChange(row))add(card,element('strong','','Change linked to the issue'));
         add(card,element('div','abh-kind',`${kind} · Revision ${before||'?'} → ${revision}`));
         add(card,element('div','abh-meta',String(row.path||'File')));
         const sizes=element('div','abh-meta',`Before ${bytes(row.old_bytes)} · After ${bytes(row.new_bytes)} · First changed byte ${Number(row.first_difference||0).toLocaleString()}`);
         add(card,sizes);
         const dates=element('div','abh-meta');add(dates,document.createTextNode('Before '),time(row.before_captured_at),document.createTextNode(' · After '),time(row.after_captured_at));add(card,dates);
         const key=`${revision}:${row.path}`;
-        if(row.kind==='append'&&before===revision)add(card,status('Append updated this revision in place; the earlier bytes were not retained for comparison.'));
+        if(before===revision)add(card,status(kind+' updated this revision in place. The earlier bytes were not retained for comparison.'));
         else add(card,button(`Compare revision ${revision} · ${row.path}`,()=>void compare(row),`compare-${row.id||key}`));
         if(state.compareKey===key) {
           if(state.compareLoading)add(card,status('Loading bytes around this change…'));
@@ -192,7 +201,7 @@
       const amount=Number.isFinite(preview.releasable_payload_bytes)
         ?`This releases ${bytes(preview.releasable_payload_bytes)} of compressed data. SQLite may keep that space for reuse.`
         :'Shared data can reduce the space released.';
-      add(box,element('p','abh-meta',`${Number(preview.versions||0).toLocaleString()} revisions · ${bytes(preview.bytes)} before compression. Latest revision ${preview.latest_revision} will be kept. ${amount}`));
+      add(box,element('p','abh-meta',`${count(preview.versions,'revision')} · ${bytes(preview.bytes)} before compression. Latest revision ${preview.latest_revision} will be kept. ${amount}`));
       const label=element('label','','Type DELETE to confirm');
       const input=element('input','');input.type='text';input.autocomplete='off';input.setAttribute('aria-label','Type DELETE to confirm');input.dataset.key='cleanup-confirm';input.value=state.confirmText;
       const confirm=button('Delete older revisions',()=>void commitCleanup(preview),'delete-cleanup');confirm.className='abh-delete';confirm.disabled=state.confirmText!=='DELETE'||state.pruning||!preview.preview_token;
@@ -225,6 +234,7 @@
           if(validId(page.latest_revision))state.latest=Number(page.latest_revision);
           else if(!state.latest&&target.length)state.latest=Number(target[0].revision);
         } else {
+          if(changeId)target.sort((a,b)=>Number(issueChange(b))-Number(issueChange(a)));
           state.changeMore=Boolean(page.has_more&&page.next_after!=null&&page.next_after!==cursor);
           state.changeNext=state.changeMore?page.next_after:null;
         }
@@ -238,10 +248,24 @@
         if(current(epoch)){state[loadingKey]=false;preserve(render);}
       }
     }
+    async function loadIssueChange(epoch) {
+      if(!changeId||!state.changeMore||state.changes.some(issueChange))return;
+      // Seek only the recorded row. A prune can move the next available ID
+      // forward, so never substitute that row for the requested evidence.
+      try {
+        const page=await request(base+'/changes?limit=1&max_bytes=16000&after='+(changeId-1));
+        if(!current(epoch)||state.changes.some(issueChange))return;
+        const found=page.items?.find(issueChange);
+        if(found)state.changes.unshift(found);
+      } catch(error) {
+        if(current(epoch))state.error='Linked change unavailable: '+(error.message||error);
+      }
+    }
     async function loadInitial() {
       const epoch=++state.epoch;
       state.error='';state.loading=true;state.loaded=false;preserve(render);
       await Promise.all([load('revisions',false,epoch),load('changes',false,epoch)]);
+      if(current(epoch))await loadIssueChange(epoch);
       if(current(epoch)){
         state.loading=false;state.loaded=true;preserve(render);
         if(state.selected!=null&&!selectedRow())await loadTarget(state.selected,epoch);
@@ -318,13 +342,14 @@
   }
   // Append each fetched session once. Rebuilding earlier rows on "Load more"
   // would detach a selected comparison, its controls and any pending requests.
-  function directory(host, {agent,project,request,command,copy,when,fmt,target}) {
+  function directory(host, {agent,project,request,command,copy,when,target}) {
     const status=host.querySelector('#backup-status'), help=host.querySelector('#backup-help');
     const more=host.querySelector('#backups-more'), refresh=host.querySelector('#backups-refresh');
     const items=host.querySelector('#backup-items'), panels=new Map();
     let disposed=false,loading=false,after=null,targetInfo=null;
     function history(session,node) {
-      const panel=mount(node,{agent,project,session,request,recoverCommand:revision=>command(session,revision)});
+      const issue=target?.session===session?target.details:null;
+      const panel=mount(node,{agent,project,session,request,issue,recoverCommand:revision=>command(session,revision)});
       panels.set(session,panel);
       return panel;
     }
@@ -359,7 +384,7 @@
           const node=atTarget ? targetInfo : element('div','log-row');
           const detail=item.status==='in_progress'?'In progress · captured through this time':item.status==='captured'?'Captured at turn end':item.status;
           add(node,element('div','log-kind',[item.provider,item.provider_version,detail].filter(Boolean).join(' · ')),
-            element('div','meta',`${when(item.captured_at)} · ${fmt(item.files)} file${item.files===1?'':'s'} · ${fmt(item.bytes)} bytes`));
+            element('div','meta',`${when(item.captured_at)} · ${count(item.files,'file')} · ${bytes(item.bytes)}`));
           if(Number.isFinite(item.retained_history_payload_bytes)&&item.retained_history_payload_bytes>0){
             add(node,element('div','meta',`${bytes(item.retained_history_payload_bytes)} of compressed history · Data shared with other sessions is counted here too.`));
           }

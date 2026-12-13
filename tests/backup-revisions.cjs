@@ -245,6 +245,7 @@ test('a synthetic resumed session retains, compares, recovers and explicitly pru
   assert.equal(changes.code, 0, changes.err);
   const rewrite = JSON.parse(changes.out).items.find(item => item.before_revision === first && item.revision === latest);
   assert.ok(rewrite, changes.out);
+  assert.equal(issue.details.change_id, rewrite.id);
   const comparison = await api(`${base}/${session}/compare?revision=${latest}&path=${encodeURIComponent(rewrite.path)}&before=8&after=8`);
   assert.equal(comparison.status, 200, JSON.stringify(comparison.value));
   assert.equal(comparison.value.before_revision, first);
