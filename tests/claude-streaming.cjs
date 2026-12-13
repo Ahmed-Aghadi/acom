@@ -98,8 +98,10 @@ async function supervised(t,root,cli,env,received) {
   const port=probe.address().port;
   await new Promise(resolve=>probe.close(resolve));
   const app=spawn(binary,['serve','--port',String(port)],{
-    cwd:project,env:{...env,PATH:bin+':'+env.PATH,ACOM_HOME:join(root,'data')},stdio:'ignore'
+    cwd:project,env:{...env,PATH:bin+':'+env.PATH,ACOM_HOME:join(root,'data')},stdio:['ignore','ignore','pipe']
   });
+  let errors='';
+  app.stderr.on('data',chunk=>errors=(errors+chunk).slice(-1000));
   const exited=once(app,'exit');
   const stop=()=>app.kill('SIGTERM');
   t.signal.addEventListener('abort',stop,{once:true});
@@ -112,7 +114,11 @@ async function supervised(t,root,cli,env,received) {
     assert.fail(reason);
   }
   try{
-    await until(()=>api('/overview').catch(()=>false),'server unavailable');
+    await until(async()=>{
+      if(app.exitCode!==null || app.signalCode)assert.fail('test server exited at startup: '+errors);
+      try {return await api('/overview');}
+      catch(error){if(error.cause?.code!=='ECONNREFUSED')throw error;return false;}
+    },'server unavailable');
     const {id}=await api('/projects',{path:project});
     const local='/p/'+id;
     const settings=(await api('/configs/default')).settings;
