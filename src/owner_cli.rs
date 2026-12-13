@@ -165,12 +165,64 @@ pub enum StorageCommand {
         #[arg(long, default_value_t=16000, value_parser=clap::value_parser!(i64).range(512..=65536))]
         max_bytes: i64,
     },
+    /// List retained revisions of one native session.
+    Revisions {
+        #[arg(value_parser = clap::value_parser!(i64).range(1..))]
+        agent: i64,
+        session: String,
+        #[arg(long, value_parser = clap::value_parser!(i64).range(0..))]
+        after: Option<i64>,
+        #[arg(long, default_value_t=20, value_parser=clap::value_parser!(i64).range(1..=100))]
+        limit: i64,
+        #[arg(long, default_value_t=16000, value_parser=clap::value_parser!(i64).range(512..=65536))]
+        max_bytes: i64,
+    },
+    /// List recorded changes in one native session.
+    Changes {
+        #[arg(value_parser = clap::value_parser!(i64).range(1..))]
+        agent: i64,
+        session: String,
+        #[arg(long, value_parser = clap::value_parser!(i64).range(0..))]
+        after: Option<i64>,
+        #[arg(long, default_value_t=20, value_parser=clap::value_parser!(i64).range(1..=100))]
+        limit: i64,
+        #[arg(long, default_value_t=16000, value_parser=clap::value_parser!(i64).range(512..=65536))]
+        max_bytes: i64,
+    },
+    /// Compare a file at a revision with its previous retained revision.
+    Compare {
+        #[arg(value_parser = clap::value_parser!(i64).range(1..))]
+        agent: i64,
+        session: String,
+        #[arg(value_parser = clap::value_parser!(i64).range(1..))]
+        revision: i64,
+        path: String,
+        #[arg(long, default_value_t=64, value_parser=clap::value_parser!(i64).range(0..=4096))]
+        before: i64,
+        #[arg(long, default_value_t=64, value_parser=clap::value_parser!(i64).range(0..=4096))]
+        after: i64,
+    },
     /// Verify and extract a saved session into a new directory for manual recovery.
     Recover {
         #[arg(value_parser = clap::value_parser!(i64).range(1..))]
         agent: i64,
         session: String,
         destination: String,
+        /// An explicit retained revision; omitted selects latest.
+        #[arg(long, value_parser = clap::value_parser!(i64).range(1..))]
+        revision: Option<i64>,
+    },
+    /// Preview revision removal, then confirm with the preview token.
+    Prune {
+        #[arg(value_parser = clap::value_parser!(i64).range(1..))]
+        agent: i64,
+        session: String,
+        #[arg(value_parser = clap::value_parser!(i64).range(1..))]
+        through: i64,
+        #[arg(long, requires = "preview_token")]
+        confirm: bool,
+        #[arg(long, requires = "confirm")]
+        preview_token: Option<String>,
     },
     /// Calculate allocated disk usage now. Concurrent writes can affect the estimate.
     Read {
@@ -493,14 +545,78 @@ pub fn storage(cmd: StorageCommand) {
             }
             emit(get(&route));
         }
+        StorageCommand::Revisions {
+            agent,
+            session,
+            after,
+            limit,
+            max_bytes,
+        } => {
+            let mut route = format!(
+                "/agents/{agent}/backups/{}/revisions?limit={limit}&max_bytes={max_bytes}",
+                encode(&session)
+            );
+            if let Some(after) = after {
+                add(&mut route, "after", after);
+            }
+            emit(get(&route));
+        }
+        StorageCommand::Changes {
+            agent,
+            session,
+            after,
+            limit,
+            max_bytes,
+        } => {
+            let mut route = format!(
+                "/agents/{agent}/backups/{}/changes?limit={limit}&max_bytes={max_bytes}",
+                encode(&session)
+            );
+            if let Some(after) = after {
+                add(&mut route, "after", after);
+            }
+            emit(get(&route));
+        }
+        StorageCommand::Compare {
+            agent,
+            session,
+            revision,
+            path,
+            before,
+            after,
+        } => {
+            emit(get(&format!(
+                "/agents/{agent}/backups/{}/compare?revision={revision}&path={}&before={before}&after={after}",
+                encode(&session),
+                encode(&path)
+            )));
+        }
         StorageCommand::Recover {
             agent,
             session,
             destination,
+            revision,
         } => {
+            let mut body = json!({"session":session,"destination":absolute_path(&destination)});
+            if let Some(revision) = revision {
+                body["revision"] = json!(revision);
+            }
+            emit(post(&format!("/agents/{agent}/backups/recover"), body));
+        }
+        StorageCommand::Prune {
+            agent,
+            session,
+            through,
+            confirm,
+            preview_token,
+        } => {
+            let mut body = json!({"through":through,"confirm":confirm});
+            if let Some(token) = preview_token {
+                body["preview_token"] = json!(token);
+            }
             emit(post(
-                &format!("/agents/{agent}/backups/recover"),
-                json!({"session":session,"destination":absolute_path(&destination)}),
+                &format!("/agents/{agent}/backups/{}/prune", encode(&session)),
+                body,
             ));
         }
         StorageCommand::Read { all_projects } => {

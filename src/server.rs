@@ -590,7 +590,12 @@ fn validate_request(method: &str, p: &[&str], q: &Query, b: &Value) -> R<()> {
         ("GET", ["messages", _]) => ("", "agent thread", RECORD),
         ("GET", ["agents", _] | ["receipts", _]) => ("", "agent", RECORD),
         ("GET", ["agents", _, "backups"]) => ("", "after limit max_bytes", ""),
-        ("POST", ["agents", _, "backups", "recover"]) => ("session destination", "", ""),
+        ("GET", ["agents", _, "backups", _, "revisions" | "changes"]) => {
+            ("", "after limit max_bytes", "")
+        }
+        ("GET", ["agents", _, "backups", _, "compare"]) => ("", "revision path before after", ""),
+        ("POST", ["agents", _, "backups", "recover"]) => ("session destination revision", "", ""),
+        ("POST", ["agents", _, "backups", _, "prune"]) => ("through confirm preview_token", "", ""),
         ("GET", ["prompt-rules"]) => ("", "", RECORD),
         ("PUT", ["prompt-rules"]) => ("rules version", "", ""),
         ("GET", ["prompt-preview"]) => ("", "occasion id", RECORD),
@@ -781,6 +786,36 @@ fn validate_request(method: &str, p: &[&str], q: &Query, b: &Value) -> R<()> {
     {
         return Err(bad("agents use their own project; omit project"));
     }
+    if method == "POST"
+        && matches!(p, ["agents", _, "backups", "recover"])
+        && b.get("revision")
+            .is_some_and(|v| v.as_i64().is_none_or(|n| n <= 0))
+    {
+        return Err(bad("revision must be a positive integer"));
+    }
+    if method == "POST" && matches!(p, ["agents", _, "backups", _, "prune"]) {
+        if b["through"].as_i64().is_none_or(|n| n <= 0) {
+            return Err(bad("through must be an existing positive revision ID"));
+        }
+        if b["confirm"] == true && b["preview_token"].as_str().is_none_or(str::is_empty) {
+            return Err(bad(
+                "confirm requires the preview_token from a current preview",
+            ));
+        }
+        if b["confirm"] != true && b.get("preview_token").is_some() {
+            return Err(bad("preview_token is only valid with confirm"));
+        }
+    }
+    if method == "GET" && matches!(p, ["agents", _, "backups", _, "compare"]) {
+        if q.int("revision")?.is_none_or(|n| n <= 0) || q.get("path").is_none_or(|s| s.is_empty()) {
+            return Err(bad("compare requires a positive revision and a file path"));
+        }
+        for key in ["before", "after"] {
+            if q.int(key)?.is_some_and(|n| n > 4096) {
+                return Err(bad(format!("{key} must be at most 4096 bytes")));
+            }
+        }
+    }
     Ok(())
 }
 
@@ -799,7 +834,7 @@ fn validate_body_value(method: &str, p: &[&str], key: &str, value: &Value) -> R<
         "via_project" => value
             .as_str()
             .is_some_and(|s| crate::workspace::validate_uuid(s).is_ok()),
-        "agent" | "via" | "message" | "after" | "through" => value.as_i64().is_some_and(|n| n >= 0),
+        "agent" | "via" | "message" | "after" => value.as_i64().is_some_and(|n| n >= 0),
         "limit" => value.as_i64().is_some_and(|n| (1..=200).contains(&n)),
         "tags" => value.as_array().is_some_and(|a| !a.is_empty()),
         "rules" | "grants" | "keep" | "if_states" => value.is_array(),
@@ -816,7 +851,14 @@ fn validate_body_value(method: &str, p: &[&str], key: &str, value: &Value) -> R<
         "timeout" | "wait" => value.as_u64().is_some(),
         "ttl" => value.as_u64().is_some_and(|n| n > 0),
         "force" | "done" | "ack_crashes" | "private" | "joinable" | "include_user" | "joined"
-        | "status_text" => value.is_boolean(),
+        | "confirm" | "status_text" => value.is_boolean(),
+        "revision" if matches!(p, ["agents", _, "backups", "recover"]) => {
+            value.as_i64().is_some_and(|n| n > 0)
+        }
+        "through" if matches!(p, ["agents", _, "backups", _, "prune"]) => {
+            value.as_i64().is_some_and(|n| n > 0)
+        }
+        "through" => value.as_i64().is_some_and(|n| n >= 0),
         "ids" => value.as_array().is_some_and(|ids| {
             !ids.is_empty() && ids.iter().all(|id| id.as_i64().is_some_and(|n| n > 0))
         }),
@@ -1094,14 +1136,56 @@ fn route(app: &Arc<App>, method: &str, p: &[&str], q: &Query, b: &Value) -> R<Re
                     .map_err(|_| bad("invalid max_bytes"))?,
             )?)
         }
+        ("GET", ["agents", a, "backups", session, "revisions"]) => {
+            let agent = id(a)?;
+            app.agent_project(agent)?;
+            J(crate::native_backup::list_revisions(
+                &app.home,
+                agent,
+                session,
+                q.int("after")?.unwrap_or(0),
+                usize::try_from(q.int("limit")?.unwrap_or(20)).map_err(|_| bad("invalid limit"))?,
+                usize::try_from(q.int("max_bytes")?.unwrap_or(16000))
+                    .map_err(|_| bad("invalid max_bytes"))?,
+            )?)
+        }
+        ("GET", ["agents", a, "backups", session, "changes"]) => {
+            let agent = id(a)?;
+            app.agent_project(agent)?;
+            J(crate::native_backup::list_changes(
+                &app.home,
+                agent,
+                session,
+                q.int("after")?.unwrap_or(0),
+                usize::try_from(q.int("limit")?.unwrap_or(20)).map_err(|_| bad("invalid limit"))?,
+                usize::try_from(q.int("max_bytes")?.unwrap_or(16000))
+                    .map_err(|_| bad("invalid max_bytes"))?,
+            )?)
+        }
+        ("GET", ["agents", a, "backups", session, "compare"]) => {
+            let agent = id(a)?;
+            app.agent_project(agent)?;
+            J(crate::native_backup::compare_window(
+                &app.home,
+                agent,
+                session,
+                q.int("revision")?
+                    .ok_or_else(|| bad("revision is required"))?,
+                &q.get("path").ok_or_else(|| bad("path is required"))?,
+                usize::try_from(q.int("before")?.unwrap_or(64))
+                    .map_err(|_| bad("invalid before"))?,
+                usize::try_from(q.int("after")?.unwrap_or(64)).map_err(|_| bad("invalid after"))?,
+            )?)
+        }
         ("POST", ["agents", a, "backups", "recover"]) => {
             let agent = id(a)?;
             app.agent_project(agent)?;
             let session = text(b, "session")?;
-            let mut result = crate::native_backup::recover(
+            let mut result = crate::native_backup::recover_revision(
                 &app.home,
                 agent,
                 &session,
+                opt_int(b, "revision").unwrap_or(0),
                 std::path::Path::new(&text(b, "destination")?),
             )?;
             if let Err(error) = app.lock().log_for(
@@ -1110,6 +1194,32 @@ fn route(app: &Arc<App>, method: &str, p: &[&str], q: &Query, b: &Value) -> R<Re
                 &format!("recovered native session {session} for agent {agent}"),
             ) {
                 result["audit_warning"] = json!(error.1);
+            }
+            J(result)
+        }
+        ("POST", ["agents", a, "backups", session, "prune"]) => {
+            let agent = id(a)?;
+            app.agent_project(agent)?;
+            let confirm = b["confirm"] == true;
+            let mut result = crate::native_backup::cleanup_revisions(
+                &app.home,
+                agent,
+                session,
+                int(b, "through")?,
+                b["preview_token"].as_str(),
+                confirm,
+            )?;
+            if confirm {
+                if let Err(error) = app.lock().log_for(
+                    agent,
+                    "user",
+                    &format!(
+                        "pruned native revisions through {} for agent {agent}",
+                        b["through"]
+                    ),
+                ) {
+                    result["audit_warning"] = json!(error.1);
+                }
             }
             J(result)
         }
