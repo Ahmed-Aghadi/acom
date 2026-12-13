@@ -1032,8 +1032,8 @@ fn follow_side_file(
                         app.report_agent_error(
                             id,
                             format_args!(
-                                "native backup: {e} ({consecutive} consecutive failed captures{})",
-                                if finished { ", final attempt" } else { "" }
+                                "native backup: {e} ({} checkpoint, {consecutive} failed in a row)",
+                                if finished { "final" } else { "periodic" }
                             ),
                         );
                     }

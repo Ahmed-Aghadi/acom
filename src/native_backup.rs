@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 const CHUNK: usize = 512 * 1024;
 const MAX_FILES: usize = 16_384;
 const MAX_SESSION: u64 = 32 * 1024 * 1024 * 1024;
-const CHANGE_RETRIES: usize = 3;
+const CAPTURE_ATTEMPTS: usize = 3;
 const CHANGE_RETRY_DELAY: Duration = Duration::from_millis(50);
 const CHANGE_RETRY_BUDGET: Duration = Duration::from_millis(750);
 const SCHEMA: &str = "
@@ -290,10 +290,7 @@ fn capture_file(
         .optional())?;
     let before = stamp(&m);
     if before != expected {
-        return Err(io::Error::new(
-            io::ErrorKind::WouldBlock,
-            "native session changed during capture",
-        ));
+        return Err(session_changed());
     }
     // Growth alone cannot distinguish an append from a rewritten prefix plus
     // an append. Verify changed source files before publishing, but only write
@@ -333,10 +330,7 @@ fn capture_file(
         pos += len as u64;
     }
     if stamp(&f.metadata()?) != before {
-        return Err(io::Error::new(
-            io::ErrorKind::WouldBlock,
-            "native session changed during capture",
-        ));
+        return Err(session_changed());
     }
     sql(tx.execute(
         "DELETE FROM chunks WHERE session=? AND path=? AND seq>=?",
@@ -405,10 +399,7 @@ fn capture(store: &Path, source: &Source<'_>, finished: bool) -> io::Result<()> 
     }
     if changed || !was_complete && finished {
         if source_files(source)? != files {
-            return Err(io::Error::new(
-                io::ErrorKind::WouldBlock,
-                "native session changed during capture",
-            ));
+            return Err(session_changed());
         }
         sql(tx.execute(
             "UPDATE sessions SET captured=?,complete=?,version=? WHERE id=?",
@@ -419,17 +410,35 @@ fn capture(store: &Path, source: &Source<'_>, finished: bool) -> io::Result<()> 
     Ok(())
 }
 
+#[derive(Debug)]
+struct SessionChanged;
+
+impl std::fmt::Display for SessionChanged {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("native session changed during capture")
+    }
+}
+
+impl std::error::Error for SessionChanged {}
+
+fn session_changed() -> io::Error {
+    io::Error::new(io::ErrorKind::WouldBlock, SessionChanged)
+}
+
 fn retry_changed_capture(mut attempt: impl FnMut() -> io::Result<()>) -> io::Result<()> {
     let started = Instant::now();
-    for _ in 1..CHANGE_RETRIES {
-        match attempt() {
-            Err(e)
-                if e.kind() == io::ErrorKind::WouldBlock
-                    && started.elapsed() < CHANGE_RETRY_BUDGET =>
-            {
-                std::thread::sleep(CHANGE_RETRY_DELAY);
-            }
-            result => return result,
+    for _ in 1..CAPTURE_ATTEMPTS {
+        let Err(error) = attempt() else {
+            return Ok(());
+        };
+        if !error.get_ref().is_some_and(|e| e.is::<SessionChanged>())
+            || started.elapsed() + CHANGE_RETRY_DELAY >= CHANGE_RETRY_BUDGET
+        {
+            return Err(error);
+        }
+        std::thread::sleep(CHANGE_RETRY_DELAY);
+        if started.elapsed() >= CHANGE_RETRY_BUDGET {
+            return Err(error);
         }
     }
     attempt()
@@ -1064,6 +1073,15 @@ mod tests {
     fn changing_agent_retry_does_not_disturb_an_independent_stable_capture() {
         let changing = Fixture::new("codex");
         let stable = Fixture::new("codex");
+        // Two different workers share the project's native directory.
+        let stable_store = path(&changing.home, 2);
+        let stable_source = Source {
+            root: File::open(&stable.provider_home).unwrap(),
+            provider: stable.provider,
+            session: "test-session",
+            main: &stable.main,
+            project: "/example",
+        };
         fs::write(
             changing.provider_home.join(&changing.main),
             b"changing previous",
@@ -1071,7 +1089,7 @@ mod tests {
         .unwrap();
         fs::write(stable.provider_home.join(&stable.main), b"stable previous").unwrap();
         changing.capture(true).unwrap();
-        stable.capture(true).unwrap();
+        capture(&stable_store, &stable_source, true).unwrap();
         let source = Source {
             root: File::open(&changing.provider_home).unwrap(),
             provider: changing.provider,
@@ -1111,23 +1129,33 @@ mod tests {
             });
             let stable_job = scope.spawn(|| {
                 barrier.wait();
-                stable.capture(true).unwrap();
+                capture(&stable_store, &stable_source, true).unwrap();
             });
             assert_eq!(unstable_job.join().unwrap(), 2);
             stable_job.join().unwrap();
         });
         let changing_store = path(&changing.home, 1);
-        let stable_store = path(&stable.home, 1);
         validate_snapshot(&changing_store).unwrap();
         validate_snapshot(&stable_store).unwrap();
         assert_eq!(
             fs::read(changing.extract("changing-recovered").join(&changing.main)).unwrap(),
             b"changing final"
         );
-        assert_eq!(
-            fs::read(stable.extract("stable-recovered").join(&stable.main)).unwrap(),
-            b"stable final"
-        );
+        let out = stable.tmp.0.join("stable-recovered");
+        recover(&changing.home, 2, "test-session", &out).unwrap();
+        assert_eq!(fs::read(out.join(&stable.main)).unwrap(), b"stable final");
+    }
+
+    #[test]
+    fn unrelated_would_block_errors_are_not_session_changes() {
+        let mut calls = 0;
+        let error = retry_changed_capture(|| {
+            calls += 1;
+            Err(io::Error::from(io::ErrorKind::WouldBlock))
+        })
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(calls, 1);
     }
 
     #[test]
@@ -1138,14 +1166,11 @@ mod tests {
         let mut attempts = 0;
         let error = retry_changed_capture(|| {
             attempts += 1;
-            Err(io::Error::new(
-                io::ErrorKind::WouldBlock,
-                "source still changing",
-            ))
+            Err(session_changed())
         })
         .unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
-        assert_eq!(attempts, CHANGE_RETRIES);
+        assert_eq!(attempts, CAPTURE_ATTEMPTS);
         assert_eq!(
             fs::read(f.extract("after-exhaustion").join(&f.main)).unwrap(),
             b"good transcript"
@@ -1165,10 +1190,7 @@ mod tests {
         let error = retry_changed_capture(|| {
             attempts += 1;
             std::thread::sleep(CHANGE_RETRY_BUDGET);
-            Err(io::Error::new(
-                io::ErrorKind::WouldBlock,
-                "slow source change",
-            ))
+            Err(session_changed())
         })
         .unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
