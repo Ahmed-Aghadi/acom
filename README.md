@@ -127,7 +127,7 @@ Reported tokens and context appear alongside activity. Historical charts support
 
 ## Data and shutdown
 
-acom stores state under `~/.acom`; set `ACOM_HOME` for an isolated installation. Projects have stable UUIDs and independent data directories; numeric agent, thread and message IDs may overlap between projects. Shared configurations and account observations live separately. No acom runtime state is written into your project source folder.
+acom stores state under `~/.acom`. **Use a fresh `ACOM_HOME` for this development version.** Older stores and archives have no migration path. Keep an existing installation and its binary together if you still need it. Projects have stable UUIDs and independent data directories; numeric agent, thread and message IDs may overlap between projects. Shared configurations and account observations live separately. No acom runtime state is written into your project source folder.
 
 **Storage & archives** calculates disk usage on demand. Optional metric history can be cleared or downsampled separately from core accounting. acom automatically compresses captured activity and native session backups as it writes them. When exporting a project, choose `.tar.zst` for a compressed archive or `.tar` for plain tar. Snapshots include applied settings and server-saved drafts, with optional activity and native session backups. Agent Details lists available backups and provides the command to recover provider files into a new directory. Imports start no agents and do not overwrite existing projects. Archives contain private data; keep them private.
 

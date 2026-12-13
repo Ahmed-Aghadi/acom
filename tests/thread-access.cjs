@@ -83,7 +83,11 @@ async function isolated(run) {
     const create = (extra = {}) => api('POST', '/threads', {
       project: project.id, title: 'audience fixture', members: ['1'], include_user: true, ...extra,
     });
-    await run({ api, request, denied, db, cli, create, project, home:projectHome(home,project.id), root, start, stop });
+    const runCli = (args,agent) => spawn(binary,args,{
+      cwd:projectDir, timeout:10000,
+      env:{...env,ACOM_URL:`${url}/p/${project.id}`,ACOM_ID:String(agent)}
+    });
+    await run({ api, request, denied, db, cli, runCli, create, project, home:projectHome(home,project.id), root, start, stop });
   } finally {
     await stop();
     fs.rmSync(root, { recursive: true, force: true });
@@ -839,6 +843,36 @@ test('lock run protects a foreground command and cannot steal another lease', as
     assert.equal(cli(['lock','release','job'],2).status,0);
     assert.notEqual(cli(['lock','run','job','--','/nonexistent-command'],1).status,0);
     assert.equal(cli(['lock','acquire','job'],2).status,0);
+  });
+});
+
+test('command cancellation and failed renewal stop foreground tools before release',async()=>{
+  await isolated(async({api,project,root,db,runCli,cli})=>{
+    db(c=>c.exec("UPDATE agents SET state='working'"));
+    const name='job';
+    await api('POST','/locks',{project:project.id,name,about:'fixture'});
+    for(const reason of ['cancel','disabled']){
+      const proof=path.join(root,reason);
+      const supervisor=runCli(['lock','run',name,'--ttl','5s','--','/bin/sh','-c',
+        '/bin/sleep 15 & echo $! > "$1"; wait','sh',proof],1);
+      const result=new Promise(resolve=>supervisor.once('exit',resolve));
+      try{
+        for(let i=0;i<200&&!fs.statSync(proof,{throwIfNoEntry:false})?.size;i++)await new Promise(resolve=>setTimeout(resolve,10));
+        const pid=Number(fs.readFileSync(proof,'utf8'));
+        assert.ok(pid>0 && fs.existsSync('/proc/'+pid));
+        if(reason==='cancel')supervisor.kill('SIGTERM');
+        else await api('POST','/locks/disable',{project:project.id,name});
+        const status=await result;
+        assert.ok(status>0,'the command must report interruption');
+        assert.equal(fs.existsSync('/proc/'+pid),false,'no surviving child');
+        if(reason==='disabled')await api('POST','/locks/enable',{project:project.id,name});
+        assert.equal(cli(['lock','acquire',name],2).status,0);
+        assert.equal(cli(['lock','release',name],2).status,0);
+      }finally{
+        if(supervisor.exitCode===null&&supervisor.signalCode===null)supervisor.kill('SIGTERM');
+        await result;
+      }
+    }
   });
 });
 
