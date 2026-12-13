@@ -9780,3 +9780,28 @@ test('storage breakdown compares each category to its own total and withholds ba
   assert.equal(await share('all-projects'),'');
   assert.equal(await page.locator('#storage-project-other').textContent(),'At least 2 KiB');
 }));
+
+test('all agent and settings sections are visible on a phone without sideways scrolling',async()=>fixture(async(page,data)=>{
+  data.agents=designAgents();await manualPolling(page);
+  await page.setViewportSize({width:320,height:670});await reloadPage(page);
+  const visibleTabs=async selector=>{
+    const clipped=await page.locator(selector).evaluate(root=>{
+      const r=root.getBoundingClientRect();
+      return [...root.querySelectorAll('[role=tab]')].filter(tab=>{
+        const b=tab.getBoundingClientRect();
+        return b.left<r.left-1||b.right>r.right+1||tab.scrollWidth>tab.clientWidth+1;
+      }).map(tab=>tab.innerText);
+    });
+    assert.deepEqual(clipped,[],selector);
+  };
+  await page.locator('[data-action=details]').first().click();await page.locator('#agent-field-task').waitFor();
+  await visibleTabs('#agent-tabs');
+  await page.locator('#agent-tabs-overview').press('End');
+  assert.equal(await page.locator('#agent-tabs-configuration').getAttribute('aria-selected'),'true');
+  await visibleTabs('#agent-tabs');
+  await page.locator('#agent-dialog .dialog-close').click();
+  await openSidebar(page);await page.locator('[data-page=settings]').click();
+  await page.locator('#settings-jump-models').waitFor();await visibleTabs('#settings-jump');
+  await page.locator('#settings-jump-prompts').click();
+  await page.locator('[name=prompt_launch]').waitFor();await visibleTabs('#settings-jump');
+}));

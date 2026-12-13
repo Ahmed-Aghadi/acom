@@ -865,15 +865,25 @@
     #agent-dialog { width:min(1120px,calc(100% - 32px)); height:min(900px,92dvh); max-height:92dvh; overflow:hidden; }
     #agent-dialog > form { height:100%; display:flex; flex-direction:column; padding:0; }
     #agent-dialog .dialog-header { position:static; flex:none; margin:0; padding:16px 24px 8px; border:0; }
-    #agent-identity { flex:none; margin:0; padding:0 24px 4px; overflow-wrap:anywhere; }
-    #agent-detail-status { white-space:normal; overflow-wrap:anywhere; max-height:25dvh; overflow-y:auto; flex:none; margin:0; padding:0 24px 8px; font-size:12px; }
+    .agent-summary-line { flex:none; display:flex; flex-wrap:wrap; align-items:center; gap:4px 16px; padding:0 24px 16px; }
+    #agent-identity, #agent-detail-status { margin:0; white-space:normal; overflow-wrap:anywhere; min-width:0; }
+    #agent-identity::before { content:""; display:inline-block; vertical-align:.08em; width:7px; height:7px; margin-right:7px; background:currentColor; border-radius:50%; }
+    #agent-dialog[data-agent-state=working] #agent-identity::before { color:var(--success); }
+    #agent-dialog[data-agent-state=paused] #agent-identity::before { color:var(--warn); }
+    #agent-dialog[data-agent-state=crashed] #agent-identity::before, .agent-sections #agent-field-problem { color:var(--danger); }
+    #agent-identity:empty::before { display:none; }
+    #agent-detail-status { margin-left:auto; max-height:18dvh; overflow-y:auto; font-size:12px; }
     #agent-tabs { flex:none; padding:8px 16px; }
     .agent-sections { min-height:0; flex:1; padding:24px; overflow:auto; overscroll-behavior:contain; scrollbar-gutter:stable; }
     .agent-sections > section > h3:first-child, .agent-sections #agent-config > h3:first-child { margin-top:0; font-size:16px; }
     .agent-sections .details { margin:0 0 20px; grid-template-columns:150px minmax(0,1fr); }
     .agent-sections dt::first-letter { text-transform:uppercase; }
-    .agent-sections dt[data-key=task] { grid-column:1/-1; border:0; padding-bottom:0; }
-    .agent-sections dt[data-key=task] + dd { grid-column:1/-1; padding-bottom:16px; }
+    .agent-sections dt[data-key=task], .agent-sections dt[data-key=task] + dd { grid-column:1/-1; margin:0; padding:12px 16px 0; background:var(--bg); border:0; border-radius:10px 10px 0 0; }
+    .agent-sections dt[data-key=task] + dd { padding:6px 16px 12px; border-radius:0 0 10px 10px; margin-bottom:12px; line-height:1.6; }
+    @media(hover:hover) and (pointer:fine) {
+      .agent-sections dd:not(:hover,:focus-within) .copy-button { opacity:.4; }
+    }
+    #agent-tabs .icon { display:none; }
     .agent-sections .agent-log { max-height:52dvh; min-height:180px; font-size:13px; }
     .agent-sections :is(#agent-threads,#agent-subscriptions,#agent-diagnostics,#agent-permissions,#agent-lifecycle) { margin-top:16px; padding-top:12px; border-top:1px solid var(--line); }
     .agent-sections summary { font-size:14px; }
@@ -887,8 +897,10 @@
     .settings-panel .panel-head { flex-wrap:wrap; gap:8px 12px; }
     .settings-panel .panel-head button { white-space:normal; }
     @media(min-width:801px) {
-      #agent-dialog > form { display:grid; grid-template-columns:162px minmax(0,1fr); grid-template-rows:auto auto auto minmax(0,1fr); }
-      #agent-dialog :is(.dialog-header,#agent-identity,#agent-detail-status) { grid-column:1/-1; }
+      #agent-dialog > form { display:grid; grid-template-columns:180px minmax(0,1fr); grid-template-rows:auto auto minmax(0,1fr); }
+      #agent-dialog :is(.dialog-header,.agent-summary-line) { grid-column:1/-1; }
+      #agent-tabs button { display:flex; align-items:center; gap:10px; }
+      #agent-tabs .icon { display:inline-block; width:16px; height:16px; }
       #agent-dialog #agent-tabs { display:flex; flex-direction:column; align-items:stretch; padding:16px 10px; border:0; border-top:1px solid var(--line); border-right:1px solid var(--line); background:var(--sidebar); overflow:auto; }
       #agent-tabs button, #settings-jump button { text-align:left; }
       .agent-sections { border-top:1px solid var(--line); }
@@ -902,13 +914,16 @@
       .navigation button:not(:has(svg)) { padding-left:12px; }
       .utility-navigation { padding-top:8px; margin-top:0; }
       .settings-jump { margin:0 -20px; padding:8px 12px; }
-      #agent-dialog { width:calc(100% - 16px); height:94dvh; max-height:94dvh; }
+      #agent-dialog { width:calc(100% - 16px); max-width:calc(100% - 16px); height:94dvh; max-height:94dvh; }
       #agent-dialog .dialog-header { padding:12px 16px 8px; }
-      #agent-identity, #agent-detail-status { padding-left:16px; padding-right:16px; }
-      #agent-tabs, .settings-jump { flex-flow:row nowrap; overflow-x:auto; overscroll-behavior-x:contain; }
-      #agent-tabs { padding:6px 8px; gap:2px; }
-      #agent-tabs button, .settings-jump button { flex:none; }
-      #agent-tabs > button { min-height:36px; padding:6px 8px; font-size:13px; }
+      .agent-summary-line { padding:0 16px 12px; }
+      #agent-tabs, .settings-jump { flex-flow:row wrap; gap:2px; }
+      #agent-tabs { padding:6px 8px; }
+      #agent-tabs button, .settings-jump button { min-height:36px; padding:6px 7px; font-size:13px; flex:1 0 auto; white-space:normal; }
+      @media(max-width:479px) {
+        #agent-tabs button { flex-basis:28%; }
+        #agent-tabs button:nth-child(n+4) { flex-basis:42%; }
+      }
       .agent-sections { padding:16px; }
       .agent-sections .details { grid-template-columns:108px minmax(0,1fr); gap:0 12px; font-size:13px; }
       #page-usage .acom-chart-history { padding:12px; }
@@ -1291,7 +1306,7 @@
   </dialog>
 
   <dialog id="agent-dialog" aria-labelledby="agent-title"><form method="dialog">
-    <h2 id="agent-title">Agent</h2><p id="agent-identity" class="meta"></p><p class="meta" id="agent-detail-status" role="status"></p>
+    <h2 id="agent-title">Agent</h2><div class="agent-summary-line"><p id="agent-identity" class="meta"></p><p class="meta" id="agent-detail-status" role="status"></p></div>
     <div id="agent-tabs" aria-label="Agent sections"></div>
     <div id="agent-details" class="agent-sections">
       <section id="agent-section-overview"><div class="actions"><h3>Overview</h3><button type="button" class="small" id="view-agent-launches" hidden></button></div><dl class="details" data-agent-fields="overview"></dl><div class="coordination-warning" id="agent-coordination-warning" hidden></div></section>
@@ -1543,6 +1558,8 @@
     const icons = {"overview": "<rect x=\"3\" y=\"3\" width=\"7\" height=\"7\" rx=\"1.5\"/><rect x=\"14\" y=\"3\" width=\"7\" height=\"7\" rx=\"1.5\"/><rect x=\"3\" y=\"14\" width=\"7\" height=\"7\" rx=\"1.5\"/><rect x=\"14\" y=\"14\" width=\"7\" height=\"7\" rx=\"1.5\"/>", "chat": "<path d=\"M21 11.5a8.4 8.4 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.4 8.4 0 0 1-3.8-.9L3 21l1.9-5.7a8.4 8.4 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.4 8.4 0 0 1 3.8-.9H13a8.5 8.5 0 0 1 8 8v.5z\"/>", "settings": "<path d=\"m10 3-.6 2.4-2 .9L5 5.7l-2 3.5 1.8 1.7v2.2L3 14.8l2 3.5 2.4-.6 2 .9L10 21h4l.6-2.4 2-.9 2.4.6 2-3.5-1.8-1.7v-2.2L21 9.2l-2-3.5-2.4.6-2-.9L14 3z\"/><circle cx=\"12\" cy=\"12\" r=\"3\"/>", "search": "<circle cx=\"10.5\" cy=\"10.5\" r=\"6.5\"/><path d=\"m16 16 4 4\"/>", "agents": "<rect x=\"4\" y=\"7\" width=\"16\" height=\"13\" rx=\"3\"/><path d=\"M12 3v4M8 12h.01M16 12h.01M8 16h8M1 12v4M23 12v4\"/>", "warning": "<path d=\"m12 3 10 18H2zM12 9v4M12 17h.01\"/>", "lock": "<rect x=\"4\" y=\"10\" width=\"16\" height=\"11\" rx=\"2\"/><path d=\"M8 10V7a4 4 0 0 1 8 0v3M12 14v3\"/>", "moon": "<path d=\"M20.9 13a9 9 0 1 1-9.9-9.9A7 7 0 0 0 20.9 13z\"/>", "sun": "<circle cx=\"12\" cy=\"12\" r=\"4\"/><path d=\"M12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.5 1.5M17.5 17.5 19 19M5 19l1.5-1.5M17.5 6.5 19 5\"/>", "check": "<path d=\"m5 12 4 4L19 6\"/>"};
     icons.copy = '<rect x="8" y="8" width="12" height="13" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h3"/>';
     icons.link = '<path d="m10 13 4-4M8 16l-1 1a4 4 0 0 1-6-6l4-4a4 4 0 0 1 6 0m2 1 1-1a4 4 0 0 1 6 6l-4 4a4 4 0 0 1-6 0"/>';
+    icons.activity = '<path d="M2 12h5l3-8 4 16 3-8h5"/>';
+    icons.usage = '<path d="M4 4v16h17M9 15v-4M14 15V5M19 15V8"/>';
     icons.chevron = '<path d="m6 9 6 6 6-6"/>';
     icons.pause = '<path d="M8 5v14M16 5v14" stroke-width="3"/>';
     icons.resume = '<path d="M7 4v16l12-8z"/>';
@@ -6880,6 +6897,9 @@
     const agentTabs=window.acomNavigation.tabs($('#agent-tabs'), ['overview','activity','usage','coordination','configuration'].map(id=>({id,label:id.charAt(0).toUpperCase()+id.slice(1),panel:$(`#agent-section-${id}`)})), {
       onSelect:id=>{ $('.agent-sections').scrollTop=0; if(id==='configuration' && permissionEntry()?.loaded)renderPermissionEditor(); refreshAgentDetails(); syncHistoryPanels(); }
     });
+    for(const [id,icon] of Object.entries({overview:'overview',activity:'activity',usage:'usage',coordination:'chat',configuration:'settings'})){
+      document.getElementById('agent-tabs-'+id).insertAdjacentHTML('afterbegin',svgIcon(icon));
+    }
     window.acomNavigation.revealInvalid($('#agent-dialog form'),control=>{
       const panel=control.closest('[role=tabpanel]');
       if(panel)agentTabs.select(panel.id.replace('agent-section-',''));
