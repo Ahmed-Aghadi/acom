@@ -9737,6 +9737,57 @@ test('turn accounting shows partial coverage and records owner revisions',async(
   assert.equal(revision.weight,1.5);
 }));
 
+test('turn accounting pages forward and back without losing a failed page, and restarts a stale snapshot',async()=>fixture(async(page)=>{
+  let failed=true,stale=false,fresh=0;
+  await page.route('**/cost?*',route=>{
+    const params=new URL(route.request().url()).searchParams,second=params.has('before');
+    if(second&&failed){failed=false;return route.fulfill({status:503,json:{error:'Temporarily unavailable'}});}
+    if(second&&stale){stale=false;fresh++;return route.fulfill({status:409,json:{error:'collection changed; restart paging without a cursor'}});}
+    return route.fulfill({json:{items:[{agent:second?2:1,turns:1,wakes:0,measured:1,total_tokens:second?200:100+fresh,weighted_turns:0}],total:2,has_more:!second,next_before:second?null:8,through:9,revision:'rev'+fresh}});
+  });
+  await page.locator('[data-page=usage]').click();await page.locator('#cost-open').click();
+  const results=page.locator('#cost-results'),next=page.locator('#cost-next'),prev=page.locator('#cost-prev');
+  await results.getByText('Agent #1').waitFor();
+  await next.click();await page.locator('#cost-status').filter({hasText:'Temporarily unavailable'}).waitFor();
+  assert.match(await results.innerText(),/Agent #1/);
+  assert.equal(await next.isVisible(),true);
+  await next.click();await results.getByText('Agent #2').waitFor();
+  assert.equal(await prev.isVisible(),true);
+  await prev.click();await results.getByText('Agent #1').waitFor();
+  stale=true;await next.click();
+  await page.locator('#cost-status').filter({hasText:'Report changed'}).waitFor();
+  assert.match(await results.innerText(),/Agent #1/);
+  assert.equal(await prev.isHidden(),true);
+  assert.equal(await next.isVisible(),true);
+}));
+
+test('model notes page back with keyboard and retain the chosen agent context on phone',async()=>fixture(async(page,data)=>{
+  data.agents=[{id:1,project:projectId(1),name:'Fictional worker',state:'idle',harness:'codex',model:'gpt-6.1-sol',effort:'medium'}];
+  let failNext=false,staleNext=false,revision=0;
+  await page.route('**/model-notes**',route=>{
+    const second=new URL(route.request().url()).searchParams.has('before');
+    if(second&&failNext){failNext=false;return route.fulfill({status:503,json:{error:'Notes temporarily unavailable'}});}
+    if(second&&staleNext){staleNext=false;revision++;return route.fulfill({status:409,json:{error:'collection changed; restart paging without a cursor'}});}
+    return route.fulfill({json:{items:[{id:second?1:2,provider:'codex',model:second?'fiction-b':'fiction-a',weight:1,effective:0,at:100,note:'Fictional observation'}],total:2,has_more:!second,next_before:second?null:2,through:2,revision:'rev'+revision}});
+  });
+  await reloadPage(page);await page.setViewportSize({width:375,height:780});
+  await page.locator('[data-action=details]').click();await page.locator('#agent-tabs-usage').click();await page.locator('#agent-cost-open').click();
+  assert.equal(await page.locator('#cost-filter [name=agent]').inputValue(),'1');
+  assert.equal(await page.locator('#cost-filter [name=by]').inputValue(),'turn');
+  await page.locator('#cost-notes summary').click();
+  const notes=page.locator('#cost-revisions'),next=page.locator('#note-next'),prev=page.locator('#note-prev');
+  await notes.getByText(/fiction-a/).waitFor();
+  await next.focus();await next.press('Enter');await notes.getByText(/fiction-b/).waitFor();
+  assert.equal(await prev.isVisible(),true);
+  await prev.focus();await prev.press('Enter');await notes.getByText(/fiction-a/).waitFor();
+  failNext=true;await next.click();await page.locator('#note-status').filter({hasText:'Notes temporarily unavailable'}).waitFor();
+  assert.match(await notes.innerText(),/fiction-a/);assert.equal(await next.isVisible(),true);
+  staleNext=true;await next.click();await page.locator('#note-status').filter({hasText:'Report changed'}).waitFor();
+  assert.match(await notes.innerText(),/fiction-a/);assert.equal(await prev.isHidden(),true);
+  assert.equal(await page.locator('#cost-filter [name=agent]').inputValue(),'1');
+  assert.ok(await page.locator('#cost-dialog').evaluate(node=>node.scrollWidth<=node.clientWidth+2));
+}));
+
 test('scheduling a launch uses the selected project and reset window, with cancellation',async()=>fixture(async(page,data)=>{
   let canceled=false;
   await page.route('**/launches**',route=>{

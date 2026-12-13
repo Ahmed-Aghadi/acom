@@ -1380,7 +1380,7 @@
         <div class="actions"><button type="submit" class="primary">Refresh report</button></div>
       </form></details>
       <p id="cost-status" role="status" class="meta"></p>
-      <div id="cost-results"></div><button type="button" id="cost-next" hidden>Next page</button>
+      <div id="cost-results"></div><div class="actions"><button type="button" id="cost-prev" hidden>Previous page</button><button type="button" id="cost-next" hidden>Next page</button></div>
       <details id="cost-notes"><summary>Model weights and notes</summary>
         <p class="meta">Save a new revision to update a model. Leave the date empty to apply from the beginning. Leave the weight empty to stop estimating from that date. Other project agents can read these notes.</p>
         <form id="cost-note-form" class="form-grid">
@@ -1392,7 +1392,7 @@
           <div class="actions"><button type="submit">Save revision</button></div>
         </form>
         <p id="note-status" role="status" class="meta"></p>
-        <div id="cost-revisions"></div><button type="button" id="note-next" hidden>Older revisions</button>
+        <div id="cost-revisions"></div><div class="actions"><button type="button" id="note-prev" hidden>Newer revisions</button><button type="button" id="note-next" hidden>Older revisions</button></div>
       </details>
     </div>
   </dialog>
@@ -4586,44 +4586,63 @@
       return `<details class="cost-row"><summary><strong>${esc(name)}</strong><span data-label="Tokens">${row.total_tokens==null?'—':fmt(row.total_tokens)}</span><span data-label="Coverage">${row.measured}/${row.turns}</span><span data-label="Wakes">${row.wakes}</span><span data-label="Estimate">${row.weighted_millions==null?'—':row.weighted_millions.toLocaleString(undefined,{maximumFractionDigits:7})}</span></summary>
         <p class="meta">${detail?esc(detail)+" · ":""}Weighted coverage ${row.weighted_turns}/${row.turns}</p><dl class="details">${fields.map(([label,n,s])=>`<dt>${label}</dt><dd>${count(n,s)}</dd>`).join('')}</dl></details>`;
     }
-    async function loadCosts(notes=false,more=false){
+    async function loadCosts(notes=false,direction='refresh'){
       const editor=costDialog.editor;
       if(!editor||editor.project!==state.selectedProject)return;
       const view=notes?editor.notes:editor.report, request=++view.request;
       const current=()=>costDialog.open&&editor===costDialog.editor&&view.request===request&&editor.project===state.selectedProject;
-      const status=notes?$('#note-status'):$('#cost-status'),next=notes?$('#note-next'):$('#cost-next'),list=notes?$('#cost-revisions'):$('#cost-results');
+      const status=notes?$('#note-status'):$('#cost-status'),next=notes?$('#note-next'):$('#cost-next'),prev=notes?$('#note-prev'):$('#cost-prev'),list=notes?$('#cost-revisions'):$('#cost-results');
+      if(direction==='next'&&!view.page?.has_more||direction==='prev'&&view.index===0)return;
+      const index=direction==='next'?view.index+1:direction==='prev'?view.index-1:0;
       const filters=notes?{}:Object.fromEntries([...new FormData(costFilters)].filter(([,v])=>v!==''));
       for(const key of ['from','to'])if(filters[key])filters[key]=new Date(filters[key]).getTime()/1000;
-      const previous=more?view.page:null;
-      next.hidden=true;status.textContent='Loading…';
+      const cursor=direction==='next'?{before:view.page.next_before,through:view.page.through,revision:view.page.revision}
+        :direction==='prev'?{...view.cursors[index],through:view.page.through,revision:view.page.revision}:{};
+      next.disabled=prev.disabled=true;status.textContent='Loading…';
       try{
-        const result=await api(projectPath(query(notes?'/model-notes':'/cost',{...filters,limit:20,max_bytes:65536,...(previous?{before:previous.next_before,through:previous.through,revision:previous.revision}:{})}),editor.project));
+        const result=await api(projectPath(query(notes?'/model-notes':'/cost',{...filters,limit:20,max_bytes:65536,...cursor}),editor.project));
         if(!current())return;
-        view.page=result;next.hidden=!result.has_more;
+        if(!Array.isArray(result.items))throw new Error('Incomplete report page.');
+        if(direction==='refresh')view.cursors=[{}];
+        else if(direction==='next'){view.cursors[index]=cursor;view.cursors.length=index+1;}
+        view.page=result;view.index=index;view.invalidated=false;
+        next.hidden=!result.has_more;prev.hidden=index===0;
         if(!notes)$('#cost-filters summary').textContent=['Filters and grouping',filters.agent?'Agent #'+filters.agent:'',filters.model,filters.group,filters.from||filters.to?'Date range':''].filter(Boolean).join(' · ');
         if(notes){
           list.innerHTML=result.items.map(n=>`<div class="bulk-item"><b>#${n.id} · ${esc(n.provider)} / ${esc(n.model)}</b><p class="meta">Weight ${n.weight??'unset'} · ${n.effective?when(n.effective):'From the beginning'} · saved ${when(n.at)}</p><p class="meta">${esc(n.note)}</p></div>`).join('');
         }else{
           list.innerHTML=result.items.length?'<div class="cost-head"><span>Breakdown</span><span>Tokens</span><span>Coverage</span><span>Wakes</span><span>Estimate</span></div>'+result.items.map(row=>reportRow(row,filters.by)).join(''):'';
         }
-        status.textContent=result.items.length?`Showing ${result.items.length} of ${result.total}.`:notes?'No saved model notes.':'No matching turns.';
-      }catch(error){if(current()){list.replaceChildren();status.textContent=error.message;}}
+        status.textContent=result.items.length?`Page ${index+1} · showing ${result.items.length} of ${result.total}.`:notes?'No saved model notes.':'No matching turns.';
+      }catch(error){
+        if(!current())return;
+        if(error.status===409&&direction!=='refresh'){
+          await loadCosts(notes);
+          if(editor===costDialog.editor&&costDialog.open&&view.index===0&&view.page)status.textContent='Report changed. Showing the refreshed first page.';
+          return;
+        }
+        status.textContent=error.message+(view.page?' Previous page remains shown.':'');
+      }finally{if(current()){next.disabled=prev.disabled=false;if(!view.invalidated){next.hidden=!view.page?.has_more;prev.hidden=!view.page||view.index===0;}}}
     }
     function openCosts(agent){
       if(!state.selectedProject)return;
-      costDialog.editor={project:state.selectedProject,report:{request:0},notes:{request:0}};
+      const view=()=>({request:0,page:null,index:0,cursors:[{}],invalidated:false});
+      costDialog.editor={project:state.selectedProject,report:view(),notes:view()};
       noteForm.reset();costFilters.reset();$('#cost-filters').open=false;$('#cost-notes').open=false;
       $('#cost-results').replaceChildren();$('#cost-revisions').replaceChildren();
+      for(const id of ['cost-prev','cost-next','note-prev','note-next'])$('#'+id).hidden=true;
       $('#cost-filters summary').textContent=agent?'Filters and grouping · Agent #'+agent:'Filters and grouping';
       if(agent){costFilters.elements.agent.value=agent;costFilters.elements.by.value='turn';}
       openDialog(costDialog);loadCosts();
     }
     $('#cost-open').onclick=()=>openCosts();$('#agent-cost-open').onclick=()=>openCosts(selectedAgent);
     costFilters.onsubmit=event=>{event.preventDefault();loadCosts();};
-    costFilters.oninput=()=>{costDialog.editor.report.request++;$('#cost-next').hidden=true;$('#cost-status').textContent='Filters changed. Refresh to apply.';};
-    $('#cost-next').onclick=()=>loadCosts(false,true);
+    costFilters.oninput=()=>{const view=costDialog.editor?.report;if(!view)return;view.request++;view.invalidated=true;$('#cost-next').hidden=$('#cost-prev').hidden=true;$('#cost-status').textContent='Filters changed. Refresh to apply.';};
+    $('#cost-prev').onclick=()=>loadCosts(false,'prev');
+    $('#cost-next').onclick=()=>loadCosts(false,'next');
     $('#cost-notes').ontoggle=()=>{if($('#cost-notes').open)loadCosts(true);};
-    $('#note-next').onclick=()=>loadCosts(true,true);
+    $('#note-prev').onclick=()=>loadCosts(true,'prev');
+    $('#note-next').onclick=()=>loadCosts(true,'next');
     noteForm.onsubmit=async event=>{
       event.preventDefault();
       const editor=costDialog.editor,button=$('button',noteForm);
