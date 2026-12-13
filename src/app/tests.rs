@@ -1524,6 +1524,7 @@ fn bulk_resume_reports_partial_results_and_attempts_later_agents() {
     assert_eq!(app.agent_view(1).unwrap()["state"], "idle");
     assert_eq!(app.agent_view(3).unwrap()["state"], "paused");
     assert_eq!(app.agent_view(4).unwrap()["state"], "idle");
+    assert_start_issue(&app, 3, "resume", 1);
 }
 
 #[test]
@@ -5634,6 +5635,22 @@ fn blocked_continuation_persists_but_restart_during_work_cancels() {
     assert!(app.agent_view(1).unwrap()["continuation"].is_null());
 }
 
+fn assert_start_issue(app: &App, agent: i64, phase: &str, occurrences: i64) {
+    let page = app
+        .issues
+        .list(Default::default(), "open", Default::default())
+        .unwrap();
+    let issue = page["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["code"] == "agent.start" && item["agent"] == agent)
+        .unwrap_or_else(|| panic!("no startup issue for {agent} in {page}"));
+    assert_eq!(issue["details"]["phase"], phase);
+    assert_eq!(issue["occurrences"], occurrences);
+    assert!(!issue.to_string().contains("can't start"));
+}
+
 #[test]
 fn failed_continuation_start_cancels_instead_of_spinning() {
     let app = self_change_app();
@@ -5653,6 +5670,7 @@ fn failed_continuation_start_cancels_instead_of_spinning() {
     assert!(view["problem"].as_str().unwrap().contains("can't start"));
     app.tick().unwrap();
     assert!(app.lock().procs.is_empty());
+    assert_start_issue(&app, 1, "continuation", 1);
 }
 
 #[test]
@@ -5707,7 +5725,10 @@ fn failed_followup_cleanup_rolls_back_request_state_and_history_together() {
         .unwrap();
     let before = rows(&st.db, "SELECT * FROM events ORDER BY id", []).unwrap();
     st.db.execute_batch("CREATE TRIGGER reject_failure_notice BEFORE INSERT ON notices BEGIN SELECT RAISE(ABORT,'failed notice'); END;").unwrap();
-    assert!(App::failed_followup(&mut st, 1, "Continuation", "missing client").is_err());
+    assert!(
+        app.failed_continuation(&mut st, 1, "missing client", None)
+            .is_err()
+    );
     assert_eq!(st.agent(1).unwrap().state, "idle");
     assert_eq!(
         rows(
@@ -5740,6 +5761,7 @@ fn failed_followup_cleanup_rolls_back_request_state_and_history_together() {
     let app = App::open(home, "http://127.0.0.1:0".into()).unwrap();
     // No client is needed for this retry: only cancellation persistence runs.
     assert!(app.tick().unwrap_err().1.contains("failed notice"));
+    assert_eq!(app.issues.counts(Default::default()).unwrap()["all"], 0);
     let mut st = app.lock();
     assert_eq!(
         rows(&st.db, "SELECT * FROM events ORDER BY id", []).unwrap(),
@@ -5748,7 +5770,8 @@ fn failed_followup_cleanup_rolls_back_request_state_and_history_together() {
     st.db
         .execute_batch("DROP TRIGGER reject_failure_notice")
         .unwrap();
-    App::failed_followup(&mut st, 1, "Continuation", "missing client").unwrap();
+    app.failed_continuation(&mut st, 1, "missing client", None)
+        .unwrap();
     assert!(
         rows(
             &st.db,
@@ -6322,6 +6345,7 @@ fn successor_startup_failure_uses_its_bounded_retry_chain() {
     app.queue_replacement(1, replacement_request()).unwrap();
     app.turn_ended(1, 0, true, None).unwrap();
     let new = app.agent_view(1).unwrap()["replacement"].as_i64().unwrap();
+    assert_start_issue(&app, new, "replacement", 1);
     app.lock()
         .db
         .execute(
@@ -6335,6 +6359,7 @@ fn successor_startup_failure_uses_its_bounded_retry_chain() {
         1
     );
     assert_eq!(app.agent_view(new).unwrap()["state"], "crashed");
+    assert_start_issue(&app, new, "recovery", 2);
     app.lock()
         .db
         .execute(

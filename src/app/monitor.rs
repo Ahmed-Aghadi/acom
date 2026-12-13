@@ -472,13 +472,14 @@ impl App {
                             st.log_for(new, "acom", &reason)?;
                             Ok(())
                         })?;
-                        return Ok(false);
+                    } else {
+                        st.log_for(
+                            id,
+                            "acom",
+                            &format!("agent {id} crash recovery failed: {}", e.1),
+                        )?;
                     }
-                    st.log_for(
-                        id,
-                        "acom",
-                        &format!("agent {id} crash recovery failed: {}", e.1),
-                    )?;
+                    self.report_start_failure(new, "recovery", Some(e.0));
                     return Ok(false);
                 }
                 st.log_for(

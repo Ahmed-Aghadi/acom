@@ -2373,7 +2373,7 @@ impl App {
         by: &str,
         guard: Option<&controls::ControlGuard>,
     ) -> R<()> {
-        let mut start_failed = false;
+        let mut start_error = None;
         let result = st.atomic(|st| {
             controls::check(st, guard, id, "resume")?;
             let before = st.agent(id)?.state;
@@ -2381,7 +2381,7 @@ impl App {
             let turn = match self.prepare_resume(st, id, by)? {
                 Some(prompt) => run::prepare_turn(self, st, id, &prompt, None)
                     .map(Some)
-                    .inspect_err(|_| start_failed = true),
+                    .inspect_err(|e| start_error = Some(e.0)),
                 None => Ok(None),
             }?;
             controls::audit(st, guard, id, "resume", &before)?;
@@ -2389,8 +2389,11 @@ impl App {
         });
         // A failed startup rolls back prompts, receipts and lifecycle state. The
         // authorized attempt still spends its allowance while this mutex is held.
-        if start_failed && guard.is_some() {
-            st.atomic(|st| controls::charge_recovery(st, guard, id))?;
+        if let Some(status) = start_error {
+            if guard.is_some() {
+                st.atomic(|st| controls::charge_recovery(st, guard, id))?;
+            }
+            self.report_start_failure(id, "resume", Some(status));
         }
         if let Some(turn) = result? {
             run::activate_turn(self, st, id, turn);
@@ -2826,11 +2829,11 @@ impl App {
             |r| r.get(0),
         )?;
         if !started || a.session.is_none() {
-            Self::failed_followup(
+            self.failed_continuation(
                 st,
                 id,
-                "Continuation",
                 "the harness did not record a native session; refusing to silently start a fresh conversation",
+                None,
             )?;
             return Ok(true);
         }
@@ -2848,7 +2851,7 @@ impl App {
             [id],
         )?;
         if let Err(e) = run::start_turn(self, st, id, &prompt, None) {
-            Self::failed_followup(st, id, "Continuation", &e.1)?;
+            self.failed_continuation(st, id, &e.1, Some(e.0))?;
         }
         Ok(true)
     }
@@ -3033,8 +3036,7 @@ impl App {
         )?;
         if attempted {
             Self::failed_start(st,id,reason.as_deref().unwrap_or("startup attempt was interrupted before it committed. No duplicate first launch was attempted."))?;
-            self.issue(crate::issues::START, Some(id))
-                .record(json!({"phase":"interrupted"}));
+            self.report_start_failure(id, "interrupted", None);
             return Ok(());
         }
         let s = st.settings_for(Some(a.project));
@@ -3076,8 +3078,19 @@ impl App {
                 params![id, e.1],
             )?;
             Self::failed_start(st, id, &e.1)?;
+            self.report_start_failure(id, "replacement", Some(e.0));
         }
         Ok(())
+    }
+
+    // Publish the outcome only once its related state changes have committed.
+    // Provider errors may contain private data. Keep only the stage and status.
+    fn report_start_failure(&self, id: i64, phase: &'static str, status: Option<u16>) {
+        let mut details = json!({"phase": phase});
+        if let Some(status) = status {
+            details["status"] = json!(status);
+        }
+        self.issue(crate::issues::START, Some(id)).record(details);
     }
 
     fn failed_start(st: &mut St, id: i64, reason: &str) -> R<()> {
@@ -3099,16 +3112,23 @@ impl App {
         })
     }
 
-    fn failed_followup(st: &mut St, id: i64, kind: &str, reason: &str) -> R<()> {
+    fn failed_continuation(
+        &self,
+        st: &mut St,
+        id: i64,
+        reason: &str,
+        status: Option<u16>,
+    ) -> R<()> {
         st.atomic(|st| {
-            Self::cancel_followups(st,id,&format!("{kind} could not start"))?;
+            Self::cancel_followups(st,id,"Continuation could not start")?;
             st.set_state(id,"idle")?;
             st.db.execute("UPDATE agents SET problem=?2 WHERE id=?1",params![id,reason])?;
-            let message=format!("{kind} could not start: {reason}. Request cancelled; no automatic retry. You were not replaced.");
+            let message=format!("Continuation could not start: {reason}. Request cancelled; no automatic retry. You were not replaced.");
             st.notice(id,&message)?;
             st.log_for(id,"acom",&message)?;
             Ok(())
         })?;
+        self.report_start_failure(id, "continuation", status);
         Ok(())
     }
 

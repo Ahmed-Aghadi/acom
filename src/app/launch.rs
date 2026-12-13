@@ -100,8 +100,7 @@ impl App {
                 st.event(a.project,Some(id),None,"agent.failed","acom",json!({"reason":e.1,"harness":a.harness,"model":a.model,"effort":a.effort,"phase":"launch"}))?;
                 Ok(())
             })?;
-                self.issue(crate::issues::START, Some(id))
-                    .record(json!({"phase":"launch","status":e.0}));
+                self.report_start_failure(id, "launch", Some(e.0));
                 return Err(e);
             }
         };
@@ -351,11 +350,11 @@ impl App {
             |r| r.get(0),
         )?;
         if attempted {
-            Self::failed_followup(
+            self.failed_continuation(
                 st,
                 id,
-                "Continuation",
                 "a previous start attempt did not commit; it will not be relaunched automatically",
+                None,
             )?;
             return Ok(());
         }
@@ -406,6 +405,7 @@ impl App {
                         st.event(a.project,Some(id),None,"agent.failed","acom",json!({"reason":error.1,"phase":"subscription-wake","harness":a.harness,"model":a.model,"effort":a.effort}))?;
                         st.log_for(id,"acom",&format!("subscription wake for agent {id} failed: {}",error.1))
                     })?;
+                    self.report_start_failure(id, "subscription-wake", Some(error.0));
                     return Err(error);
                 }
                 return Ok(());
@@ -456,8 +456,7 @@ impl App {
             )?;
             Ok(())
         })?;
-        self.issue(crate::issues::START, Some(id))
-            .record(json!({"phase":"message","status":error.0}));
+        self.report_start_failure(id, "message", Some(error.0));
         Err(error)
     }
 

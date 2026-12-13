@@ -2344,6 +2344,11 @@ mod subscription_delivery_tests {
         for _ in 0..3 {
             app.tick().unwrap();
         }
+        let issue = app.issues.read(1).unwrap();
+        assert_eq!(issue["code"], "agent.start");
+        assert_eq!(issue["agent"], 1);
+        assert_eq!(issue["occurrences"], 1);
+        assert_eq!(issue["details"]["phase"], "subscription-wake");
         let st = app.lock();
         assert_eq!(st.agent(1).unwrap().state, "crashed");
         assert!(st.procs.is_empty());
