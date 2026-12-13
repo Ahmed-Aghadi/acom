@@ -157,7 +157,8 @@ Agent commands (your ID comes from ACOM_ID; they act on your project):
   history [ID] [--agent ID | --all-agents] [--thread TID] [--lock name] [--kind kind]
           [--before ID | --after ID] [--limit N] [--max-bytes N]
                                           Bounded coordination events; ID reads one event
-  send --thread <TID> [text]              Post in a thread (stdin if text is left out)
+  send --thread <TID> [--tag NAME]... [--reopen ID] [text]   Post in a thread (stdin if omitted)
+  tags                                    List visible tags and counts
   inbox [--mark new|in-progress|handled]  Your messages with that mark (default new)
   notices [ID]                            Retained notices / one full notice
   receipt <ID> [--global]                 Full saved command result; never repeats the action
@@ -213,7 +214,7 @@ User commands (they act on the project the current folder is in):
   launch ... [--force] [--grants-file FILE] [--launch-guidance TEXT]
                                           Launch an agent in this folder's project (added if
                                           needed); --force confirms an active/usage limit or provider crash hold
-  send --thread <TID> [text]              Post as user
+  send --thread <TID> [--tag NAME]... [--reopen ID] [text]   Post as user
   pause <ID>                              Stop the worker, then release its locks
   keep-paused <ID>                        Keep a limit-paused agent paused until explicit resume
   pause-all / resume-all / resume-restart [--current-project]
@@ -1700,6 +1701,9 @@ enum Cmd {
         thread: i64,
         #[arg(long = "tag")]
         tags: Vec<String>,
+        /// Reopen this member if closed or finishing without fetching the follow-up.
+        #[arg(long,value_parser=clap::value_parser!(i64).range(1..))]
+        reopen: Option<i64>,
         text: Vec<String>,
     },
     Inbox {
@@ -3759,9 +3763,17 @@ fn main() {
             }
             page_hint(&result, &page, "acom tags");
         }
-        Cmd::Send { thread, text, tags } => {
+        Cmd::Send {
+            thread,
+            text,
+            tags,
+            reopen,
+        } => {
             let text = text_or_stdin(text);
             let mut b = json!({ "thread": thread, "text": text });
+            if let Some(target) = reopen {
+                b["reopen"] = json!(target);
+            }
             if !tags.is_empty() {
                 b["tags"] = json!(tags);
             }

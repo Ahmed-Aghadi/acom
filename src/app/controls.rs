@@ -342,37 +342,42 @@ pub(super) fn check(st: &St, guard: Option<&ControlGuard>, target: i64, action: 
             format!("agent {target} is {} (if-state did not match)", a.state),
         ));
     }
-    if guard.agent != 0 {
-        let mut permitted = false;
-        for rule in grants(st, guard.agent)? {
-            let PermissionGrant::Lifecycle(grant) = rule else {
-                continue;
-            };
-            if grant.action != action || !grant.states.contains(&a.state) {
-                continue;
-            }
-            let in_scope = match grant.scope.as_str() {
-                "project" => true,
-                "launched" => launched(st, guard.agent, target)?,
-                "selected" => selected(st, grant.agents.as_deref().unwrap_or(&[]), target)?,
-                _ => return Err(Fail(500, "invalid saved permission scope".into())),
-            };
-            if in_scope {
-                permitted = true;
-                break;
-            }
+    authorize(st, guard.agent, target, action, &a.state)
+}
+
+pub(super) fn authorize(st: &St, caller: i64, target: i64, action: &str, state: &str) -> R<()> {
+    if caller == 0 {
+        return Ok(());
+    }
+    if caller == target
+        || st.agent(caller)?.project != st.agent(target)?.project
+        || st.agent(caller)?.state == "replaced"
+    {
+        return Err(Fail(
+            403,
+            "controls require another agent in this project and a current controller".into(),
+        ));
+    }
+    for rule in grants(st, caller)? {
+        let PermissionGrant::Lifecycle(grant) = rule else {
+            continue;
+        };
+        if grant.action != action || !grant.states.iter().any(|s| s == state) {
+            continue;
         }
-        if !permitted {
-            return Err(Fail(
-                403,
-                format!(
-                    "no {action} grant covers agent {target} in state {}",
-                    a.state
-                ),
-            ));
+        if match grant.scope.as_str() {
+            "project" => true,
+            "launched" => launched(st, caller, target)?,
+            "selected" => selected(st, grant.agents.as_deref().unwrap_or(&[]), target)?,
+            _ => return Err(Fail(500, "invalid saved permission scope".into())),
+        } {
+            return Ok(());
         }
     }
-    Ok(())
+    Err(Fail(
+        403,
+        format!("no {action} grant covers agent {target} in state {state}"),
+    ))
 }
 
 pub(super) fn check_lock(st: &St, caller: i64, project: i64, name: &str, enabled: bool) -> R<()> {

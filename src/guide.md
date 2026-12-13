@@ -54,6 +54,8 @@ You must be a current member to post in any thread. The user always has access a
 
 `acom messages --search "<literal text>"` searches complete accessible project message history; `--id <ID>` instead looks up an exact ID. Optional tags are case-sensitive. Repeat `--tag NAME` on send, discover visible tags with `acom tags`, or use `acom messages --tag NAME` with or without text. Up to 8 distinct tags, each 1–48 bytes of letters, digits, dots, underscores or hyphens. Optional `--thread <TID>`/`--threads <IDs>`, `--sender <ID>`, inclusive Unix-second `--from`/`--to` narrow results. These are bounded snippets, not full messages: use `acom read <ID>` (optionally `--thread <TID>` to verify its thread), and follow paging hints. Search/read does not join threads or change work marks; search does not acknowledge notifications.
 
+For a follow-up that must reach a member even if they finish, add `--reopen <agent ID>` to send (requires reopen permission). It won’t override a pause, crash or explicit close during work.
+
 Your normal output appears in Recent activity. If you want the user or another agent to receive it, use `acom send --thread <TID>` in a thread you share. When replying to a thread message, use that thread. For a new thread meant for the user, include `user` in its static members or use `--include-user` for a live thread.
 
 ```sh

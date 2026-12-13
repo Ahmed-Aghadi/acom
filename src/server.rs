@@ -660,7 +660,7 @@ fn validate_request(method: &str, p: &[&str], q: &Query, b: &Value) -> R<()> {
         ("POST", ["threads", _, "user"]) => ("agent joined", "", ""),
         ("POST", ["folders"]) => ("parent name", "", ""),
         ("POST", ["usage", "check"]) => ("provider", "", ""),
-        ("POST", ["messages"]) => ("agent thread text tags", "", ""),
+        ("POST", ["messages"]) => ("agent thread text tags reopen", "", ""),
         ("POST", ["marks"]) => ("agent ids mark", "", ""),
         ("POST", ["locks"]) => ("agent project name about", "", ""),
         ("POST", ["locks", "acquire"]) => ("agent name wait ttl global run renew", "", ""),
@@ -771,7 +771,7 @@ fn validate_body_value(method: &str, p: &[&str], key: &str, value: &Value) -> R<
         "limit" => value.as_i64().is_some_and(|n| (1..=200).contains(&n)),
         "tags" => value.as_array().is_some_and(|a| !a.is_empty()),
         "rules" | "grants" | "if_states" => value.is_array(),
-        "id" | "project" | "thread" | "owner" | "delivery_id" | "config" => {
+        "id" | "project" | "thread" | "reopen" | "owner" | "delivery_id" | "config" => {
             value.as_i64().is_some_and(|n| n > 0)
         }
         "lock" if matches!(p, ["wait", _] | ["subscriptions"]) => value.is_object(),
@@ -1458,6 +1458,7 @@ fn route(app: &Arc<App>, method: &str, p: &[&str], q: &Query, b: &Value) -> R<Re
                 int(b, "thread")?,
                 &text(b, "text")?,
                 &tags,
+                opt_int(b, "reopen"),
             )?;
             let not_woken: Vec<Value> = not_woken
                 .into_iter()

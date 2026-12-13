@@ -889,3 +889,20 @@ test('optional message tags are searchable only in visible threads', async () =>
     assert.equal((await api('GET','/messages/search?text=invalid')).total,0);
   });
 });
+
+test('send --reopen requires a named member and current authorization before saving', async () => {
+  await isolated(async ({cli, create, denied, db}) => {
+    const {id:thread} = await create({members:['1','2']});
+    const send = {thread, text:'follow up', reopen:2};
+    for (const body of [{...send,reopen:3},{...send,agent:1},{...send,reopen:0}])
+      await denied('POST','/messages',body);
+    assert.equal(db(c=>c.prepare('SELECT count(*) n FROM messages').get().n),0);
+    db(c=>c.exec("UPDATE agents SET state='working' WHERE id=2"));
+    const result=cli(['send','--thread',String(thread),'--reopen','2','extra work']);
+    assert.equal(result.status,0,result.stderr);
+    assert.equal(db(c=>c.prepare('SELECT count(*) n FROM reopen_requests WHERE agent=2').get().n),1);
+    db(c=>c.exec("UPDATE agents SET state='paused' WHERE id=2"));
+    await denied('POST','/messages',send);
+    assert.equal(db(c=>c.prepare('SELECT count(*) n FROM reopen_requests').get().n),0);
+  });
+});

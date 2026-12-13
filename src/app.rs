@@ -290,13 +290,9 @@ pub struct Settings {
     pub auto_resume: bool,
     pub done_closes: bool,
     pub max_lock_ttl_secs: u32,
-    #[serde(default)]
     pub prompts: Prompts,
-    #[serde(default)]
     pub allow_agent_model_change: bool,
-    #[serde(default)]
     pub allow_agent_effort_change: bool,
-    #[serde(default)]
     pub crash_retries: BTreeMap<String, RetryRule>,
 }
 
@@ -727,6 +723,15 @@ CREATE TABLE IF NOT EXISTS closed_threads (thread_id INTEGER PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS thread_owners (thread_id INTEGER PRIMARY KEY, agent_id INTEGER NOT NULL CHECK(agent_id>0));
 CREATE TABLE IF NOT EXISTS thread_exclusions (thread_id INTEGER NOT NULL, agent_id INTEGER NOT NULL, PRIMARY KEY(thread_id,agent_id));
 CREATE TABLE IF NOT EXISTS members (thread_id INTEGER NOT NULL, agent_id INTEGER NOT NULL, last_notified INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (thread_id, agent_id));
+CREATE TABLE IF NOT EXISTS reopen_requests (agent INTEGER NOT NULL, message INTEGER PRIMARY KEY);
+CREATE INDEX IF NOT EXISTS reopen_agent ON reopen_requests(agent);
+CREATE TRIGGER IF NOT EXISTS cancel_reopen AFTER UPDATE OF state ON agents
+ WHEN OLD.state='working' AND NEW.state<>'working' BEGIN
+ DELETE FROM reopen_requests WHERE agent=NEW.id;
+END;
+CREATE TRIGGER IF NOT EXISTS leave_reopen AFTER DELETE ON members BEGIN
+ DELETE FROM reopen_requests WHERE agent=OLD.agent_id AND message IN (SELECT id FROM messages WHERE thread_id=OLD.thread_id);
+END;
 CREATE TABLE IF NOT EXISTS message_tags (id INTEGER PRIMARY KEY, message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE, tag TEXT NOT NULL, UNIQUE(message_id,tag));
 CREATE INDEX IF NOT EXISTS tag_messages ON message_tags(tag,message_id);
 CREATE TABLE IF NOT EXISTS messages (id INTEGER PRIMARY KEY, thread_id INTEGER NOT NULL, sender INTEGER NOT NULL, text TEXT NOT NULL, at INTEGER NOT NULL);
@@ -744,7 +749,8 @@ CREATE TABLE IF NOT EXISTS locks (project INTEGER NOT NULL, name TEXT NOT NULL, 
 CREATE TABLE IF NOT EXISTS lock_controls (project INTEGER NOT NULL, name TEXT NOT NULL,
   disabled INTEGER NOT NULL CHECK(disabled IN (0,1)), generation INTEGER NOT NULL CHECK(generation>0),
   PRIMARY KEY(project,name), FOREIGN KEY(project,name) REFERENCES locks(project,name) ON DELETE CASCADE);
-CREATE TABLE IF NOT EXISTS notices (id INTEGER PRIMARY KEY, agent_id INTEGER NOT NULL, text TEXT NOT NULL, at INTEGER NOT NULL, shown INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS notices (id INTEGER PRIMARY KEY, agent_id INTEGER NOT NULL, text TEXT NOT NULL, at INTEGER NOT NULL, shown INTEGER NOT NULL DEFAULT 0, delivery TEXT NOT NULL DEFAULT 'normal');
+CREATE INDEX IF NOT EXISTS pending_notices ON notices(agent_id,delivery) WHERE shown=0;
 CREATE INDEX IF NOT EXISTS notices_agent ON notices(agent_id,id);
 CREATE INDEX IF NOT EXISTS notices_delivery ON notices(agent_id,shown,id);
 CREATE TABLE IF NOT EXISTS update_deliveries (id INTEGER PRIMARY KEY AUTOINCREMENT, agent_id INTEGER NOT NULL UNIQUE, text TEXT);
@@ -1351,6 +1357,15 @@ impl St {
         Ok(())
     }
 
+    fn notify_change(&self, id: i64, text: &str, delivery: &str) -> R<()> {
+        self.notice(id, text)?;
+        self.db.execute(
+            "UPDATE notices SET delivery=?1 WHERE id=last_insert_rowid()",
+            [delivery],
+        )?;
+        Ok(())
+    }
+
     fn remember_crash(&self, id: i64, a: &Agent) -> R<()> {
         safeguards::record(self, id, &a.harness)?;
         let source = self
@@ -1845,7 +1860,7 @@ impl St {
 
     fn has_pending_messages(&self, agent: i64) -> R<bool> {
         Ok(self.db.query_row(
-            &format!("SELECT EXISTS(SELECT 1 {PENDING_MESSAGES})"),
+            &format!("SELECT EXISTS(SELECT 1 {PENDING_MESSAGES}) OR EXISTS(SELECT 1 FROM notices n JOIN agents a ON a.id=n.agent_id WHERE n.agent_id=?1 AND n.shown=0 AND (n.delivery='followup' OR (n.delivery='wake' AND a.state='idle')))"),
             [agent],
             |r| r.get(0),
         )?)
@@ -2959,6 +2974,7 @@ impl App {
                 "UPDATE agents SET done_req=0, rest='idle' WHERE id=?1",
                 [id],
             )?;
+            let next=if matches!(next,"closed"|"done") && !Self::has_handoff(st,id)? && Self::finish_reopen(st,&a)? {"done"}else{next};
             st.set_state(id, next)?;
             if next != "idle" {
                 st.release_all(id, &format!("you became {next}"))?;
@@ -3992,6 +4008,7 @@ impl App {
     }
 
     fn cancel_followups(st: &St, id: i64, reason: &str) -> R<()> {
+        st.db.execute("UPDATE notices SET delivery='next' WHERE agent_id=?1 AND delivery='followup' AND shown=0",[id])?;
         let n = st
             .db
             .execute("DELETE FROM agent_continuations WHERE agent_id=?1", [id])?
@@ -5141,7 +5158,96 @@ impl App {
         tid: i64,
         text: &str,
     ) -> R<(i64, Vec<(i64, String)>)> {
-        self.post_message(sender, tid, text, &[])
+        self.post_message(sender, tid, text, &[], None)
+    }
+
+    fn request_reopen(st: &mut St, sender: i64, target: i64, thread: i64, message: i64) -> R<()> {
+        if target <= 0
+            || !st.db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM members WHERE thread_id=?1 AND agent_id=?2)",
+                params![thread, target],
+                |r| r.get::<_, bool>(0),
+            )?
+        {
+            return Err(bad("reopen requires a current agent member of this thread"));
+        }
+        if sender != 0 && st.agent(sender)?.state != "working" {
+            return Err(Fail(403, "the sender must be working".into()));
+        }
+        controls::authorize(st, sender, target, "reopen", "closed")?;
+        let agent = st.agent(target)?;
+        match agent.state.as_str() {
+            "closed" => {
+                st.require_starts_allowed()?;
+                if st.procs.contains_key(&target) || st.stopping_agents.contains(&target) {
+                    return Err(conflict("agent is still stopping"));
+                }
+                if sender != 0 {
+                    safeguards::delegated_recovery(st, target)?;
+                }
+                accounts::catch_up(st)?;
+                st.set_state(
+                    target,
+                    if Self::has_start(st, target)? {
+                        "done"
+                    } else {
+                        "idle"
+                    },
+                )?;
+                st.db
+                    .execute("UPDATE agents SET problem=NULL WHERE id=?1", [target])?;
+                st.log_for(
+                    target,
+                    &who(sender),
+                    &format!("reopened agent {target} for message #{message}"),
+                )?;
+            }
+            "working" => {
+                st.db.execute(
+                    "INSERT INTO reopen_requests(agent,message) VALUES(?1,?2)",
+                    params![target, message],
+                )?;
+            }
+            "idle" | "done" => {}
+            _ => return Err(conflict(format!("cannot reopen a {} agent", agent.state))),
+        }
+        st.event(
+            agent.project,
+            Some(target),
+            Some(thread),
+            "message.reopen",
+            &who(sender),
+            json!({"message":message,"before":agent.state}),
+        )?;
+        Ok(())
+    }
+
+    fn finish_reopen(st: &St, agent: &Agent) -> R<bool> {
+        let mut requests=st.db.prepare("SELECT m.id,m.sender,m.thread_id FROM reopen_requests q
+            JOIN messages m ON m.id=q.message JOIN members b ON b.agent_id=q.agent AND b.thread_id=m.thread_id
+            LEFT JOIN message_receipts r ON r.message_id=q.message AND r.agent_id=q.agent
+            LEFT JOIN marks k ON k.message_id=q.message AND k.agent_id=q.agent
+            WHERE q.agent=?1 AND r.fetched_at IS NULL AND coalesce(k.mark,'new')='new' ORDER BY m.id")?;
+        let mut list = requests.query([agent.id])?;
+        while let Some(row) = list.next()? {
+            let (mid, sender, thread): (i64, i64, i64) = (row.get(0)?, row.get(1)?, row.get(2)?);
+            match controls::authorize(st, sender, agent.id, "reopen", "closed") {
+                Err(Fail(403, _)) => continue,
+                Err(e) => return Err(e),
+                Ok(()) => {}
+            }
+            st.notify_change(agent.id,&format!("Follow-up #{mid} in thread #{thread} arrived before you finished. Read acom inbox."),"followup")?;
+            st.event(
+                agent.project,
+                Some(agent.id),
+                Some(thread),
+                "message.followup",
+                &who(sender),
+                json!({"message":mid}),
+            )?;
+            return Ok(true);
+        }
+        Ok(false)
     }
 
     pub fn post_message(
@@ -5150,6 +5256,7 @@ impl App {
         tid: i64,
         text: &str,
         tags: &[String],
+        reopen: Option<i64>,
     ) -> R<(i64, Vec<(i64, String)>)> {
         message_search::validate_tags(tags)?;
         let mut st = self.lock();
@@ -5173,6 +5280,9 @@ impl App {
             }
             st.db.execute("INSERT INTO messages(id,thread_id,sender,text,at) VALUES((SELECT max((SELECT id FROM view_ids WHERE name='messages'),coalesce(max(id),0))+1 FROM messages),?1,?2,?3,?4)", params![tid, sender, text, now()])?;
             let mid=st.db.last_insert_rowid();
+            if let Some(target)=reopen {
+                Self::request_reopen(st,sender,target,tid,mid)?;
+            }
             for tag in tags {
                 st.db.execute("INSERT INTO message_tags(message_id,tag) VALUES(?1,?2)",params![mid,tag])?;
             }
@@ -6106,7 +6216,7 @@ impl App {
             .map_err(|e| e.at("drain queued wakes"))?;
         for agent in rows(
             &st.db,
-            "SELECT a.id FROM agents a WHERE a.state='idle' AND EXISTS(SELECT 1 FROM subscription_updates u LEFT JOIN update_deliveries d ON d.id=u.delivery_id WHERE u.agent=a.id AND (u.delivered=0 OR d.text IS NOT NULL)) ORDER BY a.id",
+            "SELECT a.id FROM agents a WHERE a.state='idle' AND (EXISTS(SELECT 1 FROM notices n WHERE n.agent_id=a.id AND n.shown=0 AND n.delivery='wake') OR EXISTS(SELECT 1 FROM subscription_updates u LEFT JOIN update_deliveries d ON d.id=u.delivery_id WHERE u.agent=a.id AND (u.delivered=0 OR d.text IS NOT NULL))) ORDER BY a.id",
             [],
         ).map_err(|e| e.at("list agents with subscribed updates"))? {
             let id = agent["id"].as_i64().unwrap();
@@ -11948,6 +12058,61 @@ mod tests {
     }
 
     #[test]
+    fn named_followup_rechecks_work_and_permission_at_finish() {
+        for condition in ["pending", "fetched", "handled", "revoked", "crashed"] {
+            let app = app_with_two_projects();
+            {
+                let mut st = app.lock();
+                st.starts_held = true;
+                st.db.execute_batch("UPDATE agents SET state='working',project=1,done_req=1;
+                    INSERT INTO control_grants VALUES(2,'[{\"action\":\"reopen\",\"scope\":\"project\",\"states\":[\"closed\"]}]');").unwrap();
+            }
+            let (tid, _) = app
+                .new_thread(0, Some(1), "notes", &["1".into(), "2".into()], true, &[])
+                .unwrap();
+            let (mid, _) = app.post_message(2, tid, "follow-up", &[], Some(1)).unwrap();
+            {
+                let st = app.lock();
+                st.mark_notified(1).unwrap();
+                match condition {
+                    "fetched" => {
+                        st.db.execute("INSERT INTO message_receipts(message_id,agent_id,fetched_at) VALUES(?1,1,1)",[mid]).unwrap();
+                    }
+                    "handled" => {
+                        st.db
+                            .execute("INSERT INTO marks VALUES(1,?1,'handled')", [mid])
+                            .unwrap();
+                    }
+                    "revoked" => {
+                        st.db.execute("DELETE FROM control_grants", []).unwrap();
+                    }
+                    _ => {}
+                }
+            }
+            app.turn_ended(1, 100, condition != "crashed", None)
+                .unwrap();
+            let st = app.lock();
+            assert_eq!(
+                st.agent(1).unwrap().state,
+                match condition {
+                    "pending" => "done",
+                    "crashed" => "crashed",
+                    _ => "closed",
+                },
+                "{condition}"
+            );
+            assert_eq!(st.has_pending_messages(1).unwrap(), condition == "pending");
+            assert_eq!(
+                st.db
+                    .query_row("SELECT count(*) FROM reopen_requests", [], |r| r
+                        .get::<_, i64>(0))
+                    .unwrap(),
+                0
+            );
+        }
+    }
+
+    #[test]
     fn closed_agents_keep_user_and_peer_messages_without_waking() {
         let app = app_with_two_projects();
         {
@@ -14310,28 +14475,17 @@ mod tests {
     }
 
     #[test]
-    fn old_settings_do_not_enable_self_changes_or_retry_rules() {
-        let mut old = serde_json::to_value(Settings::default()).unwrap();
+    fn settings_require_explicit_permissions_and_recovery() {
         for key in [
+            "prompts",
             "allow_agent_model_change",
             "allow_agent_effort_change",
             "crash_retries",
         ] {
-            old.as_object_mut().unwrap().remove(key);
+            let mut settings = json!(Settings::default());
+            settings.as_object_mut().unwrap().remove(key);
+            assert!(serde_json::from_value::<Settings>(settings).is_err());
         }
-        old["limits"]["usage"]
-            .as_object_mut()
-            .unwrap()
-            .remove("claude_seven_day_fable");
-        let restored: Settings = serde_json::from_value(old).unwrap();
-        assert!(!restored.allow_agent_model_change && !restored.allow_agent_effort_change);
-        assert!(restored.crash_retries.is_empty());
-        assert!(
-            restored
-                .limits
-                .usage_limit("claude", "seven_day_fable")
-                .is_none()
-        );
     }
 
     #[test]
