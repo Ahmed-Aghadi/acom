@@ -97,6 +97,7 @@ fn classify(relative: &Path, projects: &HashSet<String>, selected: Option<&str>)
             .unwrap_or(local[0]);
         match base {
             "acom.db" | "shared.db" => Kind::Core,
+            "issues.db" if project.is_none() => Kind::Core,
             "metrics.db" => Kind::Metrics,
             _ => Kind::Other,
         }
@@ -381,7 +382,10 @@ mod tests {
         let logs = f.write(&format!("projects/{PROJECT}/logs/1.err"));
         let native = f.write(&format!("projects/{PROJECT}/native/1.db"));
         let peer = f.write(&format!("projects/{PEER}/logs/1.err"));
-        let global = f.write("global/shared.db");
+        let global = f.write("global/shared.db")
+            + f.write("global/issues.db")
+            + f.write("global/issues.db-journal");
+        let extra = f.write(&format!("projects/{PROJECT}/issues.db"));
         f.write("trash/removed/data");
         let report = f.scan();
         let bytes = &report["bytes"];
@@ -391,6 +395,7 @@ mod tests {
         assert_eq!(bytes["project_native"], native);
         assert_eq!(bytes["all_project_logs"], logs + peer);
         assert_eq!(bytes["database"], core + global);
+        assert_eq!(bytes["other"], extra);
         assert_eq!(
             bytes["total"].as_u64().unwrap(),
             [
