@@ -50,7 +50,7 @@ The user can inspect per-message receipts for other agents who belonged to the t
 - `acquire` takes an enabled lock if it's free. If someone else holds it, it fails at once, or with `--wait` it queues (first come, first served) until acquisition/timeout. Invalid or unrepresentable wait durations are rejected. The request belongs to that working turn; a stop or new turn cancels it rather than acquiring a lease for a stale command.
 - Every acquisition or renewal has a positive TTL, at most the project's `max_lock_ttl_secs` (default 900s). Omitted or null TTL uses that maximum (capped by the resource maximum for a global lock); zero, negative, fractional or larger values are rejected. Reacquiring an enabled lock you already hold restarts its TTL. Lowering the maximum shortens existing oversized or untimed leases to at most that much time remaining and notifies their holders. Increasing it never extends existing leases. This is a per-lease ceiling, not a total holding-time limit across renewals.
 - `release` frees a lock you hold, and fails if you don't hold it (e.g. its TTL ran out and someone else has it now).
-- The user can disable or enable a project or shared lock. A working agent can change project lock availability with a matching grant. Disabling preserves the current lease, notifies the holder, rejects new claims and renewals, and cancels queued acquisition calls even if the lock is immediately re-enabled. Repeating the same command reports an unchanged state. The switch survives restart. Existing locks start enabled on upgrade.
+- The user can disable or enable a project or shared lock. A working agent can change project lock availability with a matching grant. Disabling preserves the current lease, notifies the holder, rejects new claims and renewals, and cancels queued acquisition calls even if the lock is immediately re-enabled. Repeating the same command reports an unchanged state. The switch survives restart. New locks start enabled.
 - The user can free a held lock from the UI or with `acom lock free`. Releasing, expiring or freeing a disabled lock leaves it disabled.
 - Pausing or explicitly closing an agent releases held locks after its commands and background tools stop. A lock held by a stopping agent remains reserved until cleanup finishes; it cannot expire or be freed during that cleanup.
 
@@ -471,6 +471,8 @@ Owner-only `POST /metrics/maintenance` accepts `{action,selection,resolution_sec
 Optional-store errors leave core usable and report unavailable history. Owner-only `POST /metrics/reset` requires confirmation and an unavailable store, preserving old DB/WAL/SHM in history-trash before creating a fresh recorder. It never silently overwrites corrupt files.
 
 ### Request validation and outcomes
+
+Thread reads count the complete serialized response against the requested byte limit. Optional event previews yield to message content. Oversized metadata retains versioned chunk access. Human-readable message times include the local date and offset. New databases require this build's storage format. There is no migration from previous development builds.
 
 This contract applies to every command/endpoint, including future additions:
 

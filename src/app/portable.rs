@@ -308,28 +308,11 @@ mod tests {
         let stage = crate::archive::Stage::new(&std::env::temp_dir()).unwrap();
         let path = stage.0.join("acom.db");
         let db = Connection::open(&path).unwrap();
-        db.execute_batch("PRAGMA application_id=1094929731;PRAGMA user_version=2;CREATE TABLE unrelated(value);CREATE VIEW projects AS SELECT 1 id,42 custom;").unwrap();
+        db.execute_batch("PRAGMA application_id=1094929731;PRAGMA user_version=3;CREATE TABLE unrelated(value);CREATE VIEW projects AS SELECT 1 id,42 custom;").unwrap();
         drop(db);
         let error = validate_state(&path).unwrap_err();
         assert_eq!(error.0, 400);
         assert!(error.1.contains("schema differs"));
-    }
-
-    #[test]
-    fn existing_manual_pauses_have_no_invented_actor_after_upgrade() {
-        let stage = crate::archive::Stage::new(&std::env::temp_dir()).unwrap();
-        let path = stage.0.join("acom.db");
-        let old = Connection::open(&path).unwrap();
-        old.execute_batch(&SCHEMA.replace(", paused_by TEXT", ""))
-            .unwrap();
-        old.execute_batch("CREATE TRIGGER view_agents_UPDATE AFTER UPDATE ON agents BEGIN SELECT 1; END;
-            INSERT INTO projects(id,path,name,created_at) VALUES(1,'/example','Example',0);
-            INSERT INTO agents(id,project,name,task,harness,model,effort,state,pause_reason,launched_by,launched_at)
-            VALUES(1,1,'Worker','task','codex','synthetic','medium','paused','user',0,0);").unwrap();
-        drop(old);
-        let app = App::open(stage.0.clone(), "http://localhost:1".into()).unwrap();
-        assert_eq!(app.agent_view(1).unwrap()["paused_by"], Value::Null);
-        validate_state(&path).unwrap();
     }
 
     #[test]
@@ -362,10 +345,6 @@ mod tests {
             INSERT INTO messages VALUES(1,1,0,'Earlier message',0);
             UPDATE members SET last_notified=1;
             INSERT INTO marks VALUES(1,1,'handled');
-            DROP TABLE closed_threads;
-            DROP TABLE message_receipts;
-            DROP TABLE wait_message_receipts;
-            DROP TABLE message_chunk_ranges;
         ").unwrap();
         drop(app);
 

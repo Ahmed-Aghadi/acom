@@ -14,7 +14,7 @@ mod storage;
 mod usage;
 mod workspace;
 
-use app::{GUIDE, MODELS, hhmm, who};
+use app::{GUIDE, MODELS, who};
 use clap::{Args, Parser, Subcommand};
 use serde_json::{Value, json};
 use std::io::{Read, Write};
@@ -2468,7 +2468,28 @@ fn read_input_text(input: impl Read, label: &str) -> String {
 }
 
 fn t(v: &Value) -> String {
-    v.as_i64().map(hhmm).unwrap_or_else(|| "-".into())
+    v.as_i64()
+        .and_then(|seconds| {
+            let seconds = seconds as libc::time_t;
+            let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+            if unsafe { libc::localtime_r(&seconds, &mut tm) }.is_null() {
+                return None;
+            }
+            let minutes = tm.tm_gmtoff.unsigned_abs() / 60;
+            Some(format!(
+                "{:04}-{:02}-{:02} {:02}:{:02}:{:02}{}{:02}:{:02}",
+                tm.tm_year + 1900,
+                tm.tm_mon + 1,
+                tm.tm_mday,
+                tm.tm_hour,
+                tm.tm_min,
+                tm.tm_sec,
+                if tm.tm_gmtoff < 0 { '-' } else { '+' },
+                minutes / 60,
+                minutes % 60
+            ))
+        })
+        .unwrap_or_else(|| "-".into())
 }
 
 fn shell_word(s: &str) -> String {

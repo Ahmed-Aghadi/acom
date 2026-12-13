@@ -53,4 +53,11 @@ These compaction checks used the in-development changes based on `89a2ff0` on 20
 
 On the same worktree, the four CLI-loopback cases were repeated with 9,800 UTF-8 bytes of guidance (19,292 serialized JSON bytes). Each passed with the complete text and end marker in the first post-compaction request, including quotes, backslash, tabs, newlines and Unicode. On 2026-12-11 UTC the intervals were 09:01:41.303–41.981 (Claude automatic), 09:01:41.995–42.447 (Claude manual), 09:01:42.461–42.919 (Codex automatic), and 09:01:42.929–43.357 (Codex manual).
 
-During initial fixture setup, the manual Codex check failed: its standalone app-server had not trusted the synthetic session hook, and the automatic threshold also triggered a second compaction. The manual fixture now trusts only its generated hook and isolates the manual threshold. Paid Claude compaction, live automatic compaction, and a controlled live quota-stop-to-auto-resume cycle across both services remain unverified. See the [development evidence](development.md#development) for earlier native recovery, failure and accounting observations.
+During initial fixture setup, the manual Codex check failed: its standalone app-server had not trusted the synthetic session hook, and the automatic threshold also triggered a second compaction. The manual fixture now trusts only its generated hook and isolates the manual threshold. Live automatic compaction and a controlled live quota-stop-to-auto-resume cycle across both services remain unverified. See the [development evidence](development.md#development) for earlier native recovery, failure and accounting observations.
+
+Live manual checks at clean commit `9dd16ea` on 2026-12-12 UTC used disposable sessions and the built hook against a synthetic project endpoint. Each client completed three operations in one attempt, recalled the fictional assignment and returned the fresh hook code on its first reply after compaction. These checks do not measure long-term adherence.
+
+| UTC | Client and observed model | Delivery and recorded evidence |
+|---|---|---|
+| 21:29:53.429–21:30:12.152 | Claude Code 2.1.346, claude-haiku-4-5-20251001, fixed | Hook during compaction. Readable summary and one additional-context record. Reported output across operations 566 tokens. |
+| 21:29:53.431–21:30:19.058 | Codex CLI 0.177.3, gpt-6-luna, low | Hook at the next turn. Encrypted history item and one developer guidance record. Reported total 20,022 tokens including 8,192 cached input. |

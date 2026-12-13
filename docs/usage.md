@@ -337,6 +337,8 @@ Choose history recorded by this installation, all stored history, or the exact c
 
 Optional historical samples live separately from authoritative accounting. Busy or unavailable history never holds up source accounting; coalesced intermediate observations are marked as coverage gaps rather than invented. Under **Manage stored history**, clear or downsample selected series/project/time ranges after a preview and confirmation. Downsampling retains endpoints, extrema, gaps, quality and corrections rather than averaging cumulative totals. Chart retention and downsampling are manual. Deleting chart history keeps core totals, coverage and origin baselines. Unavailable/corrupt history does not block coordination; an explicit reset preserves old files in `history-trash` before creating a new recorder.
 
+The CLI includes a date and UTC offset on message timestamps. Thread reads reserve space for metadata and can omit recent membership events to fit more messages. Use `acom history --thread ID` to read those events separately. Oversized records still have explicit byte offsets.
+
 ## Storage, restarts and upgrades
 
 Activity journals are stored at `ACOM_HOME/projects/<UUID>/logs/<agent-ID>.activity`. Use `acom check-activity PATH` for an offline parser-coverage report, or `acom export-output FILE > output.jsonl` to reconstruct stdout from a journal. Exports can contain full private messages and tool output. A new installation uses a fresh `ACOM_HOME`.

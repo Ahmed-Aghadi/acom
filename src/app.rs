@@ -873,21 +873,12 @@ INSERT OR IGNORE INTO view_ids SELECT 'threads',coalesce(max(id),0) FROM threads
 INSERT OR IGNORE INTO view_ids SELECT 'locks',coalesce(max(rowid),0) FROM locks;
 INSERT OR IGNORE INTO view_ids SELECT 'notices',coalesce(max(id),0) FROM notices;
 PRAGMA application_id=1094929731;
-PRAGMA user_version=2;
+PRAGMA user_version=3;
 ";
 
 // Revision counters participate in the same SQLite transaction as their rows,
 // including external writes. No-op updates do not invalidate a snapshot.
 fn initialize_views(db: &Connection) -> R<()> {
-    if !db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('agents') WHERE name='paused_by')",
-        [],
-        |r| r.get::<_, bool>(0),
-    )? {
-        let transaction = db.unchecked_transaction()?;
-        transaction.execute_batch("ALTER TABLE agents ADD COLUMN paused_by TEXT; DROP TRIGGER IF EXISTS view_agents_UPDATE;")?;
-        transaction.commit()?;
-    }
     db.execute_batch(controls::SCHEMA)?;
     db.execute_batch(guidance::SCHEMA)?;
     db.execute_batch(safeguards::SCHEMA)?;
@@ -997,7 +988,7 @@ fn check_stored_schema(db: &Connection) -> R<()> {
     let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     let application: i64 = db.query_row("PRAGMA application_id", [], |r| r.get(0))?;
     if (populated || version != 0 || application != 0)
-        && (version != 2 || application != 1094929731)
+        && (version != 3 || application != 1094929731)
     {
         return Err(conflict(
             "this database uses an unsupported development format. It has not been changed. Keep a backup and use a fresh ACOM_HOME.",
@@ -7370,9 +7361,24 @@ impl App {
             }
             Self::message_context(&st, item, Some(actor))?;
         }
-        t["messages"] = page.finish(&q)?;
         t["catchup"] = json!(catchup);
         Self::attach_thread_history(&st, tid, &mut t)?;
+        t = self.public_value(t);
+        // Reserve the serialized outer fields. Trim optional history before
+        // allowing it to crowd the first message off a normal page.
+        let overhead = |v: &Value| v.to_string().len() + r#","messages":"#.len();
+        let first_size = page.items.first().map_or(0, |v| v.to_string().len());
+        let mut available = (q.max_bytes as usize).saturating_sub(overhead(&t));
+        if available < first_size + 256 && t["events"].as_array().is_some_and(|v| !v.is_empty()) {
+            t["events"] = json!([]);
+            t["events_more"] = json!(true);
+            available = (q.max_bytes as usize).saturating_sub(overhead(&t));
+        }
+        // If metadata alone overflows, retain versioned chunk access.
+        if available >= 512 {
+            q.max_bytes = available as i64;
+        }
+        t["messages"] = page.finish(&q)?;
         Ok(t)
     }
 
@@ -8041,7 +8047,7 @@ mod tests {
         assert!(check_stored_schema(&db).is_err());
         db.execute_batch("PRAGMA user_version=0").unwrap();
         db.execute_batch("CREATE TABLE projects(id INTEGER PRIMARY KEY,custom TEXT); INSERT INTO projects VALUES(42,NULL)").unwrap();
-        for version in [0, 1, 3, 999] {
+        for version in [0, 1, 2, 999] {
             db.execute_batch(&format!("PRAGMA user_version={version}"))
                 .unwrap();
             assert!(
@@ -8061,7 +8067,7 @@ mod tests {
                 version
             );
         }
-        db.execute_batch("PRAGMA user_version=2; PRAGMA application_id=1094929731")
+        db.execute_batch("PRAGMA user_version=3; PRAGMA application_id=1094929731")
             .unwrap();
         assert!(check_stored_schema(&db).is_ok());
     }
@@ -10711,6 +10717,41 @@ mod tests {
         );
         assert!(failed["receipt_event"].is_null());
         assert_eq!(failed["id"], 42);
+    }
+
+    #[test]
+    fn thread_budget_includes_metadata_and_preserves_cursors() {
+        let app = app_with_two_projects();
+        app.lock()
+            .db
+            .execute("UPDATE agents SET state='closed'", [])
+            .unwrap();
+        let (tid, _) = app
+            .new_thread(0, Some(1), "paging", &["1".into()], true, &[])
+            .unwrap();
+        for _ in 0..12 {
+            app.post(0, tid, &"🪐\"".repeat(95)).unwrap();
+        }
+        let mut q = PageQuery {
+            after: Some(0),
+            max_bytes: 3820,
+            ..Default::default()
+        };
+        let mut seen = vec![];
+        loop {
+            let page = app.thread_page(tid, Some(1), q.clone()).unwrap();
+            assert!(page.to_string().len() <= 3820);
+            let m = &page["messages"];
+            for item in m["items"].as_array().unwrap() {
+                assert!(item["text"].is_string());
+                seen.push(item["id"].as_i64().unwrap());
+            }
+            if m["has_more"] != true {
+                break;
+            }
+            q.after = Some(m["next_after"].as_i64().unwrap());
+        }
+        assert_eq!(seen, (1..=12).collect::<Vec<_>>());
     }
 
     #[test]
