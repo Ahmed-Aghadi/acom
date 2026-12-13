@@ -15,6 +15,7 @@ pub use crate::paging::{PageQuery, bounded_record};
 mod accounts;
 mod agent_query;
 mod controls;
+pub(crate) mod cost;
 
 #[derive(Default)]
 pub struct LaunchOptions {
@@ -910,6 +911,7 @@ fn initialize_views(db: &Connection) -> R<()> {
     db.execute_batch(subscriptions::SCHEMA)?;
     db.execute_batch(diagnostics::SCHEMA)?;
     db.execute_batch(tokens::SCHEMA)?;
+    db.execute_batch(cost::SCHEMA)?;
     db.execute_batch(metric_history::SCHEMA)?;
     db.create_scalar_function(
         "acom_lower",
@@ -934,6 +936,8 @@ fn initialize_views(db: &Connection) -> R<()> {
         "projects",
         "agents",
         "agent_token_usage",
+        "turn_costs",
+        "model_notes",
         "context_observations",
         "message_receipts",
         "threads",

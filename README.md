@@ -99,6 +99,12 @@ acom watch --agents all --states crashed,done --timeout 5m
 
 Initial grants are optional and saved before the agent starts. [Project permissions](docs/usage.md#project-permissions) previews one-time changes and live rules for groups or all agents. Groups are self-selected. [Peer wake rules](docs/usage.md#message-wakes-and-instructions) let agents stay idle through routine messages while keeping them in the inbox. `watch` observes retained events without consuming agent notifications. Configuration management, permission edits, project-scoped bulk controls, usage checks, storage and metrics are also available from the CLI. See [owner workflows](docs/usage.md#owner-cli) for setup, resumable watches and JSON file formats. `acom <command> --help` describes options, and `acom api` prints the HTTP API reference for users/developers offline. Launched agents use agent CLI commands only, never direct HTTP calls or user commands.
 
+## Turn accounting
+
+Open **Usage history → Turn accounting** or run `acom cost --by group`. Filter by agent, model, group or start time. Expand a row to see cache use and coverage. In Agent details → Usage, the report starts with that agent’s turns. Missing readings remain unknown.
+
+Under **Model weights and notes**, save dated observations and optional relative weights. Agents can read these project notes. Estimates use weighted millions of reported tokens. Editing a weight leaves token counts unchanged. Account usage can include work outside acom.
+
 ## Limits and recovery
 
 - Set project-level concurrency, subscription-usage and context limits. Soft limits warn; configured hard limits act. Account usage is shared, but each project applies its own thresholds.

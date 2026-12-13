@@ -62,6 +62,7 @@ impl Counts {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Turn {
+    baseline: Counts,
     messages: BTreeMap<String, Counts>,
     active_message: Option<String>,
     usage: Counts,
@@ -160,6 +161,9 @@ impl Ledger {
         if self.session.as_deref().is_some_and(|old| old != session) {
             self.previous = self.previous.add(&self.codex);
             self.previous_partial |= !self.codex_complete;
+            if let Some(turn) = &mut self.turn {
+                turn.baseline = Counts::default();
+            }
             self.codex = Counts::default();
             self.codex_complete = false;
         }
@@ -173,7 +177,10 @@ impl Ledger {
         if harness == "codex" {
             self.session(session);
         }
-        self.turn = Some(Turn::default());
+        self.turn = Some(Turn {
+            baseline: self.codex.clone(),
+            ..Default::default()
+        });
         self.reconcile_fields(harness, &before, &quality, [false; 5], now());
     }
 
@@ -237,6 +244,7 @@ impl Ledger {
                 if turn.finalized && !finalized {
                     return false;
                 }
+                turn.usage = counts.clone();
                 if finalized {
                     turn.finalized = true;
                     turn.complete = counts.total.is_some();
@@ -538,6 +546,24 @@ pub(crate) fn begin(st: &St, id: i64, session: Option<&str>) -> R<()> {
 
 pub(super) fn finish(st: &St, id: i64) -> R<()> {
     let (mut ledger, harness) = load(st, id)?;
+    if let Some(turn) = ledger.turn.as_mut() {
+        if !turn.complete && harness == "claude" {
+            turn.restore_message_observations();
+        }
+        // Codex reports a cumulative session snapshot. A corrected snapshot can
+        // lower the total, and an absent field is never evidence of a zero delta.
+        let delta = |new: Option<u64>, before: Option<u64>| -> Option<i64> {
+            i64::try_from(i128::from(new?) - i128::from(before.unwrap_or(0))).ok()
+        };
+        let values = std::array::from_fn(|i| {
+            if i == 4 {
+                delta(turn.usage.total, turn.baseline.total)
+            } else {
+                delta(turn.usage.values[i], turn.baseline.values[i])
+            }
+        });
+        cost::finish(st, id, values, turn.complete)?;
+    }
     ledger.finish(&harness);
     save(st, id, &ledger)?;
     metric_history::record_counter_summaries(st, id, &observations(st, id)?, true)

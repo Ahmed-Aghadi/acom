@@ -472,6 +472,24 @@
     dialog { width: min(640px,calc(100% - 32px)); max-height: 88dvh; overflow: auto; overscroll-behavior: contain; padding: 0; border: 1px solid var(--line); border-radius: 16px; background: var(--panel); color: var(--ink); box-shadow: var(--overlay-shadow); }
     dialog::backdrop { background: #00000070; }
     dialog form { padding: 24px; }
+    #cost-dialog { width:min(880px,calc(100% - 32px)); }
+    .cost-inner {padding:24px}
+    @media(max-width:700px){.cost-inner {padding:20px}}
+    .cost-inner .dialog-header {margin-inline:-20px}
+    #cost-dialog form {padding:8px 0}
+    #cost-dialog .meta {white-space:pre-line; overflow-wrap:anywhere}
+    .cost-head,.cost-row summary {width:100%;display:grid;grid-template-columns:minmax(0,2fr) repeat(4,minmax(0,1fr));gap:8px;padding:10px 0;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+    .cost-row,.cost-head {border-bottom:1px solid var(--line)}
+    .cost-head,.cost-row span {font-size:13px}
+    .cost-row summary strong:before {content:"▸ "; }
+    .cost-row[open] summary strong:before {content:"▾ "; }
+    #cost-notes {margin-top:16px}
+    @media(max-width:630px) {
+      .cost-head {display:none}
+      .cost-row summary {grid-template-columns:1fr 1fr}
+      .cost-row strong {grid-column:1/-1}
+      .cost-row span:before {display:block;content:attr(data-label);opacity:.8}
+    }
     #permission-bulk-dialog { width:min(780px,calc(100% - 32px)); }
     #bulk-fields { min-width:0; padding:0; margin:16px 0; border:0; }
     #bulk-fields legend, #bulk-fields h3 { font-size:15px; font-weight:600; margin:12px 0; }
@@ -917,7 +935,7 @@
       <section class="panel preference-panel"><div class="preference-body" id="project-data-host"></div></section>
     </section>
     <section class="page" id="page-usage" aria-labelledby="usage-page-title">
-      <div class="page-heading"><div><h1 id="usage-page-title">Usage history</h1><p class="page-description">Explore project tokens and account observations. Historical data loads on request.</p></div></div>
+      <div class="page-heading"><div><h1 id="usage-page-title">Usage history</h1><p class="page-description">Explore project tokens and account observations. Historical data loads on request.</p></div><button type="button" id="cost-open">Turn accounting</button></div>
       <div id="overview-history-host"></div>
     </section>
   </main>
@@ -1056,7 +1074,7 @@
     <div id="agent-details" class="agent-sections">
       <section id="agent-section-overview"><h3>Overview</h3><dl class="details" data-agent-fields="overview"></dl><div class="coordination-warning" id="agent-coordination-warning" hidden></div></section>
       <section id="agent-section-activity" hidden><h3>Recent activity</h3><p class="meta" id="log-summary" hidden></p><details id="log-tasks" hidden><summary>Background task details</summary><ul id="log-task-list"></ul></details><div class="agent-log" id="agent-log" role="region" aria-label="Agent activity timeline" tabindex="0"><button type="button" class="small" id="log-older" hidden>Load older activity</button><p class="meta" id="log-state" role="status">Loading activity…</p><p class="inline-error" id="log-error" role="status" hidden></p><div id="log-rows"></div></div><details id="agent-lifecycle"><summary>Lifecycle changes</summary><div id="agent-lifecycle-items" class="activity"></div><p class="inline-error" id="agent-lifecycle-error" role="status" hidden></p><button type="button" class="small" id="lifecycle-older" hidden>Load older changes</button></details></section>
-      <section id="agent-section-usage" hidden><h3>Token usage</h3><dl class="details" data-agent-fields="usage"></dl><div id="agent-history-host"></div></section>
+      <section id="agent-section-usage" hidden><h3>Token usage</h3><button type="button" id="agent-cost-open">Turn accounting</button><dl class="details" data-agent-fields="usage"></dl><div id="agent-history-host"></div></section>
       <section id="agent-section-coordination" hidden><h3>Coordination</h3><dl class="details" data-agent-fields="coordination"></dl><details id="agent-subscriptions"><summary>Subscriptions &amp; deferred waits <span class="meta" id="agent-subscription-count"></span></summary><div id="agent-subscription-items" class="activity"></div><p class="inline-error" id="agent-subscriptions-error" role="status" hidden></p><button type="button" class="small" id="subscriptions-more" hidden>Load more subscriptions</button></details><details id="agent-diagnostics"><summary>Coordination warnings</summary><div id="agent-diagnostics-items" class="activity"></div><p class="inline-error" id="agent-diagnostics-error" role="status" hidden></p><button type="button" class="small" id="diagnostics-older" hidden>Load older warnings</button></details></section>
       <section id="agent-section-configuration" hidden><div id="agent-config"></div><button type="button" class="small" id="agent-preferences-open">Guidance and peer message wakes</button><details id="agent-permissions"><summary>Delegated controls</summary><p class="meta">Choose which agents or project locks this agent can control. Save to apply all selections. A replacement inherits its predecessor’s grants. Helpers start without them. Project settings → Limits sets the shared crash retry budget.</p><div id="permission-sources"></div><div id="permission-rules"></div><label class="inline-check"><input type="checkbox" id="permission-notify"> Notify immediately and wake if idle</label><p id="permission-status" class="meta" role="status"></p><div class="filter-actions"><button type="button" id="permission-revoke">Clear selection</button><button type="button" id="permission-reset">Discard changes</button><button type="button" id="permission-save">Save permissions</button></div></details><h3>Session details</h3><dl class="details" data-agent-fields="configuration"></dl><details id="agent-backups"><summary>Native session backups</summary><p class="meta" id="backup-help" hidden></p><div id="backup-items"></div><p class="meta" id="backup-status" role="status"></p><button type="button" class="small" id="backups-more" hidden>Load more backups</button> <button type="button" class="small" id="backups-refresh">Refresh backups</button></details></section>
     </div>
@@ -1064,6 +1082,36 @@
   <dialog id="record-dialog" aria-labelledby="record-title"><form method="dialog"><h2 id="record-title">Full record</h2><pre class="record-text" id="record-content"></pre><div class="dialog-actions"><button>Close</button></div></form></dialog>
   <div class="toast" id="toast" role="status" aria-live="polite" aria-atomic="true"></div>
 
+  <dialog id="cost-dialog" aria-labelledby="cost-title">
+    <div class="cost-inner">
+      <h2 id="cost-title">Turn accounting</h2>
+      <p class="meta">Usage is attributed when a turn ends. Coverage counts turns with a reported total. A dash means unavailable. Estimates use your dated weight × tokens / 1,000,000. They do not represent a bill or account usage.</p>
+      <details id="cost-filters"><summary>Filters and grouping</summary><form id="cost-filter" class="form-grid">
+        <label>Group by<select name="by"><option value="agent">Agent</option><option value="model">Model and effort</option><option value="group">Group</option><option value="turn">Turn</option><option value="project">Project</option></select></label>
+        <label>Agent ID<input name="agent" type="number" min="1" step="1"></label>
+        <label>Group<input name="group"></label>
+        <label>Model ID<input name="model"></label>
+        <label>From (local)<input type="datetime-local" name="from" step="1"></label>
+        <label>To (local)<input type="datetime-local" name="to" step="1"></label>
+        <div class="actions"><button type="submit" class="primary">Refresh report</button></div>
+      </form></details>
+      <p id="cost-status" role="status" class="meta"></p>
+      <div id="cost-results"></div><button type="button" id="cost-next" hidden>Next page</button>
+      <details id="cost-notes"><summary>Model weights and notes</summary>
+        <p class="meta">Save a new revision to update a model. Leave the date empty to apply from the beginning. Leave the weight empty to stop estimating from that date. Other project agents can read these notes.</p>
+        <form id="cost-note-form" class="form-grid">
+          <label>Provider<select name="provider"><option>claude</option><option>codex</option></select></label>
+          <label>Model ID<input name="model" required maxlength="256"></label>
+          <label>Weight<input type="number" name="weight" min="0" max="1000000" step="any"></label>
+          <label>Effective from (local)<input type="datetime-local" name="effective" step="1"></label>
+          <label class="wide">Owner observation<textarea name="note" rows="2" maxlength="2000"></textarea></label>
+          <div class="actions"><button type="submit">Save revision</button></div>
+        </form>
+        <p id="note-status" role="status" class="meta"></p>
+        <div id="cost-revisions"></div><button type="button" id="note-next" hidden>Older revisions</button>
+      </details>
+    </div>
+  </dialog>
   <dialog id="permission-bulk-dialog" aria-labelledby="bulk-title"><form id="bulk-form">
     <h2 id="bulk-title">Project permissions</h2>
     <details id="live-rules"><summary>Live rules</summary><div id="live-items"></div></details>
@@ -4010,6 +4058,68 @@
       } else return;
       entry.error=null;entry.generation++;renderPermissionEditor();
     });
+    const costDialog=$('#cost-dialog'),costFilters=$('#cost-filter'),noteForm=$('#cost-note-form');
+    function reportRow(row,by) {
+      if(row.truncated)return '<p>Row too large for this page. Narrow the filters.</p>';
+      const name=by==='agent'?'Agent #'+row.agent:by==='group'?row.group||'Ungrouped':by==='turn'?`#${row.agent} · turn ${row.turn} · ${when(row.started)}`:by==='model'?[row.provider,row.model,row.effort].join(' / '):'Project total';
+      const count=(n,samples)=>n==null?'—':fmt(n)+(samples<row.turns?` (${samples}/${row.turns})`:'');
+      const detail=by==='turn'?[row.model,row.effort,row.group,row.cause,row.quality,row.weight_revision?'weight #'+row.weight_revision:null].filter(Boolean).join(' · '):row.launcher?'Launched by #'+row.launcher:'';
+      const fields=[['Fresh input',row.fresh_in,row.fresh_samples],['Cache writes',row.cache_write,row.write_samples],['Cache reads',row.cache_read,row.read_samples],['Output',row.output,row.output_samples],['Final turns',row.final_turns],['Corrections',row.corrections],['Helper turns',row.helper_turns]];
+      return `<details class="cost-row"><summary><strong>${esc(name)}</strong><span data-label="Tokens">${row.total_tokens==null?'—':fmt(row.total_tokens)}</span><span data-label="Coverage">${row.measured}/${row.turns}</span><span data-label="Wakes">${row.wakes}</span><span data-label="Estimate">${row.weighted_millions==null?'—':row.weighted_millions.toLocaleString(undefined,{maximumFractionDigits:7})}</span></summary>
+        <p class="meta">${detail?esc(detail)+" · ":""}Weighted coverage ${row.weighted_turns}/${row.turns}</p><dl class="details">${fields.map(([label,n,s])=>`<dt>${label}</dt><dd>${count(n,s)}</dd>`).join('')}</dl></details>`;
+    }
+    async function loadCosts(notes=false,more=false){
+      const editor=costDialog.editor;
+      if(!editor||editor.project!==state.selectedProject)return;
+      const view=notes?editor.notes:editor.report, request=++view.request;
+      const current=()=>costDialog.open&&editor===costDialog.editor&&view.request===request&&editor.project===state.selectedProject;
+      const status=notes?$('#note-status'):$('#cost-status'),next=notes?$('#note-next'):$('#cost-next'),list=notes?$('#cost-revisions'):$('#cost-results');
+      const filters=notes?{}:Object.fromEntries([...new FormData(costFilters)].filter(([,v])=>v!==''));
+      for(const key of ['from','to'])if(filters[key])filters[key]=new Date(filters[key]).getTime()/1000;
+      const previous=more?view.page:null;
+      next.hidden=true;status.textContent='Loading…';
+      try{
+        const result=await api(projectPath(query(notes?'/model-notes':'/cost',{...filters,limit:20,max_bytes:65536,...(previous?{before:previous.next_before,through:previous.through,revision:previous.revision}:{})}),editor.project));
+        if(!current())return;
+        view.page=result;next.hidden=!result.has_more;
+        if(!notes)$('#cost-filters summary').textContent=['Filters and grouping',filters.agent?'Agent #'+filters.agent:'',filters.model,filters.group,filters.from||filters.to?'Date range':''].filter(Boolean).join(' · ');
+        if(notes){
+          list.innerHTML=result.items.map(n=>`<div class="bulk-item"><b>#${n.id} · ${esc(n.provider)} / ${esc(n.model)}</b><p class="meta">Weight ${n.weight??'unset'} · ${n.effective?when(n.effective):'From the beginning'} · saved ${when(n.at)}</p><p class="meta">${esc(n.note)}</p></div>`).join('');
+        }else{
+          list.innerHTML=result.items.length?'<div class="cost-head"><span>Breakdown</span><span>Tokens</span><span>Coverage</span><span>Wakes</span><span>Estimate</span></div>'+result.items.map(row=>reportRow(row,filters.by)).join(''):'';
+        }
+        status.textContent=result.items.length?`Showing ${result.items.length} of ${result.total}.`:notes?'No saved model notes.':'No matching turns.';
+      }catch(error){if(current()){list.replaceChildren();status.textContent=error.message;}}
+    }
+    function openCosts(agent){
+      if(!state.selectedProject)return;
+      costDialog.editor={project:state.selectedProject,report:{request:0},notes:{request:0}};
+      noteForm.reset();costFilters.reset();$('#cost-filters').open=false;$('#cost-notes').open=false;
+      $('#cost-results').replaceChildren();$('#cost-revisions').replaceChildren();
+      $('#cost-filters summary').textContent=agent?'Filters and grouping · Agent #'+agent:'Filters and grouping';
+      if(agent){costFilters.elements.agent.value=agent;costFilters.elements.by.value='turn';}
+      openDialog(costDialog);loadCosts();
+    }
+    $('#cost-open').onclick=()=>openCosts();$('#agent-cost-open').onclick=()=>openCosts(selectedAgent);
+    costFilters.onsubmit=event=>{event.preventDefault();loadCosts();};
+    costFilters.oninput=()=>{costDialog.editor.report.request++;$('#cost-next').hidden=true;$('#cost-status').textContent='Filters changed. Refresh to apply.';};
+    $('#cost-next').onclick=()=>loadCosts(false,true);
+    $('#cost-notes').ontoggle=()=>{if($('#cost-notes').open)loadCosts(true);};
+    $('#note-next').onclick=()=>loadCosts(true,true);
+    noteForm.onsubmit=async event=>{
+      event.preventDefault();
+      const editor=costDialog.editor,button=$('button',noteForm);
+      const entry=Object.fromEntries(new FormData(noteForm));
+      entry.weight=entry.weight===''?null:Number(entry.weight);
+      entry.effective=entry.effective?new Date(entry.effective).getTime()/1000:0;
+      if(button.disabled||editor.project!==state.selectedProject)return;
+      button.disabled=true;
+      try{
+        await api(projectPath('/model-notes',editor.project),{method:'POST',body:JSON.stringify({entry})});
+        if(editor===costDialog.editor&&costDialog.open){loadCosts(true);loadCosts();}
+      }catch(error){if(editor===costDialog.editor)$('#note-status').textContent=error.message;}
+      finally{button.disabled=false;}
+    };
     function describeGrants(grants) {
       return grants.map(g=>{
         const scope=g.scope==='selected'?(g.locks||g.agents.map(id=>'#'+id)).join(', '):g.scope==='launched'?'direct helpers':'project';

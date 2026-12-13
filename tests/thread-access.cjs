@@ -1026,3 +1026,26 @@ test('permission previews bind recipients, scopes and notification mode, live so
     assert.equal((await permission(1)).effective.length,1);
   });
 });
+
+test('cost reporting filters by turn identity and dated notes never change measured usage',async()=>{
+  await isolated(async({db,api,denied,cli})=>{
+    db(c=>c.exec("INSERT INTO turn_costs(agent,turn,launcher,started,ended,grp,provider,model,effort,cause,quality,total_tokens) VALUES(1,1,0,1,2,'Group A','codex','test','medium','launch','final',500000),(1,2,0,10,20,'Group B','codex','test','high','wake','unknown',NULL)"));
+    const run=(args,id)=>{const p=cli(['--json',...args],id);assert.equal(p.status,0,p.stderr);return JSON.parse(p.stdout);};
+    const notes=['model-note','--provider','codex','--model','test','--weight','2','--note','Trial'];
+    assert.notEqual(cli(notes,1).status,0);
+    run(notes);
+    assert.equal(run(['model-notes'],1).items[0].note,'Trial');
+    const totals=run(['cost','--by','agent'],1).items[0];
+    assert.equal(totals.weighted_millions,1);
+    assert.equal(totals.measured,1);
+    assert.equal(totals.turns,2);
+    assert.equal(run(['cost','--group','Group A','--by','turn','--model','test','--agent','1'],1).items[0].weight_revision,1);
+    assert.equal((await api('GET','/cost?from=5')).items[0].total_tokens,null);
+    await denied('GET','/cost?by=bad');
+    await denied('GET','/cost?from=8&to=1');
+    await denied('POST','/model-notes',{entry:{model:'test',provider:'codex',weight:-1,effective:0,note:''}});
+    const a=run(['cost','--by','turn','--limit','1'],1);
+    assert.equal(a.has_more,true);
+    assert.equal(run(['cost','--by','turn','--before',String(a.next_before),'--revision',a.revision,'--through',String(a.through)],1).items[0].turn,1);
+  });
+});

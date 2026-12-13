@@ -166,6 +166,8 @@ acom supplies the original task, summary, predecessor history and an activity co
 
 A successor waiting for allowed settings, capacity or usage uses no active slot and cannot be message-woken. Ownership survives restart and explicit Pause/Close; Resume/Reopen retains the handoff. Startup failure/interruption is the successor's crash, subject to its recovery rules, not a reason to revive the predecessor or duplicate startup. For same-provider changes use `configure --continue`.
 
+`acom cost --by group|agent|model|turn|project` reports attributed tokens and coverage. `acom model-notes` lists project owner observations and optional weights. Estimates are separate from account usage.
+
 ## Failures, restarts and limits
 
 `acom limits` shows the usage auto-resume setting and crash rules separately. Unexpected failures stay crashed unless configured recovery retries the same model or replaces it. Same-provider recovery keeps identity/conversation; cross-provider recovery transfers work as above, supplying failure context. Recovery uses the failed turn's effort; unsupported `ultra` or `persistent` becomes `max` where supported, and fixed-effort models use their only setting, still subject to allowed choices. `acom me` shows waiting/stopped recovery reasons. Inspect partial work before continuing.

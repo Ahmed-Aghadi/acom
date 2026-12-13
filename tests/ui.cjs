@@ -9509,3 +9509,27 @@ test('bulk permissions preview current and future recipients and invalidate on e
   assert.equal(saved.version,'version');assert.equal(saved.notify,true);
   assert.equal(saved.change.operation,'live');assert.equal(saved.change.rule.grants.length,4);
 }));
+
+test('turn accounting shows partial coverage and records owner revisions',async()=>fixture(async(page)=>{
+  let revision;
+  await page.route('**/cost?*',route=>route.fulfill({json:{items:[{agent:1,launcher:0,turns:3,wakes:1,measured:2,total_tokens:12500,weighted_turns:0,output:80,output_samples:1}],total:1}}));
+  await page.route('**/model-notes**',route=>{
+    if(route.request().method()==='POST')revision=route.request().postDataJSON().entry;
+    return route.fulfill({json:{items:revision?[{...revision,id:1,at:100}]:[],total:revision?1:0}});
+  });
+  await page.locator('[data-page=usage]').click();await page.locator('#cost-open').click();
+  const dialog=page.locator('#cost-dialog');
+  await dialog.locator('.cost-row summary').click();
+  assert.match(await dialog.locator('#cost-results').innerText(),/2\/3/);
+  for(const width of [1280,375]){
+    await page.setViewportSize({width,height:850});
+    if(process.env.ACOM_UI_SCREENSHOT_DIR)await page.screenshot({path:path.join(process.env.ACOM_UI_SCREENSHOT_DIR,'cost-'+width+'.png')});
+    assert.ok(await dialog.evaluate(e=>e.scrollWidth<=e.clientWidth+1));
+  }
+  await dialog.locator('#cost-notes summary').click();
+  const form=dialog.locator('#cost-note-form');
+  await form.locator('[name=model]').fill('example');await form.locator('[name=weight]').fill('1.5');
+  await form.locator('button').click();
+  await dialog.locator('#cost-revisions .bulk-item').waitFor();
+  assert.equal(revision.weight,1.5);
+}));

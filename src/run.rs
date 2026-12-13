@@ -503,11 +503,11 @@ pub(crate) fn prepare_turn(
     // or rendering a prompt. Failed starts roll all of this back, including
     // notification/history cursors. The mutex also prevents concurrent posts.
     st.expire_locks()?;
-    if st
+    let continuation = st
         .db
         .execute("DELETE FROM agent_continuations WHERE agent_id=?1", [id])?
-        > 0
-    {
+        > 0;
+    if continuation {
         st.event(
             a.project,
             Some(id),
@@ -611,6 +611,18 @@ pub(crate) fn prepare_turn(
     let saved = (|| -> R<()> {
         st.db.execute_batch("SAVEPOINT turn_start")?;
         crate::app::tokens::begin(st, id, a.session.as_deref())?;
+        let cause = if continuation {
+            "continuation"
+        } else if matches!(a.state.as_str(), "paused" | "crashed") {
+            "resume"
+        } else if turns == 0 {
+            "launch"
+        } else if !notifications.is_empty() {
+            "message"
+        } else {
+            "wake"
+        };
+        crate::app::cost::start(st, &a, turns + 1, cause)?;
         st.db.execute(
             "UPDATE agents SET seen_model=NULL,state='working',pid=?2,turns=turns+1,ended_at=NULL WHERE id=?1",
             params![id, pid])?;
@@ -642,7 +654,7 @@ pub(crate) fn prepare_turn(
             )?;
         }
         st.event(a.project,Some(id),None,"agent.turn-started","acom",
-            serde_json::json!({"turn":turns+1,"harness":a.harness,"model":a.model,"effort":a.effort}))?;
+            serde_json::json!({"turn":turns+1,"cause":cause,"group":a.grp,"harness":a.harness,"model":a.model,"effort":a.effort}))?;
         st.db.execute_batch("RELEASE turn_start")?;
         Ok(())
     })();

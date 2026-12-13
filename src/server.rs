@@ -567,6 +567,9 @@ fn validate_request(method: &str, p: &[&str], q: &Query, b: &Value) -> R<()> {
         ("GET", ["agent-query"]) => ("", "search", RECORD),
         ("GET", ["messages", _, "receipts"]) => ("", "", PAGE),
         ("GET", ["threads", _, "message-receipts"]) => ("", "ids since", ""),
+        ("GET", ["cost"]) => ("", "by agent group model from to", PAGE),
+        ("GET", ["model-notes"]) => ("", "", PAGE),
+        ("POST", ["model-notes"]) => ("entry", "", ""),
         ("GET", ["tags"]) => ("", "project viewer", PAGE),
         ("GET", ["messages", "search"]) => (
             "",
@@ -788,7 +791,7 @@ fn validate_body_value(method: &str, p: &[&str], key: &str, value: &Value) -> R<
         }
         "lock" if matches!(p, ["wait", _] | ["subscriptions"]) => value.is_object(),
         "rule" if p == ["wake-rule"] => value.is_object() || value.is_null(),
-        "preferences" | "change" => value.is_object(),
+        "preferences" | "change" | "entry" => value.is_object(),
         "global" | "run" | "notify" => value.is_boolean(),
         "renew" | "run_id" => value
             .as_str()
@@ -1533,6 +1536,22 @@ fn route(app: &Arc<App>, method: &str, p: &[&str], q: &Query, b: &Value) -> R<Re
                 .collect();
             J(json!({ "id": mid, "not_woken": not_woken }))
         }
+        ("GET", ["cost"]) => J(app.cost(
+            crate::app::cost::CostQuery {
+                agent: q.int("agent")?,
+                group: q.get("group"),
+                model: q.get("model"),
+                from: q.int("from")?,
+                to: q.int("to")?,
+                by: q.get("by"),
+            },
+            page(q)?,
+        )?),
+        ("GET", ["model-notes"]) => J(app.model_notes(page(q)?)?),
+        ("POST", ["model-notes"]) => J(app.add_model_note(
+            serde_json::from_value(b["entry"].clone())
+                .map_err(|e| bad(format!("invalid model notes: {e}")))?,
+        )?),
         ("GET", ["tags"]) => J(app.tags_page(q.int("project")?, q.int("viewer")?, page(q)?)?),
         ("GET", ["messages", "search"]) => J(app.search_messages(
             q.int("project")?,

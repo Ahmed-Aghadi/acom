@@ -397,6 +397,12 @@ A peer control request binds its caller's working turn/PID and target project. R
 
 Background maintenance errors on stderr include a UTC timestamp. Project tick failures identify the project UUID and operation. Other projects continue and subsequent passes can retry.
 
+## Turn accounting
+
+`GET /cost` and `acom cost` group the current project by `agent` (default), `project`, `group`, `model` (including effort) or `turn`. Filter by `agent`, `group`, `model`, and inclusive Unix seconds `from` and `to` at turn start. Each turn belongs to its own agent and starting group and model. Helpers count once. Wakes count message and event starts. Open turns contribute to coverage denominators. A missing category stays unknown. Per-field sample counts, partial totals and signed corrections distinguish incomplete coverage from measured zero. Cumulative session readings contribute deltas against the previous reading for that session.
+
+`GET /model-notes` and `acom model-notes` list project owner observations. Owner `POST /model-notes` takes `entry` with provider, model ID, effective Unix time (0 for all history), nullable weight and note. For each turn the latest effective matching revision at its start wins, breaking ties by newest ID. Estimated units equal the sum of measured tokens times their weights divided by one million. Null weight excludes matching turns. The per-turn view identifies the revision. This estimate is independent of billing and account windows. Both reports use bounded revision-checked paging.
+
 ## Historical metrics
 
 Core ledgers retain exact numeric totals, unknown/partial/final coverage, per-field evidence times and recording-origin baselines independently of optional history. No old history is invented. The configurable sampler records changed values/checkpoints; unchanged observations update freshness, not history volume. State/source observation time, numeric value evidence time and local sampling/check-attempt/success times are distinct. Counter JSON values are decimal strings, gauges finite numbers, unknown values null. Checkpoints and restarts do not refresh numeric evidence.

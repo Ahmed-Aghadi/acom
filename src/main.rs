@@ -124,6 +124,8 @@ Agent commands (your ID comes from ACOM_ID; they act on your project):
                                           Set next-turn model/effort; optionally queue one turn
   me                                      Your details, usage and locks
   limits                                  Limits and current usage
+  cost [--by project|group|agent|model|turn]   Turn accounting and estimates
+  model-notes                             Dated project observations and model weights
   status <text>                           Set your status text
   group <name>                            Put yourself in a group
   done                                    Mark your task finished, then end your turn
@@ -188,6 +190,7 @@ User commands (they act on the project the current folder is in):
   config create NAME --file FILE         Save settings JSON (- reads stdin)
   config update ID --file FILE [--name NAME] / config rename ID NAME / config delete ID
                                           Edits affect every project using that config; Default is read-only
+  model-note --provider NAME --model ID [--weight N] [--effective UNIX] [--note TEXT]
   permission-rules [--file FILE [--apply VERSION] [--notify]]   List, preview or apply grants
   wake-rule [--group NAME] [--set JSON --if-version V]   Project or group message wakes
   settings read / settings apply ID / settings custom --file FILE
@@ -1558,6 +1561,40 @@ enum Cmd {
     Me {
         #[command(flatten)]
         record: RecordArgs,
+    },
+    /// Measured turn totals and coverage. The optional estimate uses owner weights.
+    Cost {
+        #[arg(long,value_parser=["project","agent","group","model","turn"],default_value="agent")]
+        by: String,
+        #[arg(long,value_parser=clap::value_parser!(i64).range(1..))]
+        agent: Option<i64>,
+        #[arg(long)]
+        group: Option<String>,
+        #[arg(long)]
+        model: Option<String>,
+        #[arg(long,value_parser=clap::value_parser!(i64).range(0..))]
+        from: Option<i64>,
+        #[arg(long,value_parser=clap::value_parser!(i64).range(0..))]
+        to: Option<i64>,
+        #[command(flatten)]
+        page: PageArgs,
+    },
+    ModelNotes {
+        #[command(flatten)]
+        page: PageArgs,
+    },
+    /// Record a dated project model weight and owner observation.
+    ModelNote {
+        #[arg(long)]
+        provider: String,
+        #[arg(long)]
+        model: String,
+        #[arg(long)]
+        weight: Option<f64>,
+        #[arg(long, default_value_t = 0)]
+        effective: i64,
+        #[arg(long, default_value = "")]
+        note: String,
     },
     Limits {
         #[command(flatten)]
@@ -3108,6 +3145,64 @@ fn main() {
             let a = get(&format!("/agents/{}?{}", me(), record.query()));
             if !record_output(&a, &record, "acom me") {
                 print_agent(&a);
+            }
+        }
+        Cmd::Cost {
+            by,
+            agent,
+            group,
+            model,
+            from,
+            to,
+            page,
+        } => {
+            let options = [
+                ("by", Some(by)),
+                ("agent", agent.map(|v| v.to_string())),
+                ("group", group),
+                ("model", model),
+                ("from", from.map(|v| v.to_string())),
+                ("to", to.map(|v| v.to_string())),
+            ];
+            let mut url = format!("/cost?{}", page.query());
+            let mut command = "acom cost".to_string();
+            for (name, value) in options {
+                if let Some(v) = value {
+                    url += &format!("&{name}={}", encode(&v));
+                    command += &format!(" --{name} {}", shell_word(&v));
+                }
+            }
+            let result = get(&url);
+            if !output_json(&result) {
+                for row in page_items(&result) {
+                    println!("{row}");
+                }
+                page_hint(&result, &page, &command);
+            }
+        }
+        Cmd::ModelNotes { page } => {
+            let result = get(&format!("/model-notes?{}", page.query()));
+            if !output_json(&result) {
+                for row in page_items(&result) {
+                    println!("{row}");
+                }
+                page_hint(&result, &page, "acom model-notes");
+            }
+        }
+        Cmd::ModelNote {
+            provider,
+            model,
+            weight,
+            effective,
+            note,
+        } => {
+            owner_cli::require_owner();
+            let result = post(
+                "/model-notes",
+                json!({"entry":{"provider":provider,"model":model,"weight":weight,"effective":effective,"note":note}}),
+            );
+            if !output_json(&result) {
+                println!("Saved model note #{}", result["id"]);
             }
         }
         Cmd::Limits { record } => {
