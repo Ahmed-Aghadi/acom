@@ -369,3 +369,21 @@ test('release-hold rejects an incomplete or still-held response before reporting
     }, {respond:()=>reply});
   }
 });
+
+test('metrics discovery rejects limits beyond its API range before HTTP', async () => {
+  await fixture(async ({ cli, requests }) => {
+    for (const args of [
+      ['series'],
+      ['summary'],
+      ['latest', '--entity', 'agent:1', '--metric', 'total_tokens'],
+    ]) {
+      const result = await cli(['metrics', ...args, '--limit', '201']);
+      assert.equal(result.status, 2, result.stderr);
+      assert.match(result.stderr, /200/);
+      assert.equal(requests.length, 0);
+    }
+    const sample = await cli(['metrics', 'samples', '--entity', 'all', '--metric', 'total_tokens', '--limit', '201']);
+    assert.equal(sample.status, 0, sample.stderr);
+    assert.equal(requests.length, 1);
+  }, { scoped: true });
+});

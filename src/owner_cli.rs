@@ -254,6 +254,19 @@ impl MetricPage {
     }
 }
 
+#[derive(Args)]
+pub struct MetricDiscoveryPage {
+    #[arg(long, default_value_t = 100, value_parser = clap::value_parser!(i64).range(1..=200))]
+    limit: i64,
+    #[arg(long, default_value_t = 16000, value_parser = clap::value_parser!(i64).range(2048..=65536))]
+    max_bytes: i64,
+}
+impl MetricDiscoveryPage {
+    fn query(&self) -> String {
+        format!("limit={}&max_bytes={}", self.limit, self.max_bytes)
+    }
+}
+
 #[derive(Subcommand)]
 pub enum MetricsCommand {
     /// Read time-series samples. Keep filters and returned cursor while paging.
@@ -290,7 +303,7 @@ pub enum MetricsCommand {
         #[arg(long)]
         after: Option<i64>,
         #[command(flatten)]
-        page: MetricPage,
+        page: MetricDiscoveryPage,
     },
     /// Read bounded project totals with coverage and uncertainty.
     Summary {
@@ -301,7 +314,7 @@ pub enum MetricsCommand {
         #[arg(long)]
         after: Option<i64>,
         #[command(flatten)]
-        page: MetricPage,
+        page: MetricDiscoveryPage,
     },
     /// Latest evidence for one entity/metric, including archived recording origins.
     Latest {
@@ -312,7 +325,7 @@ pub enum MetricsCommand {
         #[arg(long)]
         after: Option<String>,
         #[command(flatten)]
-        page: MetricPage,
+        page: MetricDiscoveryPage,
     },
     /// Preview selected history maintenance. Only --confirm applies it.
     Maintain {

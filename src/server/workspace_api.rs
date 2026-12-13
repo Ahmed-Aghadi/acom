@@ -136,7 +136,7 @@ fn list_page(ws: &Workspace, kind: &str, q: &Query) -> R<Value> {
     if !(1..=200).contains(&limit) {
         return Err(bad("limit must be 1–200"));
     }
-    if q.get("cursor").is_some() && q.get("since").is_some() {
+    if q.get("since").is_some() && (q.get("cursor").is_some() || q.get("revision").is_some()) {
         return Err(bad("since is only for a fresh page without a cursor"));
     }
     let base = if kind == "projects" {
@@ -250,37 +250,49 @@ fn list_page(ws: &Workspace, kind: &str, q: &Query) -> R<Value> {
 }
 
 fn overview(ws: &Workspace, q: &Query) -> R<Value> {
+    overview_with(ws, q, || {})
+}
+
+fn overview_with(ws: &Workspace, q: &Query, mut after_project_read: impl FnMut()) -> R<Value> {
     allowed_query(q, "project since offset version max_bytes")?;
-    let project = match q.get("project") {
-        Some(id) => Some(ws.project(&id)?),
-        None => ws.first()?,
-    };
-    let (mut value, engine) = if let Some(project) = project {
-        let engine = ws.lookup(project["id"].as_str().unwrap())?;
-        let mut value = engine.public_value(engine.overview(Some(1), None)?);
-        value["project"] = project;
-        (value, engine)
-    } else {
-        (ws.global.overview(None, None)?, ws.global.clone())
-    };
-    let counts = ws.action_counts(None)?;
-    for key in ["pause_eligible", "resume_eligible", "restart_paused"] {
-        value[key] = counts[key].clone();
+    for _ in 0..3 {
+        let initial = ws.projects_revision()?;
+        let project = match q.get("project") {
+            Some(id) => Some(ws.project(&id)?),
+            None => ws.first()?,
+        };
+        after_project_read();
+        let (mut value, engine) = if let Some(project) = project {
+            let engine = ws.lookup(project["id"].as_str().unwrap())?;
+            let mut value = engine.public_value(engine.overview(Some(1), None)?);
+            value["project"] = project;
+            (value, engine)
+        } else {
+            (ws.global.overview(None, None)?, ws.global.clone())
+        };
+        let counts = ws.action_counts(None)?;
+        for key in ["pause_eligible", "resume_eligible", "restart_paused"] {
+            value[key] = counts[key].clone();
+        }
+        value["unread_total"] = json!(ws.unread_total()?);
+        value["startup_hold"] = json!(ws.startup_hold(value["project"]["id"].as_str())?);
+        let registry = ws.projects_revision()?;
+        if registry != initial {
+            continue;
+        }
+        value["revisions"]["projects"] =
+            json!(fingerprint(&format!("{registry}:{}", value["revision"])));
+        let revision = fingerprint(&format!(
+            "{}:{registry}:{counts}:{}",
+            value["revision"], value["startup_hold"]
+        ));
+        value["revision"] = json!(revision);
+        if q.get("since").as_deref() == Some(&revision) {
+            return Ok(json!({"unchanged":true,"revision":revision}));
+        }
+        return record(&engine, value, q);
     }
-    let registry = ws.projects_revision()?;
-    value["unread_total"] = json!(ws.unread_total()?);
-    value["revisions"]["projects"] =
-        json!(fingerprint(&format!("{registry}:{}", value["revision"])));
-    value["startup_hold"] = json!(ws.startup_hold(value["project"]["id"].as_str())?);
-    let revision = fingerprint(&format!(
-        "{}:{registry}:{counts}:{}",
-        value["revision"], value["startup_hold"]
-    ));
-    value["revision"] = json!(revision);
-    if q.get("since").as_deref() == Some(&revision) {
-        return Ok(json!({"unchanged":true,"revision":revision}));
-    }
-    record(&engine, value, q)
+    Err(conflict("overview changed while reading; retry"))
 }
 
 pub(super) fn route_workspace(
@@ -863,6 +875,59 @@ mod tests {
     impl Drop for Fixture {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    #[test]
+    fn overview_does_not_publish_a_mixed_project_summary_and_revision() {
+        let f = Fixture::new();
+        let engine = f.ws.lookup(&f.ids[0]).unwrap();
+        let selected = format!("project={}", f.ids[0]);
+        let query = Query(&selected);
+        let mut changed = false;
+        let result = overview_with(&f.ws, &query, &mut || {
+            if !changed {
+                engine
+                    .lock()
+                    .db
+                    .execute("INSERT INTO user_reads VALUES(1,1)", [])
+                    .unwrap();
+                changed = true;
+            }
+        })
+        .unwrap();
+        assert_eq!(result["project"]["unread"], json!(0));
+        assert_eq!(result["unread_total"], json!(1));
+        let poll = f
+            .request(
+                "GET",
+                "/overview",
+                &format!(
+                    "project={}&since={}",
+                    f.ids[0],
+                    result["revision"].as_str().unwrap()
+                ),
+                json!({}),
+            )
+            .unwrap();
+        assert_eq!(poll["unchanged"], true);
+    }
+
+    #[test]
+    fn sorted_pages_reject_since_with_revision_even_when_current() {
+        let f = Fixture::new();
+        for kind in ["projects", "configs"] {
+            let fresh = f
+                .request("GET", &format!("/{kind}"), "", json!({}))
+                .unwrap();
+            let revision = fresh["revision"].as_str().unwrap();
+            let query = format!("since={revision}&revision=stale");
+            assert_eq!(
+                f.request("GET", &format!("/{kind}"), &query, json!({}))
+                    .unwrap_err()
+                    .0,
+                400
+            );
         }
     }
 
