@@ -5058,6 +5058,9 @@ test('unchanged polls use only slim Overview and message deltas; activity update
   if(checks.length===2)assert.ok(checks[1].has('since'),'unchanged receipts use a conditional read');
   data.activity.push(...[2,3,4,5,6].map(id=>({id,at:id,actor:'acom',what:`Event ${id}`})));
   start=data.getRequests.length; await page.evaluate(()=>refresh());
+  assert.equal(data.getRequests.slice(start).some(url=>url.startsWith('/activity?')),false,'hidden activity waits for Overview');
+  await page.locator('[data-page=overview]').click();
+  await page.waitForFunction(()=>refreshPending===0);
   const activity=data.getRequests.slice(start).filter(url=>url.startsWith('/activity?'));
   assert.deepEqual(activity.map(url=>Number(new URL(url,'http://localhost').searchParams.get('after'))),[1,3,5]);
   assert.match(await page.locator('#activity').textContent(),/Event 6/);
@@ -5260,7 +5263,8 @@ test('oversized thread summaries retain exact participation and unread filters w
     await filterThreads(filter);
     const row=page.locator('[data-thread="1"]');
     assert.equal(await row.count(),1);
-    assert.match(await row.textContent(),/You’re a member.*1 message · See members in Details/s);
+    assert.equal(await row.locator('[data-part=participation]').textContent(),'You’re a member');
+    assert.deepEqual((await row.locator('.thread-fact').allTextContents()).slice(1,3),['1 message','See members in Details']);
     assert.doesNotMatch(await row.textContent(),/Agent-only|no members/);
   }
   await filterThreads('agents'); assert.equal(await page.locator('[data-thread="1"]').count(),0);
