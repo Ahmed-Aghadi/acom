@@ -69,7 +69,7 @@ pub(super) fn validate_archive(db: &Connection) -> R<()> {
     })? {
         note?.validate()?;
     }
-    if db.query_row("SELECT EXISTS(SELECT 1 FROM turn_costs c LEFT JOIN agents a ON a.id=c.agent WHERE a.id IS NULL OR c.turn<=0 OR c.turn>a.turns OR c.started<0 OR c.quality NOT IN ('open','final','partial','unknown','correction') OR (c.quality='open')<>(c.ended IS NULL))",[],|r|r.get::<_,bool>(0))?{
+    if db.query_row("SELECT EXISTS(SELECT 1 FROM turn_costs c LEFT JOIN agents a ON a.id=c.agent WHERE a.id IS NULL OR c.turn<=0 OR c.turn>a.turns OR c.started<0 OR c.quality NOT IN ('open','final','partial','unknown','correction') OR (c.quality='open' AND c.ended IS NOT NULL) OR (c.quality='final' AND c.ended IS NULL))",[],|r|r.get::<_,bool>(0))?{
         return Err(bad("archive contains invalid turn accounting"));
     }
     Ok(())
@@ -81,19 +81,25 @@ pub(crate) fn start(st: &St, a: &Agent, turn: i64, cause: &str) -> R<()> {
     Ok(())
 }
 
-pub(super) fn finish(st: &St, agent: i64, values: [Option<i64>; 5], complete: bool) -> R<()> {
+pub(super) fn finish(
+    db: &Connection,
+    agent: i64,
+    values: [Option<i64>; 5],
+    complete: bool,
+    ended: Option<i64>,
+) -> R<()> {
     let quality = if values.iter().flatten().any(|v| *v < 0) {
         "correction"
-    } else if complete && values[4].is_some() {
+    } else if ended.is_some() && complete && values[4].is_some() {
         "final"
     } else if values.iter().any(Option::is_some) {
         "partial"
     } else {
         "unknown"
     };
-    st.db.execute("UPDATE turn_costs SET ended=?2,quality=?3,fresh_in=?4,cache_write=?5,cache_read=?6,output=?7,total_tokens=?8
-        WHERE agent=?1 AND turn=(SELECT turns FROM agents WHERE id=?1) AND ended IS NULL",
-        params![agent,now(),quality,values[0],values[1],values[2],values[3],values[4]])?;
+    db.execute("UPDATE turn_costs SET ended=?2,quality=?3,fresh_in=?4,cache_write=?5,cache_read=?6,output=?7,total_tokens=?8
+        WHERE agent=?1 AND turn=(SELECT turns FROM agents WHERE id=?1) AND quality='open'",
+        params![agent,ended,quality,values[0],values[1],values[2],values[3],values[4]])?;
     Ok(())
 }
 

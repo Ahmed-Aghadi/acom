@@ -93,7 +93,9 @@ pub(crate) fn validate_state(path: &Path) -> R<Connection> {
                 | "launched_by" | "predecessor" | "ancestor" | "replacement" => Some("agents"),
                 "thread" | "thread_id" => Some("threads"),
                 "project" => Some("projects"),
-                "message_id" if matches!(name, "marks" | "message_receipts") => Some("messages"),
+                "message_id" if matches!(name, "marks" | "message_receipts" | "message_tags") => {
+                    Some("messages")
+                }
                 "delivery_id" if name == "wait_message_receipts" => Some("update_deliveries"),
                 "subscription" => Some("subscriptions"),
                 _ => None,
@@ -162,6 +164,36 @@ pub(crate) fn validate_state(path: &Path) -> R<Connection> {
         return Err(bad(
             "archive contains an invalid message notification delivery range",
         ));
+    }
+    if db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM reopen_requests q JOIN agents a ON a.id=q.agent
+         LEFT JOIN messages m ON m.id=q.message
+         WHERE a.state<>'working' OR a.id=m.sender OR NOT EXISTS(
+             SELECT 1 FROM members WHERE thread_id=m.thread_id AND agent_id=a.id))",
+        [],
+        |row| row.get::<_, bool>(0),
+    )? {
+        return Err(bad("invalid archived message follow-up"));
+    }
+    {
+        let mut query =
+            db.prepare("SELECT message_id,tag FROM message_tags ORDER BY message_id,tag")?;
+        let mut rows = query.query([])?;
+        let mut tags = Vec::new();
+        let mut last = None;
+        while let Some(row) = rows.next()? {
+            let id = row.get::<_, i64>(0)?;
+            if last != Some(id) {
+                message_search::validate_tags(&tags)?;
+                tags.clear();
+                last = Some(id);
+            }
+            if tags.len() == 8 {
+                return Err(bad("too many archived message tags"));
+            }
+            tags.push(row.get(1)?);
+        }
+        message_search::validate_tags(&tags)?;
     }
     check_stored_schema(&db)?;
     tokens::validate_archive(&db)?;
@@ -424,6 +456,53 @@ mod tests {
                 .1
                 .contains("thread access")
         );
+    }
+
+    #[test]
+    fn active_snapshot_seals_cost_and_drops_pending_reopen_on_import() {
+        use crate::harness::{TokenSource, TokenUsage};
+        let stage = crate::archive::Stage::new(&std::env::temp_dir()).unwrap();
+        let app = App::open(stage.0.clone(), "http://localhost:1".into()).unwrap();
+        let path = stage.0.join("acom.db");
+        let st = app.lock();
+        st.db.execute_batch("
+            INSERT INTO projects(id,path,name,created_at) VALUES(1,'/example','Example',0);
+            INSERT INTO agents(id,project,name,task,harness,model,effort,state,launched_by,launched_at,turns)
+                VALUES(1,1,'reader','task','claude','m','low','working',0,0,1);
+            INSERT INTO threads VALUES(1,1,'Notes',0,0);
+            INSERT INTO members(thread_id,agent_id) VALUES(1,1);
+            INSERT INTO messages VALUES(1,1,0,'Notes',0);
+            INSERT INTO message_tags(message_id,tag) VALUES(1,'draft');
+            INSERT INTO reopen_requests(agent,message) VALUES(1,1);
+        ").unwrap();
+        cost::start(&st, &st.agent(1).unwrap(), 1, "launch").unwrap();
+        tokens::begin(&st, 1, None).unwrap();
+        tokens::record(
+            &st,
+            1,
+            TokenUsage {
+                counts: [Some(1), Some(0), Some(2), Some(3)],
+                total: Some(6),
+                source: TokenSource::ClaudeResult { trusted: true },
+            },
+        )
+        .unwrap();
+        drop(st);
+        let mut db = validate_state(&path).unwrap();
+        prepare_import(&mut db, "/restored", "Restored", None, "user").unwrap();
+        assert_eq!(
+            rows(&db, "SELECT quality,total_tokens,ended FROM turn_costs", []).unwrap(),
+            vec![json!({"quality":"partial","total_tokens":6,"ended":null})]
+        );
+        assert!(
+            rows(&db, "SELECT * FROM reopen_requests", [])
+                .unwrap()
+                .is_empty()
+        );
+        validate_state(&path).unwrap();
+        db.execute("UPDATE message_tags SET tag='bad tag'", [])
+            .unwrap();
+        assert!(validate_state(&path).unwrap_err().1.contains("tags"));
     }
 
     #[test]

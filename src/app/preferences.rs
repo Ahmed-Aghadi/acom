@@ -95,8 +95,8 @@ pub(super) fn validate_archive(db: &Connection) -> R<()> {
         validate(db, row.get(0)?, &row.get::<_, String>(1)?, &value)?;
     }
     if db.query_row("SELECT EXISTS(SELECT 1 FROM preferences p LEFT JOIN agents a ON p.agent=a.id LEFT JOIN agents b ON b.id=p.author
-        WHERE a.id IS NULL OR a.state='replaced' OR (p.author<>0 AND b.project IS NOT a.project)) OR EXISTS(SELECT 1 FROM reopen_requests)",[],|r|r.get::<_,bool>(0))?{
-        return Err(bad("invalid archived preference owner or active follow-up"));
+        WHERE a.id IS NULL OR a.state='replaced' OR (p.author<>0 AND b.project IS NOT a.project))",[],|r|r.get::<_,bool>(0))?{
+        return Err(bad("invalid archived preference owner"));
     }
     Ok(())
 }

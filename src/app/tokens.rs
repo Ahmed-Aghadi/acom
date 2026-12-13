@@ -540,6 +540,8 @@ pub(super) fn seal_import(db: &Connection) -> R<()> {
             let (saved,harness):(String,String)=db.query_row("SELECT u.ledger,a.harness FROM agent_token_usage u JOIN agents a ON a.id=u.agent_id WHERE u.agent_id=?",[id],|row|Ok((row.get(0)?,row.get(1)?)))?;
             let mut ledger: Ledger = serde_json::from_str(&saved)
                 .map_err(|error| bad(format!("invalid archived token ledger: {error}")))?;
+            // A snapshot cannot establish when the source turn ended.
+            finalize_cost(db, id, &mut ledger, &harness, None)?;
             ledger.finish(&harness);
             if harness == "codex" {
                 let before = ledger.counts(&harness);
@@ -557,6 +559,10 @@ pub(super) fn seal_import(db: &Connection) -> R<()> {
             )?;
         }
     }
+    db.execute(
+        "UPDATE turn_costs SET quality='unknown' WHERE quality='open'",
+        [],
+    )?;
     Ok(())
 }
 
@@ -567,8 +573,13 @@ pub(crate) fn begin(st: &St, id: i64, session: Option<&str>) -> R<()> {
     metric_history::record_counter_summaries(st, id, &observations(st, id)?, true)
 }
 
-pub(super) fn finish(st: &St, id: i64) -> R<()> {
-    let (mut ledger, harness) = load(st, id)?;
+fn finalize_cost(
+    db: &Connection,
+    id: i64,
+    ledger: &mut Ledger,
+    harness: &str,
+    ended: Option<i64>,
+) -> R<()> {
     if let Some(turn) = ledger.turn.as_mut() {
         if !turn.complete && harness == "claude" {
             turn.restore_message_observations();
@@ -586,8 +597,20 @@ pub(super) fn finish(st: &St, id: i64) -> R<()> {
                 delta(usage.values[i], turn.baseline.values[i])
             }
         });
-        cost::finish(st, id, values, turn.complete && !turn.earlier_partial)?;
+        cost::finish(
+            db,
+            id,
+            values,
+            turn.complete && !turn.earlier_partial,
+            ended,
+        )?;
     }
+    Ok(())
+}
+
+pub(super) fn finish(st: &St, id: i64) -> R<()> {
+    let (mut ledger, harness) = load(st, id)?;
+    finalize_cost(&st.db, id, &mut ledger, &harness, Some(now()))?;
     ledger.finish(&harness);
     save(st, id, &ledger)?;
     metric_history::record_counter_summaries(st, id, &observations(st, id)?, true)
