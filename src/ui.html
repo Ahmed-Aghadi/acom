@@ -807,7 +807,7 @@
         <button class="icon-button" id="sidebar-toggle" data-sidebar-toggle aria-controls="workspace-sidebar" aria-expanded="true" aria-label="Hide sidebar" title="Hide sidebar"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg></button>
         <div class="breadcrumb"><span id="workspace-project">Workspace</span><span aria-hidden="true">/</span><strong id="current-view">Overview</strong></div>
         <div class="actions"><div class="live" role="status"><span class="dot" id="live-dot"></span><span id="live-text">connecting</span></div>
-        <button class="icon-button" id="theme-toggle" aria-label="Switch to dark theme" title="Switch to dark theme"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.9 13a9 9 0 1 1-9.9-9.9A7 7 0 0 0 20.9 13z"/></svg></button><button class="primary" data-open="launch-dialog"><span aria-hidden="true">＋ </span>Launch</button></div>
+        <button class="icon-button" id="theme-toggle" aria-label="Switch to dark theme" title="Switch to dark theme"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.9 13a9 9 0 1 1-9.9-9.9A7 7 0 0 0 20.9 13z"/></svg></button><button class="primary" data-open="launch-dialog" disabled><span aria-hidden="true">＋ </span>Launch</button></div>
       </header>
       <section id="startup-hold" class="startup-hold" aria-label="Startup hold" hidden>
         <div role="status"><strong>Startup hold</strong><span class="meta" id="startup-hold-status"></span></div>
@@ -1918,6 +1918,7 @@
           await configSettings(state.project.config, current);
         }
         if (request !== state.overviewRequest) return;
+        $('[data-open="launch-dialog"]').disabled=false;
         healthy = true;
       } catch (error) { if (error.status === 409) healthy=true; else connectionError=error; }
       if (request !== state.overviewRequest) return;
@@ -3809,7 +3810,7 @@
       panel.setAttribute('aria-busy',String(!!(entry.loading||entry.saving)));
       $('#permission-rules').querySelectorAll('input,select,button').forEach(control=>control.disabled=!!locked||control.hasAttribute('data-inherited')||control.hasAttribute('data-loading'));
       $('#permission-revoke').disabled=locked||!lockGrantCount(entry)&&!entry.groups.some(group=>Object.keys(group.actions).length||group.targets);
-      $('#permission-save').disabled=locked||!!entry.loading||!dirty||!!invalid||entry.conflict;
+      $('#permission-save').disabled=locked||!dirty||!!invalid||entry.conflict;
       $('#permission-reset').disabled=!!entry.saving||(!dirty&&!entry.conflict&&!entry.error);
       setText($('#permission-reset'),entry.error && !dirty && !entry.conflict ? 'Retry loading' : 'Discard changes');
       setText($('#permission-save'),entry.saving?'Saving…':'Save permissions');
@@ -3910,7 +3911,7 @@
       const flight={request};entry.loading=flight;permissionControls();
       try {
         const value=await record(projectPath(`/agents/${id}/permissions`,project),undefined,current);
-        if (!current()) return;
+        if (!current() || entry.loading!==flight) return;
         if (!Array.isArray(value.grants)||typeof value.version!=='string') throw new Error('Invalid permission response.');
         entry.sources=value.sources||[];
         if (entry.loaded&&permissionDirty(entry)) {
@@ -3920,7 +3921,7 @@
           renderPermissionEditor();
         }
         entry.error=null;permissionControls();
-      } catch(error) {if(current()) {entry.error=`Permissions unavailable: ${error.message}`;permissionControls();}}
+      } catch(error) {if(current()&&entry.loading===flight) {entry.error=`Permissions unavailable: ${error.message}`;permissionControls();}}
       finally {if(entry.loading===flight)entry.loading=null;if(current())permissionControls();}
     }
     $('#agent-permissions').addEventListener('toggle',()=>{if($('#agent-permissions').open&&selectedAgent!=null) {renderPermissionEditor();loadPermissions(selectedAgent,agentRequest);}});
@@ -4065,10 +4066,11 @@
       else if (button.id==='permission-reset') {
         Object.assign(entry,permissionSelection(entry.baseline));entry.conflict=false;entry.error=null;entry.loaded=false;entry.generation++;renderPermissionEditor();await loadPermissions(entry.id,request);return;
       } else if (button.id==='permission-save') {
-        if(entry.conflict||entry.loading||!permissionDirty(entry))return;
+        if(entry.conflict||!permissionDirty(entry))return;
         let grants;try{grants=permissionValue(entry);}catch(error){entry.error=error.message;permissionControls();return;}
         const path=projectPath(`/agents/${entry.id}/permissions`,entry.project),version=entry.version;
-        entry.saving=true;permissionControls();
+        // The server checks the edit version. Ignore any poll started before this write.
+        entry.loading=null;entry.saving=true;permissionControls();
         try {
           const result=await api(path,{method:'PUT',body:JSON.stringify({version,grants,...(entry.notify?{notify:true}:{})})});
           if(typeof result.version!=='string'||(!result.result_truncated&&!Array.isArray(result.grants)))throw new Error('Incomplete save receipt. Reload permissions to check the saved grants.');

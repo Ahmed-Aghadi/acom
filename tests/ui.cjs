@@ -1073,6 +1073,32 @@ test('delegated controls are opt-in, validate eligible states and save or revoke
   assert.deepEqual(data.permissionGrants[`${projectId(1)}:1`],[]);
 }));
 
+test('a slow permission refresh leaves save available and cannot overwrite its result', async()=>fixture(async(page,data)=>{
+  data.agents=[{id:1,project:projectId(1),name:'Coordinator',state:'idle'}];
+  await manualPolling(page);await reloadPage(page);await page.locator('[data-id="1"][data-action=details]').click();
+  await (await visibleControl(page,'#agent-permissions > summary')).click();
+  await page.waitForFunction(()=>permissionEntry().loaded&&!permissionEntry().loading);
+  await grantState(await openGrantScope(page,'project'),'pause','working').check();
+  let release,ready;
+  const gate=new Promise(r=>release=r),started=new Promise(r=>ready=r);
+  const url='**/agents/1/permissions*';
+  await page.route(url,async route=>{
+    if(route.request().method()!=='GET')return route.continue();
+    const response=await route.fetch();ready();await gate;
+    await route.fulfill({response});
+  });
+  const pending=page.evaluate(()=>refresh());
+  try {
+    await started;
+    const save=page.locator('#permission-save');
+    assert.equal(await save.isEnabled(),true);
+    await save.click();
+    await page.waitForFunction(()=>!permissionEntry().saving&&!permissionDirty(permissionEntry()));
+  } finally {release();await pending;await page.unroute(url);}
+  assert.equal(await grantState(grantScope(page,'project'),'pause','working').isChecked(),true);
+  assert.equal(await page.evaluate(()=>!!permissionEntry().conflict),false);
+}));
+
 test('permission drafts preserve focus across polling and selection, then reject stale writes without restoring revoked rights',async()=>fixture(async(page,data)=>{
   data.agents=[{id:1,project:projectId(1),name:'Coordinator',state:'idle'},{id:2,project:projectId(1),name:'Worker',state:'idle'}];
   const key=`${projectId(1)}:1`;
@@ -4415,6 +4441,19 @@ async function holdRequest(page, pattern, method = 'POST') {
   await page.route(matcher, handler);
   return { started, release, remove: () => page.unroute(matcher, handler) };
 }
+
+test('Launch waits for the first project response before offering a project',async()=>fixture(async(page)=>{
+  await manualPolling(page);
+  const held=await holdRequest(page,url=>url.pathname==='/overview','GET');
+  try {
+    await page.reload();
+    await held.started;
+    assert.ok(await page.locator('[data-open="launch-dialog"]').isDisabled());
+  } finally {held.release();await held.remove();}
+  await openLaunch(page);
+  await page.locator('#launch-dialog').waitFor();
+  assert.equal(await page.locator('#launch-project-select').inputValue(),projectId(1));
+}));
 
 test('slow overview requests commit without overlapping polls discarding every response', async () => fixture(async (page, data) => {
   data.delays = {[projectId(1)]:2400};
