@@ -2748,7 +2748,7 @@ async function browserDashboardChecks(browser, url, home, first, second) {
     for (const [category,count] of [['all',3],['working',0],['idle',1],['paused',0],['crashed',1]]) {
       await projectRow.locator(`a[href$="#agents-${category}"]`).click();
       await page.locator(`[data-agent-filter="${category}"][aria-pressed="true"]`).first().waitFor({state:'attached'});
-      await page.locator('#agent-count').filter({hasText:`Showing ${count} of ${count} matches · 3 total`}).waitFor();
+      await page.locator('#agent-count').filter({hasText:category==='all'?/^3$/:`Showing ${count} of ${count} matches · 3 total`}).waitFor();
       assert.equal(new URL(page.url()).searchParams.get('project'),first);
       assert.equal(await page.locator('#agents [data-agent]').count(),count);
       if (!count) await page.locator('#agents').getByText('No agents match',{exact:true}).waitFor();

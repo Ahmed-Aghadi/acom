@@ -9711,3 +9711,27 @@ test('folded agent groups keep live counts and reset across views without losing
   await page.locator('[data-agent="7"]').waitFor();
   assert.equal(await group.locator('.group-count').textContent(),'1');
 }));
+
+test('short replies fit their text without pushing the conversation metadata across the workspace',async()=>fixture(async(page,data)=>{
+  data.threads=[conversation([incoming(1,'Reviewed.'),{id:2,sender:0,at:10,text:'Thanks!'}])];
+  await manualPolling(page);await page.setViewportSize({width:1600,height:820});await reloadPage(page);
+  await page.locator('[data-page=threads]').click();
+  await page.locator('[data-thread="1"]').click();
+  await page.locator('#messages [data-message="2"]').waitFor();
+  const bubbles=await page.locator('.message-bubble').evaluateAll(nodes=>nodes.map(node=>node.getBoundingClientRect().width));
+  assert.equal(bubbles.length,2);
+  assert.ok(bubbles.every(width=>width>40 && width<240),JSON.stringify(bubbles));
+}));
+
+test('a phone launch exposes the required task near the top and stays usable with a long project path',async()=>fixture(async(page,data)=>{
+  data.projects[0].path='/workspace/'+('a-deep-subdirectory/'.repeat(15));
+  await manualPolling(page);await page.setViewportSize({width:375,height:700});await reloadPage(page);
+  await openLaunch(page);
+  assert.ok((await page.locator('#launch-project').textContent()).includes(data.projects[0].path));
+  const box=await page.locator('#launch-form textarea[name=task]').boundingBox();
+  assert.ok(box.y>=0 && box.y+box.height<600,JSON.stringify(box));
+  await page.locator('#launch-form textarea[name=task]').fill('Draft for this project');
+  await page.evaluate(()=>refresh());
+  assert.ok(await page.locator('#launch-dialog').evaluate(node=>node.scrollWidth<=node.clientWidth));
+  assert.equal(await page.locator('#launch-form textarea[name=task]').inputValue(),'Draft for this project');
+}));

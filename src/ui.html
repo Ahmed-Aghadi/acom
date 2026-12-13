@@ -181,7 +181,7 @@
     #toggle-agents[aria-expanded=false] .icon { transform:rotate(180deg); }
     .roster:has(#agent-panel-body[hidden]) > .panel-head { padding-bottom:12px; }
     .agent-toolbar { display:flex; align-items:center; flex-wrap:wrap; gap:10px; position:relative; padding:12px 18px 14px; border-bottom:1px solid var(--line); }
-    .agent-toolbar > .search-field { flex:1 1 200px; margin-right:92px; }
+    .agent-toolbar > .search-field { flex:1 1 200px; min-width:0; margin-right:92px; }
     .agent-toolbar > .search-field input { background:var(--bg); }
     .agent-toolbar > :is(.filter-chips,.filter-scope-note,.inline-error,.agent-filters[open]) { flex-basis:100%; margin:0; }
     .agent-toolbar .filter-actions { padding:0; gap:2px; }
@@ -438,22 +438,23 @@
     .thread-layout.panel { border:0; border-radius:0; }
     #page-threads.active { display: flex; flex-direction: column; flex: 1; min-height: 0; }
     #threads-title { font-size:20px; }
-    .thread-layout { display: grid; grid-template-columns: clamp(272px,25%,352px) minmax(0,1fr); flex: 1; min-height: 0; }
+    .thread-layout { display: grid; grid-template-columns: clamp(284px,26%,350px) minmax(0,1fr); flex: 1; min-height: 0; }
     .thread-list { min-height: 0; overflow-y: auto; overscroll-behavior: contain; border-right: 1px solid var(--line); background: var(--surface); }
-    .thread-list .panel-head { padding: 12px 16px; background: var(--panel); }
-    .thread-tools { display:grid; grid-template-columns:auto minmax(0,1fr); align-items:start; gap:6px; padding:12px 16px; border-bottom:1px solid var(--line); }
-    .thread-tools > :is(.search-field,.filter-actions,.thread-sort,#thread-sort-status,details[open]) { grid-column:1/-1; }
-    .thread-tools > .filter-actions { padding:0; }
-    .thread-tools #open-message-search { justify-self:end; }
-    .thread-tools input { background: var(--panel); font-size: 14px; }
-    .thread-sort { display:flex; align-items:center; gap:8px; font-size: 12px; }
-    .thread-sort select { width: auto; flex: 1; padding: 4px 8px; font-size: 12px; }
+    .thread-list .panel-head { padding:14px 14px 0; border:0; min-height:0; }
+    .thread-list .panel-head button + button { margin-left:0; }
+    #open-message-search { display:grid; place-items:center; width:34px; padding:0; }
+    .thread-tools { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:8px; padding:12px 14px; border-bottom:1px solid var(--line); }
+    .thread-tools > :is(.search-field,.filter-actions,#thread-sort-status,details[open],details[open]+.thread-sort) { grid-column:1/-1; }
+    .thread-tools > .filter-actions { padding:0; gap:2px; }
+    .thread-tools .filter-actions button { flex:auto; padding-inline:4px; }
+    .thread-tools input { background:var(--panel); font-size:14px; }
+    .thread-sort select { padding:5px 6px; font-size:12px; }
+    .thread-sort { justify-self:end; }
     #thread-sort-status:empty { display:none; }
     #thread-sort-status { white-space:normal; overflow-wrap:anywhere; margin:0; font-size: 12px; }
-    .thread-tools .filter-actions { gap: 0; }
-    .thread-search-filters { margin:0; font-size: 12px; }
+    .thread-search-filters { margin:0; min-width:0; font-size:12px; }
     .thread-search-filters label { margin-top: 12px; }
-    .thread-search-filters summary { cursor: pointer; color: var(--muted); }
+    .thread-search-filters summary { cursor:pointer; padding-block:6px; color:var(--secondary); }
     #thread-filter-members-picker { max-height: 180px; overflow: auto; overscroll-behavior: contain; }
     #thread-filter-members-picker label { display: flex; align-items: center; gap: 8px; margin: 0; padding: 8px 0; }
     #thread-filter-members-picker input { width: auto; }
@@ -477,13 +478,17 @@
     .thread-row.active { background: var(--accent-soft); box-shadow: inset 3px 0 var(--accent); }
     .thread-row strong { display:block; margin-bottom:4px; font-size:15px; font-weight:600; overflow-wrap: anywhere; }
     .thread-row .meta { font-size:12px; margin-top:4px; white-space:normal; overflow-wrap:anywhere; }
-    .thread-row .thread-fact { display:inline-block; max-width:100%; }
+    .thread-row [data-part=summary] { display:flex; flex-wrap:wrap; gap:2px 12px; margin-top:7px; }
+    .thread-row .thread-fact { max-width:100%; }
+    .thread-row [data-part=participation] { padding:0; font-weight:500; background:none; }
+    .thread-row [data-part=unread] { margin-right:4px; }
+    .thread-row [data-part=last-message] { font-variant-numeric:tabular-nums; }
     .thread-main { display: flex; min-width: 0; min-height: 0; flex-direction: column; background: var(--panel); }
     .thread-main > .empty { margin: auto; }
     .thread-header { position: relative; display: flex; flex-direction: column; flex: 0 1 auto; min-height: 72px; max-height: 45%; overflow: hidden; padding: 8px 16px; border-bottom: 1px solid var(--line); }
     .thread-title-row { display: flex; flex: none; align-items: center; gap: 8px; min-width: 0; min-height: 32px; padding-right: 110px; }
     #close-thread { position: absolute; top: 8px; right: 12px; font-size: 20px; width: 32px; min-height: 32px; padding: 0; border-color: transparent; color: var(--muted); }
-    .thread-header h2 { min-width: 0; margin: 0; font-size: 16px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .thread-header h2 { min-width: 0; margin: 0; font-size: 17px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .thread-header:has(#thread-details[open]) h2 { white-space: normal; overflow-wrap: anywhere; max-height: 3.1em; overflow-y: auto; overscroll-behavior: contain; }
     .thread-header:has(#thread-details[open]) .thread-title-row { align-items: flex-start; }
     #thread-summary { flex: none; margin: 4px 0 0; font-size: 12px; white-space: normal; overflow-wrap: anywhere; }
@@ -503,8 +508,8 @@
     #thread-older:not([hidden]) { display: block; inline-size: 12em; max-inline-size: 100%; margin: 0 auto 16px; }
     #thread-unread { margin-left: auto; }
     .messages { --messages-padding: 24px; flex: 1; min-height: 160px; padding: var(--messages-padding); overflow: auto; overscroll-behavior: contain; background: var(--bg); }
-    .message { --message-bg: var(--panel); display: grid; grid-template-columns: minmax(0,760px) 130px; align-items: center; column-gap: 16px; max-width: min(100%,1000px); width: fit-content; margin-bottom: 24px; font-size: 14px; }
-    .message.user { --message-bg:var(--accent-soft); grid-template-columns: 130px minmax(0,760px); margin-left: auto; }
+    .message { --message-bg: var(--panel); display: grid; grid-template-columns: minmax(0,1fr) 130px; align-items: center; column-gap: 16px; max-width: min(100%,906px); width: fit-content; margin-bottom: 18px; font-size: 14px; }
+    .message.user { --message-bg:var(--accent-soft); grid-template-columns: 130px minmax(0,1fr); margin-left: auto; }
     .message-bubble { grid-column: 1; grid-row: 1; min-width: 0; padding: 12px 16px; border: 1px solid var(--line); border-radius: 4px 12px 12px 12px; background: var(--message-bg); }
     .message.user .message-bubble { grid-column: 2; border-radius: 12px 4px 12px 12px; }
     .message.sending .message-text { opacity: .75; }
@@ -559,7 +564,8 @@
     .message-tags { overflow-wrap:anywhere; margin-bottom:6px; }
     .composer-hint details { max-width:100%; }
     .composer-hint summary { cursor:pointer; }
-    .composer textarea { min-height: 64px; max-height: 200px; resize: vertical; background: var(--bg); }
+    .composer button.primary { align-self:stretch; padding-inline:20px; }
+    .composer textarea { min-height: 56px; max-height: 200px; resize: vertical; background: var(--bg); }
     .composer-hint { grid-column: 1/-1; display: flex; flex-wrap: wrap; gap: 4px 12px; color: var(--muted); font-size: 12px; }
     .draft-status { margin-left: auto; color: var(--muted); font-size: 12px; }
     .draft-status button { margin-left: 8px; }
@@ -578,7 +584,16 @@
     dialog { width: min(640px,calc(100% - 32px)); max-height: 88dvh; overflow: auto; overscroll-behavior: contain; padding: 0; border: 1px solid var(--line); border-radius: 16px; background: var(--panel); color: var(--ink); box-shadow: var(--overlay-shadow); }
     dialog::backdrop { background: #00000070; }
     dialog form { padding: 24px; }
-    #scheduled {margin-top:12px}
+    #launch-form > .form-grid { grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; }
+    #launch-form > .form-grid label { gap:5px; }
+    #launch-form textarea[name=task] { padding:12px; font-size:14px; resize:vertical; }
+    #launch-form .launch-project { white-space:normal; overflow-wrap:anywhere; }
+    #launch-project { max-height:4.6em; overflow:auto; }
+    #launch-form > details { margin-top:12px; }
+    @media (max-width:480px) {
+      #launch-form > .form-grid select { padding-inline:6px; }
+      #launch-form > .form-grid label:has(#launch-harness,#launch-model) { grid-column:1/-1; }
+    }
     #scheduled .meta {white-space:normal; overflow-wrap:anywhere}
     #cost-dialog { width:min(880px,calc(100% - 32px)); }
     .cost-inner {padding:24px}
@@ -1018,8 +1033,8 @@
     <section class="page" id="page-threads" aria-labelledby="threads-title">
       <section class="panel thread-layout">
         <div class="thread-list">
-          <div class="panel-head"><h1 id="threads-title">Threads</h1><span class="count" id="thread-count"></span><button class="small" data-open="thread-dialog">New</button></div>
-          <div class="thread-tools"><label class="search-field"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/></svg><input type="search" id="thread-search" aria-label="Search thread titles" placeholder="Search thread titles…" maxlength="4096"></label><div class="filter-actions"><button class="small" data-thread-filter="mine">Mine</button><button class="small" data-thread-filter="unread">Unread</button><button class="small" data-thread-filter="all">All</button><button class="small" data-thread-filter="agents">Agent-only</button></div><details class="thread-search-filters" id="thread-search-filters"><summary>Thread filters</summary><label>Exact thread ID<input type="number" id="thread-search-id" min="1" step="1" placeholder="Any thread ID"></label><label>Current member IDs<input id="thread-member-filter" placeholder="e.g. 2,7 (0 is you)" aria-describedby="thread-members-help"></label><span class="meta launch-project" id="thread-members-help">Current membership, not earlier participation.</span><label>Selected members<select id="thread-member-match"><option value="all">Must include all</option><option value="any">Must include any</option></select></label><label>Find members<input type="search" id="thread-filter-member-search" placeholder="Agent name or ID"></label><div id="thread-filter-members-picker" role="region" aria-label="Filter by thread members" tabindex="0"></div><button type="button" class="small" id="thread-filter-members-more" hidden>More agents</button><button type="button" class="small" id="thread-filters-clear">Clear thread filters</button></details><button type="button" class="small" id="open-message-search">Search messages</button></div>
+          <div class="panel-head"><h1 id="threads-title">Threads</h1><span class="count" id="thread-count"></span><button type="button" class="small" id="open-message-search" title="Search messages" aria-label="Search messages"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 18H8l-5 3V5a2 2 0 0 1 2-2h13a2 2 0 0 1 2 2v3"/><circle cx="16" cy="14" r="4.5"/><path d="m19 17 3 3"/></svg></button><button class="small primary" data-open="thread-dialog">New</button></div>
+          <div class="thread-tools"><label class="search-field"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/></svg><input type="search" id="thread-search" aria-label="Search thread titles" placeholder="Search thread titles…" maxlength="4096"></label><div class="filter-actions"><button class="small" data-thread-filter="mine">Mine</button><button class="small" data-thread-filter="unread">Unread</button><button class="small" data-thread-filter="all">All</button><button class="small" data-thread-filter="agents">Agent-only</button></div><details class="thread-search-filters" id="thread-search-filters"><summary>Thread filters</summary><label>Exact thread ID<input type="number" id="thread-search-id" min="1" step="1" placeholder="Any thread ID"></label><label>Current member IDs<input id="thread-member-filter" placeholder="e.g. 2,7 (0 is you)" aria-describedby="thread-members-help"></label><span class="meta launch-project" id="thread-members-help">Current membership, not earlier participation.</span><label>Selected members<select id="thread-member-match"><option value="all">Must include all</option><option value="any">Must include any</option></select></label><label>Find members<input type="search" id="thread-filter-member-search" placeholder="Agent name or ID"></label><div id="thread-filter-members-picker" role="region" aria-label="Filter by thread members" tabindex="0"></div><button type="button" class="small" id="thread-filter-members-more" hidden>More agents</button><button type="button" class="small" id="thread-filters-clear">Clear thread filters</button></details></div>
           <div id="thread-list" aria-busy="true"><div class="empty">Loading threads…</div></div>
           <button class="small" data-more="threads" hidden>Load more threads</button>
         </div>
@@ -1094,11 +1109,11 @@
       <h2 id="launch-title">Launch agent</h2>
       <p class="meta launch-project" id="launch-project"></p>
       <button type="button" class="small" data-more="projects" hidden>More projects</button>
-      <p class="meta launch-project">Model catalogs are not access checks. If your account rejects a model, choose another explicitly; acom never silently substitutes it.</p>
       <p class="inline-error" id="launch-hold-warning" hidden>Allow starts in this project before launching an agent.</p>
       <p class="inline-error" id="launch-model-warning" hidden></p>
       <div class="form-grid">
         <label class="wide">Project <select name="project" id="launch-project-select" required></select></label>
+        <label class="wide">Task <textarea name="task" rows="4" placeholder="Describe what this agent should do" required></textarea></label>
         <label>Name <input name="name" placeholder="optional"></label>
         <label>Group <input name="group" placeholder="optional"></label>
         <label>Harness <select name="harness" id="launch-harness"></select></label>
@@ -1108,8 +1123,8 @@
         <label>Start<select id="launch-timing"><option value="now">Now</option><option value="time">At a local time</option><option value="reset">After a confirmed reset</option></select></label>
         <label class="wide" hidden id="launch-at-row">Earliest start <span id="launch-zone"></span><input type="datetime-local" id="launch-at"></label>
         <label class="wide" hidden id="launch-window-row">Usage window<input type="text" id="launch-window" placeholder="Window name from account usage"><span>Requires a fresh reading with capacity in the next window for the selected provider.</span></label>
-        <label class="wide">Task <textarea name="task" rows="6" required></textarea></label>
       </div>
+      <p class="meta launch-project">Model availability depends on your account. If a model is rejected, choose another explicitly.</p>
       <details id="scheduled"><summary>Scheduled launches</summary>
         <p class="meta">Starts recheck permissions and limits. Only queued launches can be canceled.</p>
         <button type="button" id="scheduled-refresh" class="small">Refresh list</button>
@@ -2981,7 +2996,7 @@
       const last = t.last_at ? `Last message ${when(t.last_at)}` : t.messages === 0 ? 'No messages yet' : 'Last message time unavailable';
       return [`thread:${localKey(t.id,t.project)}`, `<button class="thread-row ${selected ? 'active' : ''}" data-thread="${t.id}"${selected ? ' aria-current="true"' : ''}>
         <strong data-part="title">${esc(t.title || `Thread #${t.id}`)}</strong>${t.unread ? `<span data-part="unread" class="pill unread">${fmt(t.unread)} unread</span> ` : ''}<span data-part="participation" class="pill ${joined ? 'idle' : ''}">${joined == null ? 'Membership unavailable' : joined ? 'You’re a member' : 'Agent-only'}</span>
-        <div data-part="summary" class="meta">${facts.map(fact=>`<span class="thread-fact">${esc(fact)}</span>`).join(' · ')}</div>
+        <div data-part="summary" class="meta">${facts.map(fact=>`<span class="thread-fact">${esc(fact)}</span>`).join(' ')}</div>
         <div data-part="last-message" class="meta">${esc(last)}</div></button>`];
     }
 
@@ -6445,7 +6460,7 @@
     $('#compact-agent-view').addEventListener('change', event => selectAgentCategory(event.target.value));
     const threadSortOptions=['latest_message','newest','oldest','title'];
     state.threadSort=threadSortOptions.includes(stored('acom:thread-sort')) ? stored('acom:thread-sort') : 'latest_message';
-    $('.thread-tools').insertAdjacentHTML('beforeend',`<label class="thread-sort">Sort threads<select id="thread-sort">${[['latest_message','Latest message'],['newest','Newest thread'],['oldest','Oldest thread'],['title','Title A–Z']].map(([key,label])=>`<option value="${key}"${state.threadSort===key?' selected':''}>${label}</option>`).join('')}</select></label><p class="meta" id="thread-sort-status" role="status"></p>`);
+    $('.thread-tools').insertAdjacentHTML('beforeend',`<label class="thread-sort"><span class="visually-hidden">Sort threads</span><select title="Sort threads" id="thread-sort">${[['latest_message','Latest message'],['newest','Newest thread'],['oldest','Oldest thread'],['title','Title A–Z']].map(([key,label])=>`<option value="${key}"${state.threadSort===key?' selected':''}>${label}</option>`).join('')}</select></label><p class="meta" id="thread-sort-status" role="status"></p>`);
     $('#thread-sort').addEventListener('change',async event=>{
       const sort=event.target.value;if(!threadSortOptions.includes(sort))return;
       state.threadSort=sort;storeValue('acom:thread-sort',sort);

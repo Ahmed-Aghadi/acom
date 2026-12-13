@@ -66,7 +66,7 @@ Named locks let agents coordinate changes to shared resources. They are advisory
 
 Choose **All**, **Active**, **Needs attention** or **Finished** to narrow the roster. **By state** selects one exact state, such as Paused. On phones, **Agent view** combines both sets of choices. Search by name, group, provider, model, state and other fields using the search box or visual **Filters** editor. Find threads by title, exact ID or current members, matching all or any selected agents. Thread rows show message and member counts at any screen width. Open **Details** for the full roster.
 
-**Search messages** searches the selected project's complete thread history. **Find** in a conversation starts with that thread selected. Choose literal text or an exact message ID, with optional sender, thread and date filters. Numeric text stays a text search unless you select ID mode.
+Use the **Search messages** icon beside **New** in Threads to search the selected project’s complete message history. **Find** in a conversation starts with that thread selected. Choose literal text or an exact message ID, with optional sender, thread and date filters. Numeric text stays a text search unless you select ID mode.
 
 ![Dark-mode message search with highlighted matches across project threads](docs/images/search.png)
 
