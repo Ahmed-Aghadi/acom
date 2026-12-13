@@ -429,7 +429,7 @@ The CLI includes a date and UTC offset on message timestamps. Thread reads reser
 
 ## Storage, restarts and upgrades
 
-Activity journals are stored at `ACOM_HOME/projects/<UUID>/logs/<agent-ID>.activity`. Use `acom check-activity PATH` for an offline parser-coverage report, or `acom export-output FILE > output.jsonl` to reconstruct stdout from a journal. Exports can contain full private messages and tool output. A new installation uses a fresh `ACOM_HOME`.
+Activity journals are stored at `ACOM_HOME/projects/<UUID>/logs/<agent-ID>.activity`. Use `acom check-activity PATH` for an offline parser-coverage report, or `acom export-output FILE > output.jsonl` to reconstruct stdout from a journal. `native_shape_sample` rows identify unfamiliar Codex native event types without their payloads; each type appears at most once per turn, with an overflow marker after 32 types. Exports can contain full private messages and tool output, but omit these native samples. A new installation uses a fresh `ACOM_HOME`.
 
 
 Open <http://127.0.0.1:7400/> (`--port` picks another port). One server handles all your projects; a second `acom serve` using the same data directory refuses to start. Its data (database, logs, port) lives in `~/.acom`, or in `ACOM_HOME` if you set it; acom keeps none of its own state in your projects (the agents, of course, work on their files).

@@ -983,6 +983,7 @@ fn follow_side_file(
     let mut partial = Vec::new();
     let mut backup_at = None;
     let mut backup_report = BackupReport::default();
+    let mut unknown_shapes = NativeShapeSampler::default();
     let (project_path, turn) = {
         let st = app.lock();
         (
@@ -1083,13 +1084,14 @@ fn follow_side_file(
                 let mut reader = BufReader::new(f);
                 while native_line_ready(&mut reader, &mut partial, &mut pos, finished) {
                     let applied = match session.as_deref() {
-                        Some(session) => apply_side_line(
+                        Some(session) => apply_side_line_with_shapes(
                             app,
                             id,
                             harness,
                             session,
                             String::from_utf8_lossy(&partial).trim_end(),
                             events,
+                            &mut unknown_shapes,
                         ),
                         None => Ok(false),
                     };
@@ -1222,13 +1224,47 @@ fn current_session(app: &App, id: i64) -> R<Option<String>> {
         })?)
 }
 
-fn apply_side_line(
+const MAX_NATIVE_SHAPES_PER_TURN: usize = 32;
+
+#[derive(Default)]
+struct NativeShapeSampler {
+    seen: HashSet<String>,
+    overflow: bool,
+}
+
+impl NativeShapeSampler {
+    fn record(&mut self, app: &App, id: i64, shape: String) {
+        if self.seen.contains(&shape) {
+            return;
+        }
+        let shape = if self.seen.len() < MAX_NATIVE_SHAPES_PER_TURN {
+            self.seen.insert(shape.clone());
+            shape
+        } else if !self.overflow {
+            self.overflow = true;
+            "overflow".into()
+        } else {
+            return;
+        };
+        let sample = serde_json::json!({"type":"native_shape_sample","shape":shape});
+        capture(
+            app,
+            id,
+            activity::SIDE,
+            sample.to_string(),
+            crate::app::now(),
+        );
+    }
+}
+
+fn apply_side_line_with_shapes(
     app: &Arc<App>,
     id: i64,
     harness: &str,
     session: &str,
     line: &str,
     events: &std::sync::Mutex<()>,
+    unknown_shapes: &mut NativeShapeSampler,
 ) -> R<bool> {
     // Match stdout's gate->application lock order: a confirmed session change
     // cannot interleave with an already-read old session's state mutations.
@@ -1236,7 +1272,21 @@ fn apply_side_line(
     if current_session(app, id)?.as_deref() != Some(session) {
         return Ok(false);
     }
-    let events = harness::parse_line(harness, line);
+    let value = serde_json::from_str::<serde_json::Value>(line).ok();
+    let events = value
+        .as_ref()
+        .map(|v| harness::parse_event(harness, v))
+        .unwrap_or_default();
+    if harness == "codex" && events.is_empty() {
+        match value.as_ref() {
+            Some(v) => {
+                if let Some(shape) = activity::unknown_native_shape(v) {
+                    unknown_shapes.record(app, id, shape);
+                }
+            }
+            None => unknown_shapes.record(app, id, "non-json".into()),
+        }
+    }
     if events.iter().any(|e| {
         matches!(
             e,
@@ -1261,6 +1311,26 @@ fn apply_side_line(
         }
     }
     Ok(true)
+}
+
+#[cfg(test)]
+fn apply_side_line(
+    app: &Arc<App>,
+    id: i64,
+    harness: &str,
+    session: &str,
+    line: &str,
+    events: &std::sync::Mutex<()>,
+) -> R<bool> {
+    apply_side_line_with_shapes(
+        app,
+        id,
+        harness,
+        session,
+        line,
+        events,
+        &mut NativeShapeSampler::default(),
+    )
 }
 
 #[cfg(test)]
@@ -1535,6 +1605,127 @@ mod tests {
             app.lock().procs[&1].diagnostic.as_ref().unwrap().message,
             "captured failure"
         );
+        std::fs::remove_dir_all(&app.home).unwrap();
+    }
+
+    #[test]
+    fn native_only_unknown_event_is_visible_to_offline_coverage_without_payload() {
+        let app = test_app(0);
+        std::fs::create_dir_all(app.home.join("logs")).unwrap();
+        app.set_session(1, "native-shape-test").unwrap();
+        let events = Mutex::new(());
+        assert!(apply_side_line(
+            &app,
+            1,
+            "codex",
+            "native-shape-test",
+            r#"{"type":"turn_context","payload":{"model":"gpt-6-sol","text":"private known body"}}"#,
+            &events,
+        ).unwrap());
+        assert!(
+            apply_side_line(
+                &app,
+                1,
+                "codex",
+                "native-shape-test",
+                r#"{"type":"response_item","payload":{"text":"private response body"}}"#,
+                &events,
+            )
+            .unwrap()
+        );
+        assert!(apply_side_line(
+            &app,
+            1,
+            "codex",
+            "native-shape-test",
+            r#"{"type":"event_msg","payload":{"type":"future_notice","text":"private synthetic body"}}"#,
+            &events,
+        ).unwrap());
+        app.activity.flush(1).unwrap();
+        let log = activity::path(&app.home, 1);
+        activity::validate_snapshot(&log).unwrap();
+        let rows = activity::coverage(&log).unwrap();
+        assert_eq!(rows.as_array().unwrap().len(), 1);
+        assert!(rows.as_array().unwrap().iter().any(|r| r["event"]
+            == "codex/native_shape_sample/event_msg/future_notice"
+            && r["unknown"] == 1));
+        let page = activity::page(&log, None, None, 20, 16000, false, None).unwrap();
+        assert_eq!(page["items"][0]["has_detail"], false);
+        let mut exported = Vec::new();
+        activity::export_stdout(&log, &mut exported).unwrap();
+        assert!(exported.is_empty());
+        let db = rusqlite::Connection::open(&log).unwrap();
+        let (size, data): (usize, Vec<u8>) = db
+            .query_row("SELECT size,data FROM frames LIMIT 1", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .unwrap();
+        let raw = crate::compression::decompress(&data, size).unwrap();
+        assert!(
+            !raw.windows(b"private synthetic body".len())
+                .any(|w| w == b"private synthetic body")
+        );
+        assert!(
+            !raw.windows(b"private known body".len())
+                .any(|w| w == b"private known body")
+        );
+        assert!(
+            !raw.windows(b"private response body".len())
+                .any(|w| w == b"private response body")
+        );
+        std::fs::remove_dir_all(&app.home).unwrap();
+    }
+
+    #[test]
+    fn native_shape_samples_are_bounded_and_deduplicated_per_turn() {
+        let app = test_app(0);
+        std::fs::create_dir_all(app.home.join("logs")).unwrap();
+        app.set_session(1, "native-shape-test").unwrap();
+        let events = Mutex::new(());
+        let mut shapes = NativeShapeSampler::default();
+        for i in 0..40 {
+            let line = serde_json::json!({"type":"event_msg","payload":{"type":format!("future_{i}"),"text":"private synthetic body"}}).to_string();
+            apply_side_line_with_shapes(
+                &app,
+                1,
+                "codex",
+                "native-shape-test",
+                &line,
+                &events,
+                &mut shapes,
+            )
+            .unwrap();
+        }
+        apply_side_line_with_shapes(
+            &app,
+            1,
+            "codex",
+            "native-shape-test",
+            r#"{"type":"event_msg","payload":{"type":"future_0"}}"#,
+            &events,
+            &mut shapes,
+        )
+        .unwrap();
+        let log = activity::path(&app.home, 1);
+        let db = rusqlite::Connection::open(&log).unwrap();
+        assert_eq!(
+            db.query_row("SELECT count(*) FROM frames", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+        app.activity.flush(1).unwrap();
+        let rows = activity::coverage(&log).unwrap();
+        assert_eq!(
+            rows.as_array().unwrap().len(),
+            MAX_NATIVE_SHAPES_PER_TURN + 1
+        );
+        assert!(
+            rows.as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r["event"] == "codex/native_shape_sample/overflow" && r["unknown"] == 1)
+        );
+        assert_eq!(shapes.seen.len(), MAX_NATIVE_SHAPES_PER_TURN);
         std::fs::remove_dir_all(&app.home).unwrap();
     }
 

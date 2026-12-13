@@ -66,6 +66,7 @@ pub(super) fn kind_name(v: &Value) -> String {
         "stream_event" => text(&v["event"]["type"]),
         "item.started" | "item.updated" | "item.completed" => text(&v["item"]["type"]),
         "event_msg" => text(&v["payload"]["type"]),
+        "native_shape_sample" => text(&v["shape"]),
         _ => "",
     };
     let detail = match (head, tail) {

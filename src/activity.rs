@@ -12,6 +12,26 @@ use std::sync::{Arc, Mutex};
 mod parse;
 use parse::{View, classify, kind_name, row};
 
+/// A native-only event's bounded type label, when the activity parser has no rule for it.
+/// The caller records this label without copying the native event's payload.
+pub(crate) fn unknown_native_shape(v: &Value) -> Option<String> {
+    // These frequent rollout frames are deliberately omitted from the timeline.
+    if matches!(
+        v["type"].as_str(),
+        Some("response_item" | "turn_context" | "session_meta")
+    ) {
+        return None;
+    }
+    (!classify(SIDE, v).known).then(|| {
+        let kind = kind_name(v);
+        if kind.is_empty() {
+            "unrecognized".into()
+        } else {
+            kind
+        }
+    })
+}
+
 const FRAME: usize = 128 * 1024;
 const PART: usize = 8 * 1024;
 const SCHEMA: &str = "
