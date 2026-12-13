@@ -332,6 +332,58 @@ impl App {
 mod tests {
     use super::*;
 
+    #[test]
+    fn delayed_shared_lock_replay_keeps_events_visible_before_revocation() {
+        let root = std::env::temp_dir().join(format!(
+            "acom-shared-scope-replay-{}",
+            crate::harness::new_uuid()
+        ));
+        std::fs::create_dir(&root).unwrap();
+        let key = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+        let app = App::open(root.clone(), format!("http://127.0.0.1:0/p/{key}")).unwrap();
+        {
+            let st = app.lock();
+            st.db.execute("INSERT INTO projects(id,path,name,created_at) VALUES(1,'/synthetic','Synthetic',0)",[]).unwrap();
+            st.db.execute("INSERT INTO global.shared_locks(name,about,projects,max_ttl) VALUES('device','fixture',?1,60)",
+                [json!(["bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"]).to_string()]).unwrap();
+            for event in [
+                json!({"kind":"shared-lock.available","details":{"name":"device"}}),
+                json!({"kind":"shared-lock.projects-changed","details":{
+                    "name":"device","previous":["bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"],"projects":null}}),
+                json!({"kind":"shared-lock.available","details":{"name":"device"}}),
+                json!({"kind":"shared-lock.projects-changed","details":{
+                    "name":"device","previous":null,"projects":["bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"]}}),
+            ] {
+                st.db
+                    .execute(
+                        "INSERT INTO global.account_events(at,details) VALUES(1,?1)",
+                        [event.to_string()],
+                    )
+                    .unwrap();
+            }
+        }
+        app.sync_accounts().unwrap();
+        let kinds = rows(
+            &app.lock().db,
+            "SELECT kind FROM events WHERE lock='device' ORDER BY id",
+            [],
+        )
+        .unwrap()
+        .into_iter()
+        .map(|row| row["kind"].as_str().unwrap().to_owned())
+        .collect::<Vec<_>>();
+        assert_eq!(
+            kinds,
+            [
+                "shared-lock.projects-changed",
+                "shared-lock.available",
+                "shared-lock.access-revoked"
+            ]
+        );
+        drop(app);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     struct Fixture {
         root: PathBuf,
         app: Arc<App>,

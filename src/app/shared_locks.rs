@@ -141,15 +141,35 @@ impl St {
     // Journal replay can lag behind an access edit. The next edit's previous
     // scope tells us who could see the lock when this particular event happened.
     pub(super) fn shared_visible_at(&self, name: &str, event: i64) -> R<bool> {
-        Ok(self.db.query_row(
-            &format!("SELECT EXISTS(SELECT 1 FROM global.shared_locks l WHERE {VISIBLE} AND l.name=?2
-                AND NOT EXISTS (SELECT 1 FROM (
-                  SELECT json_extract(details,'$.details.previous') allowed FROM global.account_events
-                  WHERE json_extract(details,'$.kind')='shared-lock.projects-changed'
-                    AND json_extract(details,'$.details.name')=?2 AND id>?3 ORDER BY id LIMIT 1
-                ) WHERE allowed IS NOT NULL AND NOT EXISTS(SELECT 1 FROM json_each(allowed) WHERE value=?1)))"),
-            params![self.project_key, name, event], |r| r.get(0),
-        )?)
+        let current: Option<Option<String>> = self
+            .db
+            .query_row(
+                "SELECT projects FROM global.shared_locks WHERE name=?1",
+                [name],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(current) = current else {
+            return Ok(false);
+        };
+        let previous: Option<Option<String>> = self
+            .db
+            .query_row(
+                "SELECT json_extract(details,'$.details.previous') FROM global.account_events
+             WHERE json_extract(details,'$.kind')='shared-lock.projects-changed'
+               AND json_extract(details,'$.details.name')=?1 AND id>?2 ORDER BY id LIMIT 1",
+                params![name, event],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let scope = previous.unwrap_or(current);
+        let Some(scope) = scope else { return Ok(true) };
+        let projects: Vec<String> = serde_json::from_str(&scope)
+            .map_err(|_| Fail(500, "invalid saved global lock scope".into()))?;
+        Ok(self
+            .project_key
+            .as_ref()
+            .is_some_and(|id| projects.contains(id)))
     }
 
     pub(super) fn lock_available(&self, project: i64, lock: &LockWatch) -> R<bool> {
