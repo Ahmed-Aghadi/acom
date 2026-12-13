@@ -40,6 +40,7 @@ function settings() {
     auto_resume: true, done_closes: true,
     max_lock_ttl_secs: 900,
     allow_agent_model_change: false, allow_agent_effort_change: false, crash_retries: {},
+    preference_limits: {guidance_bytes:2000,compact_bytes:1000},
     prompts: { launch:'Launch guidance', wake:'Wake guidance', resume:'Resume guidance' },
   };
 }
@@ -9804,4 +9805,21 @@ test('all agent and settings sections are visible on a phone without sideways sc
   await page.locator('#settings-jump-models').waitFor();await visibleTabs('#settings-jump');
   await page.locator('#settings-jump-prompts').click();
   await page.locator('[name=prompt_launch]').waitFor();await visibleTabs('#settings-jump');
+}));
+
+test('per-agent guidance policy can change and clear each byte limit without changing project prompts',async()=>fixture(async(page,data)=>{
+  const before={...data.settings.prompts};
+  await page.locator('[data-page=settings]').click();
+  await page.locator('#settings-jump-prompts').click();
+  const total=page.locator('[name=guidance_bytes]'),compact=page.locator('[name=compact_bytes]');
+  assert.equal(await total.inputValue(),'2000');assert.equal(await compact.inputValue(),'1000');
+  await total.fill('0');assert.ok(await total.evaluate(input=>!input.checkValidity()));
+  await total.fill('8192');await compact.fill('');
+  await saveSettings(page);await reloadPage(page);
+  assert.deepEqual(data.settings.preference_limits,{guidance_bytes:8192,compact_bytes:null});
+  await page.locator('[data-page=settings]').click();await page.locator('#settings-jump-prompts').click();
+  assert.equal(await total.inputValue(),'8192');assert.equal(await compact.inputValue(),'');
+  await total.fill('');await compact.fill('3500');await saveSettings(page);
+  assert.deepEqual(data.settings.preference_limits,{guidance_bytes:null,compact_bytes:3500});
+  for(const [key,value] of Object.entries(before))assert.equal(data.settings.prompts[key],value);
 }));
