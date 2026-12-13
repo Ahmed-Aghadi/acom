@@ -262,34 +262,35 @@ fn overview_with(ws: &Workspace, q: &Query, mut after_project_read: impl FnMut()
             None => ws.first()?,
         };
         after_project_read();
-        let (mut value, engine) = if let Some(project) = project {
-            let engine = ws.lookup(project["id"].as_str().unwrap())?;
-            let mut value = engine.public_value(engine.overview(Some(1), None)?);
-            value["project"] = project;
-            (value, engine)
-        } else {
-            (ws.global.overview(None, None)?, ws.global.clone())
+        let id = project.as_ref().and_then(|p| p["id"].as_str());
+        let engine = match id {
+            Some(id) => ws.lookup(id)?,
+            None => ws.global.clone(),
         };
-        let counts = ws.action_counts(None)?;
-        for key in ["pause_eligible", "resume_eligible", "restart_paused"] {
-            value[key] = counts[key].clone();
-        }
-        value["unread_total"] = json!(ws.unread_total()?);
-        value["startup_hold"] = json!(ws.startup_hold(value["project"]["id"].as_str())?);
-        let registry = ws.projects_revision()?;
-        if registry != initial {
+        let counts = ws.overview_totals()?;
+        let hold = json!(ws.startup_hold(id)?);
+        let since = q.get("since");
+        let mut value = engine.overview_since(id.map(|_| 1), since.as_deref(), |revision| {
+            crate::paging::fingerprint((&initial, revision, &counts, &hold))
+        })?;
+        if ws.projects_revision()? != initial {
             continue;
         }
-        value["revisions"]["projects"] =
-            json!(fingerprint(&format!("{registry}:{}", value["revision"])));
-        let revision = fingerprint(&format!(
-            "{}:{registry}:{counts}:{}",
-            value["revision"], value["startup_hold"]
-        ));
-        value["revision"] = json!(revision);
-        if q.get("since").as_deref() == Some(&revision) {
-            return Ok(json!({"unchanged":true,"revision":revision}));
+        if value["unchanged"] == true {
+            return Ok(value);
         }
+        value = engine.public_value(value);
+        value["project"] = json!(project);
+        for key in [
+            "pause_eligible",
+            "resume_eligible",
+            "restart_paused",
+            "unread_total",
+        ] {
+            value[key] = counts[key].clone();
+        }
+        value["startup_hold"] = hold;
+        value["revisions"]["projects"] = json!(initial);
         return record(&engine, value, q);
     }
     Err(conflict("overview changed while reading; retry"))
@@ -879,6 +880,34 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "local synthetic warm overview polling benchmark"]
+    fn benchmark_warm_overview() {
+        let fixture = Fixture::new();
+        for id in &fixture.ids {
+            let engine = fixture.ws.lookup(id).unwrap();
+            engine.lock().db.execute_batch(
+                "WITH RECURSIVE n(i) AS (VALUES(2) UNION ALL SELECT i+1 FROM n WHERE i<500)
+                INSERT INTO agents(id,project,name,task,harness,model,effort,state,launched_by,launched_at)
+                SELECT i,1,'Worker '||i,'Synthetic task','codex','gpt-6-sol','medium','closed',0,0 FROM n;
+                WITH RECURSIVE n(i) AS (VALUES(2) UNION ALL SELECT i+1 FROM n WHERE i<1000)
+                INSERT INTO messages SELECT i,1,1,'Message',i FROM n;"
+            ).unwrap();
+        }
+        let project = format!("project={}", fixture.ids[0]);
+        let first = overview(&fixture.ws, &Query(&project)).unwrap();
+        let query = format!("{project}&since={}", first["revision"].as_str().unwrap());
+        let start = std::time::Instant::now();
+        for _ in 0..100 {
+            let value = overview(&fixture.ws, &Query(&query)).unwrap();
+            assert_eq!(value["unchanged"], true);
+        }
+        eprintln!(
+            "100 unchanged workspace polls (2 projects, 1000 agents, 2000 messages): {:?}",
+            start.elapsed()
+        );
+    }
+
+    #[test]
     fn overview_does_not_publish_a_mixed_project_summary_and_revision() {
         let f = Fixture::new();
         let engine = f.ws.lookup(&f.ids[0]).unwrap();
@@ -1060,7 +1089,7 @@ mod tests {
         assert_eq!(first["items"][0]["id"], f.ids[0]);
         assert_eq!(first["items"][0]["unread"], 1);
         let unread = first["total_unread"].as_i64().unwrap();
-        assert_eq!(unread, f.ws.unread_total().unwrap());
+        assert_eq!(unread, f.ws.overview_totals().unwrap()["unread_total"]);
         assert_eq!(first["items"][0]["starts_held"], false);
         assert_eq!(poll("limit=1", &first)["unchanged"], true);
         let next_query = format!("limit=1&cursor={}", first["next_cursor"].as_str().unwrap());

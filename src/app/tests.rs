@@ -1325,6 +1325,28 @@ fn usage_schedule_rolls_back_reservations_if_a_later_provider_fails() {
 }
 
 #[test]
+fn overview_invalidates_on_each_collection_dependency() {
+    let app = app_with_two_projects();
+    for (key, mutation) in [
+        (
+            "agents",
+            "INSERT INTO events(project,at,kind,actor,agent,details) VALUES(1,1,'agent.status','user',1,'{}')",
+        ),
+        (
+            "threads",
+            "INSERT OR REPLACE INTO thread_filters VALUES(1,'working','','active')",
+        ),
+    ] {
+        let before = app.overview(Some(1), None).unwrap();
+        app.lock().db.execute(mutation, []).unwrap();
+        let fresh = app.overview(Some(1), None).unwrap();
+        assert_ne!(before["revisions"][key], fresh["revisions"][key]);
+        let polled = app.overview(Some(1), before["revision"].as_str()).unwrap();
+        assert_eq!(polled["revisions"][key], fresh["revisions"][key], "{key}");
+    }
+}
+
+#[test]
 fn overview_invalidates_when_only_token_reporting_state_changes() {
     let app = app_with_two_projects();
     {

@@ -1,22 +1,106 @@
 use super::*;
 
+const OVERVIEW_COLLECTIONS: &[(&str, &[&str])] = &[
+    (
+        "projects",
+        &[
+            "projects",
+            "configs",
+            "agents",
+            "threads",
+            "messages",
+            "members",
+            "member_intervals",
+            "user_reads",
+        ],
+    ),
+    ("configs", &["configs", "projects"]),
+    ("settings", &["configs", "projects"]),
+    ("global_settings", &["global_settings"]),
+    (
+        "agents",
+        &[
+            "agents",
+            "agent_token_usage",
+            "context_observations",
+            "locks",
+            "agent_handoffs",
+            "agent_starts",
+            "agent_failures",
+            "events",
+        ],
+    ),
+    (
+        "threads",
+        &[
+            "threads",
+            "messages",
+            "members",
+            "thread_filters",
+            "thread_access",
+            "closed_threads",
+            "thread_owners",
+            "thread_exclusions",
+            "user_reads",
+            "member_intervals",
+        ],
+    ),
+    ("locks", &["locks", "lock_controls", "agents"]),
+    ("activity", &["activity"]),
+];
+
+// A page and its collection cursors must describe the same database generations.
+// Load both sets of counters in one SQLite read, including the attached account store.
+struct Revisions(HashMap<String, i64>);
+
+impl Revisions {
+    fn read(st: &St) -> R<Self> {
+        let mut statement = st.db.prepare_cached(
+            "SELECT name,value,0 FROM main.view_revisions
+             UNION ALL SELECT name,value,1 FROM global.view_revisions",
+        )?;
+        let mut counters = HashMap::new();
+        let mut rows = statement.query([])?;
+        while let Some(row) = rows.next()? {
+            let name: String = row.get(0)?;
+            if accounts::TABLES.contains(&name.as_str()) == row.get::<_, bool>(2)? {
+                counters.insert(name, row.get(1)?);
+            }
+        }
+        Ok(Self(counters))
+    }
+
+    fn get(&self, name: &str) -> R<i64> {
+        self.0
+            .get(name)
+            .copied()
+            .ok_or_else(|| Fail(500, format!("missing revision for {name}")))
+    }
+}
+
 impl App {
-    pub(super) fn view_revision(&self, st: &St, tables: &[&str], scope: &str) -> R<String> {
+    fn revision_for(
+        &self,
+        tables: &[&str],
+        scope: &str,
+        mut get: impl FnMut(&str) -> R<i64>,
+    ) -> R<String> {
         let mut parts = vec![self.home.to_string_lossy().into_owned(), scope.to_string()];
         for name in std::iter::once(&"epoch").chain(tables.iter()) {
-            let revisions = if accounts::TABLES.contains(name) {
-                "global.view_revisions"
-            } else {
-                "view_revisions"
-            };
-            let value: i64 = st.db.query_row(
-                &format!("SELECT value FROM {revisions} WHERE name=?1"),
-                [name],
-                |r| r.get(0),
-            )?;
-            parts.push(format!("{name}:{value}"));
+            parts.push(format!("{name}:{}", get(name)?));
         }
         Ok(fingerprint(parts))
+    }
+
+    pub(super) fn view_revision(&self, st: &St, tables: &[&str], scope: &str) -> R<String> {
+        self.revision_for(tables, scope, |name| {
+            let sql = if accounts::TABLES.contains(&name) {
+                "SELECT value FROM global.view_revisions WHERE name=?1"
+            } else {
+                "SELECT value FROM main.view_revisions WHERE name=?1"
+            };
+            Ok(st.db.prepare_cached(sql)?.query_row([name], |r| r.get(0))?)
+        })
     }
 
     #[allow(clippy::too_many_arguments)] // SQL bindings and snapshot scope stay explicit.
@@ -172,9 +256,8 @@ impl App {
     }
 
     pub(crate) fn project_revision(&self) -> R<String> {
-        let st = self.lock();
-        self.view_revision(
-            &st,
+        let counters = Revisions::read(&self.lock())?;
+        self.revision_for(
             &[
                 "projects",
                 "configs",
@@ -186,6 +269,7 @@ impl App {
                 "user_reads",
             ],
             "project-summary",
+            |name| counters.get(name),
         )
     }
 
@@ -696,7 +780,37 @@ impl App {
     }
 
     pub fn overview(&self, project: Option<i64>, since: Option<&str>) -> R<Value> {
+        self.overview_since(project, since, std::convert::identity)
+    }
+
+    pub(crate) fn overview_since(
+        &self,
+        project: Option<i64>,
+        since: Option<&str>,
+        combine: impl FnOnce(String) -> String,
+    ) -> R<Value> {
         let st = self.lock();
+        let counters = Revisions::read(&st)?;
+        let mut dependencies = vec!["epoch", "usage", "usage_checks"];
+        for (_, tables) in OVERVIEW_COLLECTIONS {
+            dependencies.extend_from_slice(tables);
+        }
+        let versions = dependencies
+            .into_iter()
+            .map(|name| Ok((name, counters.get(name)?)))
+            .collect::<R<Vec<_>>>()?;
+        let queues = fingerprint(format!("{:?}", st.queues));
+        let revision = combine(fingerprint((
+            &self.home,
+            project,
+            st.starts_held,
+            queues.as_str(),
+            Self::agent_runtime_revision(&st),
+            versions,
+        )));
+        if since == Some(revision.as_str()) {
+            return Ok(json!({"unchanged":true,"revision":revision}));
+        }
         let current = if let Some(id) = project {
             rows(
                 &st.db,
@@ -718,102 +832,19 @@ impl App {
         };
         let pid = current.as_ref().and_then(|p| p["id"].as_i64());
         let mut revisions = serde_json::Map::new();
-        for (name, tables) in [
-            (
-                "projects",
-                vec![
-                    "projects",
-                    "configs",
-                    "agents",
-                    "threads",
-                    "messages",
-                    "members",
-                    "member_intervals",
-                    "user_reads",
-                ],
-            ),
-            ("configs", vec!["configs", "projects"]),
-            ("settings", vec!["configs", "projects"]),
-            ("global_settings", vec!["global_settings"]),
-            (
-                "agents",
-                vec![
-                    "agents",
-                    "agent_token_usage",
-                    "context_observations",
-                    "locks",
-                    "agent_handoffs",
-                    "agent_starts",
-                    "agent_failures",
-                    "events",
-                ],
-            ),
-            (
-                "threads",
-                vec![
-                    "threads",
-                    "messages",
-                    "members",
-                    "thread_filters",
-                    "thread_access",
-                    "closed_threads",
-                    "thread_owners",
-                    "thread_exclusions",
-                    "user_reads",
-                    "member_intervals",
-                ],
-            ),
-            ("locks", vec!["locks", "lock_controls", "agents"]),
-            ("activity", vec!["activity"]),
-        ] {
+        for &(name, tables) in OVERVIEW_COLLECTIONS {
             let scope = match name {
                 "projects" | "configs" => name.to_string(),
                 "agents" => Self::agent_scope(&st, pid, "all", &ParsedAgentQuery::default()),
                 "threads" => format!("threads:{pid:?}:None:0"),
-                "locks" => format!("locks:{pid:?}:{}", fingerprint(format!("{:?}", st.queues))),
+                "locks" => format!("locks:{pid:?}:{queues}"),
                 "activity" => format!("activity:{pid:?}"),
                 _ => format!("{name}:{pid:?}"),
             };
             revisions.insert(
                 name.into(),
-                json!(self.view_revision(&st, &tables, &scope)?),
+                json!(self.revision_for(tables, &scope, |key| counters.get(key))?),
             );
-        }
-        let revision = self.view_revision(
-            &st,
-            &[
-                "projects",
-                "configs",
-                "global_settings",
-                "agents",
-                "agent_token_usage",
-                "context_observations",
-                "agent_failures",
-                "threads",
-                "messages",
-                "members",
-                "member_intervals",
-                "user_reads",
-                "locks",
-                "lock_controls",
-                "thread_access",
-                "closed_threads",
-                "thread_owners",
-                "thread_exclusions",
-                "activity",
-                "usage",
-                "usage_checks",
-                "agent_handoffs",
-                "agent_starts",
-            ],
-            &format!(
-                "overview:{project:?}:{}:{}",
-                fingerprint(format!("{:?}", st.queues)),
-                Self::agent_runtime_revision(&st)
-            ),
-        )?;
-        if since == Some(revision.as_str()) {
-            return Ok(json!({"unchanged":true,"revision":revision}));
         }
         let unread_total: i64 = st.db.query_row(
             &format!("SELECT count(*) FROM ({}) m LEFT JOIN user_reads r ON r.thread_id=m.thread_id WHERE m.id>coalesce(r.message_id,0)", Self::OWNER_RECEIVED_MESSAGES),

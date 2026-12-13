@@ -359,14 +359,6 @@ impl Workspace {
         Ok(crate::paging::fingerprint(generations))
     }
 
-    pub fn unread_total(&self) -> R<i64> {
-        self.engines()
-            .into_iter()
-            .try_fold(0_i64, |total, (_, engine)| {
-                Ok(total.saturating_add(engine.dashboard_counts()?.1))
-            })
-    }
-
     fn summary(&self, project: &Project, engine: &App) -> R<Value> {
         let st = engine.lock();
         let (config, config_name) = App::workspace_config(&st)?;
@@ -809,18 +801,20 @@ impl Workspace {
         Ok(())
     }
 
-    pub fn action_counts(&self, project: Option<&str>) -> R<Value> {
-        let engines = self.targets(project)?;
-        let mut pause = 0_i64;
-        let mut resume = 0_i64;
-        let mut restart = 0_i64;
-        for (_, engine) in engines {
-            let counts = App::action_counts(&engine.lock(), Some(1))?;
+    pub(crate) fn overview_totals(&self) -> R<Value> {
+        let (mut pause, mut resume, mut restart, mut unread) = (0_i64, 0_i64, 0_i64, 0_i64);
+        for (_, engine) in self.engines() {
+            let (counts, messages, held) = engine.dashboard_counts()?;
+            unread = unread.saturating_add(messages);
             pause += counts["pause_eligible"].as_i64().unwrap();
-            resume += counts["resume_eligible"].as_i64().unwrap();
-            restart += counts["restart_paused"].as_i64().unwrap();
+            if !held {
+                resume += counts["resume_eligible"].as_i64().unwrap();
+                restart += counts["restart_paused"].as_i64().unwrap();
+            }
         }
-        Ok(json!({"pause_eligible":pause,"resume_eligible":resume,"restart_paused":restart}))
+        Ok(
+            json!({"pause_eligible":pause,"resume_eligible":resume,"restart_paused":restart,"unread_total":unread}),
+        )
     }
 
     fn targets(&self, project: Option<&str>) -> R<Vec<(String, Arc<App>)>> {
@@ -1192,7 +1186,7 @@ mod tests {
         for id in &ids {
             assert_eq!(state(&ws, id), paused);
         }
-        assert_eq!(ws.action_counts(None).unwrap()["resume_eligible"], 0);
+        assert_eq!(ws.overview_totals().unwrap()["resume_eligible"], 0);
         assert!(ws.resume_all(Some(&ids[1]), "user").is_err());
         let bulk = ws.resume_all(None, "user").unwrap();
         assert_eq!(bulk["counts"], json!({"ids":0,"errors":0,"warnings":3}));
@@ -1996,16 +1990,16 @@ mod tests {
         let second = workspace.lookup(id(&b)).unwrap();
         insert_idle(&first);
         insert_idle(&second);
-        assert_eq!(workspace.action_counts(None).unwrap()["pause_eligible"], 2);
+        assert_eq!(workspace.overview_totals().unwrap()["pause_eligible"], 2);
         let result = workspace.pause_all(Some(id(&a)), "user").unwrap();
         assert_eq!(result["results"][0]["project"], id(&a));
         assert_eq!(first.lock().agent(1).unwrap().state, "paused");
         assert_eq!(second.lock().agent(1).unwrap().state, "idle");
         workspace.pause_all(None, "user").unwrap();
-        assert_eq!(workspace.action_counts(None).unwrap()["resume_eligible"], 2);
+        assert_eq!(workspace.overview_totals().unwrap()["resume_eligible"], 2);
         let result = workspace.resume_restart(None, "user").unwrap();
         assert!(result["errors"].as_array().unwrap().is_empty());
-        assert_eq!(workspace.action_counts(None).unwrap()["resume_eligible"], 2);
+        assert_eq!(workspace.overview_totals().unwrap()["resume_eligible"], 2);
         let result = workspace.resume_all(Some(id(&a)), "user").unwrap();
         assert!(result["errors"].as_array().unwrap().is_empty());
         assert_eq!(first.lock().agent(1).unwrap().state, "idle");
