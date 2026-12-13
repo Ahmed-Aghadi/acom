@@ -463,6 +463,7 @@ impl std::fmt::Display for SessionChanged {
 
 impl std::error::Error for SessionChanged {}
 
+#[cfg(test)]
 fn session_changed() -> io::Error {
     session_changed_at("metadata", None, None)
 }
@@ -517,12 +518,11 @@ fn changed_if_short(
     stage: &'static str,
     expected: u64,
 ) -> io::Error {
-    if error.kind() == io::ErrorKind::UnexpectedEof {
-        if let Ok(meta) = file.metadata() {
-            if meta.len() != expected {
-                return session_changed_at(stage, Some(expected), Some(meta.len()));
-            }
-        }
+    if error.kind() == io::ErrorKind::UnexpectedEof
+        && let Ok(meta) = file.metadata()
+        && meta.len() != expected
+    {
+        return session_changed_at(stage, Some(expected), Some(meta.len()));
     }
     error
 }
@@ -612,8 +612,15 @@ pub fn list(home: &Path, agent: i64, after: i64, limit: usize, max_bytes: usize)
         } else {
             "0"
         };
+        let retained_sql = if history {
+            "(SELECT coalesce(sum(length(h.data)),0) FROM history_blobs h
+              WHERE EXISTS (SELECT 1 FROM revision_chunks c JOIN revisions r ON r.id=c.revision
+                WHERE r.session=s.id AND c.hash=h.hash AND c.size=h.size))"
+        } else {
+            "0"
+        };
         let mut stmt=db.prepare(&format!("SELECT s.id,s.session,s.provider,s.version,s.project,s.transcript,s.captured,s.complete,
-            {revision_sql},
+            {revision_sql},{retained_sql},
             count(f.path),coalesce(sum(f.size),0) FROM sessions s LEFT JOIN files f ON f.session=s.id
             WHERE s.id>? GROUP BY s.id ORDER BY s.id LIMIT ?"))?;
         let rows=stmt.query_map(params![after,limit+1],|r|Ok(json!({
@@ -622,7 +629,8 @@ pub fn list(home: &Path, agent: i64, after: i64, limit: usize, max_bytes: usize)
             "transcript":r.get::<_,String>(5)?,"captured_at":r.get::<_,i64>(6)?,
             "status":if r.get::<_,bool>(7)?{"captured"}else{"in_progress"},
             "latest_revision":r.get::<_,i64>(8)?,
-            "files":r.get::<_,usize>(9)?,"bytes":r.get::<_,u64>(10)?
+            "retained_history_payload_bytes":r.get::<_,u64>(9)?,
+            "files":r.get::<_,usize>(10)?,"bytes":r.get::<_,u64>(11)?
         })))?;
         for r in rows {
             let r = r?;
@@ -816,6 +824,7 @@ fn sync_tree(dir: &Path) -> io::Result<()> {
     File::open(dir)?.sync_all()
 }
 
+#[cfg(test)]
 pub fn recover(home: &Path, agent: i64, session: &str, destination: &Path) -> R<Value> {
     recover_revision(home, agent, session, 0, destination)
 }
@@ -1775,5 +1784,332 @@ mod tests {
                 .to_string()
                 .contains("schema")
         );
+    }
+
+    #[test]
+    #[ignore = "synthetic native revision storage measurement"]
+    fn benchmark_native_revision_space() {
+        use std::io::{BufRead, Seek, SeekFrom};
+        fn checksum(path: &Path) -> Vec<u8> {
+            let mut file = File::open(path).unwrap();
+            let mut context = Context::new(&SHA256);
+            let mut buf = [0u8; 64 * 1024];
+            loop {
+                let n = file.read(&mut buf).unwrap();
+                if n == 0 {
+                    break;
+                }
+                context.update(&buf[..n]);
+            }
+            context.finish().as_ref().to_vec()
+        }
+        fn measure(f: &Fixture, stage: &str, elapsed: Duration) {
+            let store = path(&f.home, 1);
+            let db = db_at(&store, false).unwrap();
+            let current: (i64, i64) = db
+                .query_row(
+                    "SELECT count(*),coalesce(sum(length(data)),0) FROM chunks",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .unwrap();
+            let history: (i64, i64) = db
+                .query_row(
+                    "SELECT count(*),coalesce(sum(length(data)),0) FROM history_blobs",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .unwrap();
+            let revisions: i64 = db
+                .query_row("SELECT count(*) FROM revisions", [], |r| r.get(0))
+                .unwrap();
+            let m = fs::metadata(&store).unwrap();
+            eprintln!(
+                "native-space {}",
+                json!({
+                    "stage":stage,"source_bytes":fs::metadata(f.provider_home.join(&f.main)).unwrap().len(),
+                    "capture_ms":elapsed.as_millis(),"db_file_bytes":m.len(),"db_allocated_bytes":m.blocks()*512,
+                    "current_chunks":current.0,"current_payload_bytes":current.1,
+                    "history_blobs":history.0,"history_payload_bytes":history.1,
+                    "revisions":revisions,
+                })
+            );
+        }
+        let f = Fixture::new("codex");
+        let main = f.provider_home.join(&f.main);
+        let mut source = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&main)
+            .unwrap();
+        let alphabet = b"0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ+/";
+        let mut state = 0x1234_5678_9abc_def0u64;
+        let mut row = 0u64;
+        while source.metadata().unwrap().len() < 6 * 1024 * 1024 {
+            write!(
+                source,
+                "{{\"kind\":\"fixture\",\"seq\":{row},\"payload\":\""
+            )
+            .unwrap();
+            for _ in 0..240 {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                source
+                    .write_all(&[alphabet[(state as usize) & 63]])
+                    .unwrap();
+            }
+            source.write_all(b"\"}\n").unwrap();
+            row += 1;
+        }
+        source.sync_all().unwrap();
+        drop(source);
+        let start = Instant::now();
+        f.capture(true).unwrap();
+        measure(&f, "initial", start.elapsed());
+        let mut source = OpenOptions::new().append(true).open(&main).unwrap();
+        for seq in 0..20 {
+            writeln!(source, "{{\"kind\":\"tail\",\"seq\":{seq}}}").unwrap();
+        }
+        source.sync_all().unwrap();
+        drop(source);
+        let before_first = checksum(&main);
+        let start = Instant::now();
+        f.capture(true).unwrap();
+        measure(&f, "append", start.elapsed());
+        let first =
+            list_revisions(&f.home, 1, "test-session", 0, 20, 16000).unwrap()["latest_revision"]
+                .as_i64()
+                .unwrap();
+        let mut source = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&main)
+            .unwrap();
+        source.seek(SeekFrom::Start(55)).unwrap();
+        source.write_all(b"!").unwrap();
+        source.seek(SeekFrom::End(0)).unwrap();
+        source.write_all(b"{\"kind\":\"growth\"}\n").unwrap();
+        source.sync_all().unwrap();
+        drop(source);
+        let before_second = checksum(&main);
+        let start = Instant::now();
+        f.capture(true).unwrap();
+        measure(&f, "early-rewrite-and-growth", start.elapsed());
+        let second =
+            list_revisions(&f.home, 1, "test-session", 0, 20, 16000).unwrap()["latest_revision"]
+                .as_i64()
+                .unwrap();
+        let mut source = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&main)
+            .unwrap();
+        source.seek(SeekFrom::Start(CHUNK as u64 + 100)).unwrap();
+        source.write_all(b"!").unwrap();
+        source.sync_all().unwrap();
+        drop(source);
+        let before_third = checksum(&main);
+        let start = Instant::now();
+        f.capture(true).unwrap();
+        measure(&f, "same-size-rewrite", start.elapsed());
+        let third =
+            list_revisions(&f.home, 1, "test-session", 0, 20, 16000).unwrap()["latest_revision"]
+                .as_i64()
+                .unwrap();
+        let source = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&main)
+            .unwrap();
+        let target = source.metadata().unwrap().len() - 1024 * 1024;
+        let mut reader = std::io::BufReader::new(source.try_clone().unwrap());
+        reader.seek(SeekFrom::Start(target)).unwrap();
+        let mut rest = Vec::new();
+        reader.read_until(b'\n', &mut rest).unwrap();
+        let end = reader.stream_position().unwrap();
+        source.set_len(end).unwrap();
+        source.sync_all().unwrap();
+        let latest = checksum(&main);
+        let start = Instant::now();
+        f.capture(true).unwrap();
+        measure(&f, "truncation", start.elapsed());
+        for (revision, expected, name) in [
+            (first, before_first, "first"),
+            (second, before_second, "second"),
+            (third, before_third, "third"),
+        ] {
+            let out = f.tmp.0.join(name);
+            recover_revision(&f.home, 1, "test-session", revision, &out).unwrap();
+            assert_eq!(checksum(&out.join(&f.main)), expected);
+        }
+        assert_eq!(checksum(&f.extract("latest").join(&f.main)), latest);
+        validate_snapshot(&path(&f.home, 1)).unwrap();
+    }
+
+    #[test]
+    fn history_payload_accounting_counts_shared_blobs_once_for_prune() {
+        let f = Fixture::new("codex");
+        let main = f.provider_home.join(&f.main);
+        let mut data = vec![b'a'; CHUNK * 2 + 23];
+        data[CHUNK] = b'b';
+        fs::write(&main, &data).unwrap();
+        f.capture(true).unwrap();
+        let first =
+            list_revisions(&f.home, 1, "test-session", 0, 10, 16000).unwrap()["latest_revision"]
+                .as_i64()
+                .unwrap();
+        data[10] = b'x';
+        fs::write(&main, &data).unwrap();
+        f.capture(true).unwrap();
+        let second =
+            list_revisions(&f.home, 1, "test-session", 0, 10, 16000).unwrap()["latest_revision"]
+                .as_i64()
+                .unwrap();
+        data[CHUNK + 10] = b'y';
+        fs::write(&main, &data).unwrap();
+        f.capture(true).unwrap();
+        let store = path(&f.home, 1);
+        let db = db_at(&store, false).unwrap();
+        let total: i64 = db
+            .query_row(
+                "SELECT coalesce(sum(length(data)),0) FROM history_blobs",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let released: i64 = db
+            .query_row(
+                "SELECT length(h.data) FROM history_blobs h JOIN revision_chunks c
+            ON c.hash=h.hash AND c.size=h.size WHERE c.revision=? AND c.seq=0 LIMIT 1",
+                [first],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let session = list(&f.home, 1, 0, 10, 16000).unwrap();
+        assert_eq!(session["items"][0]["retained_history_payload_bytes"], total);
+        let preview = cleanup_revisions(&f.home, 1, "test-session", first, None, false).unwrap();
+        assert_eq!(preview["releasable_payload_bytes"], released);
+        cleanup_revisions(
+            &f.home,
+            1,
+            "test-session",
+            first,
+            preview["preview_token"].as_str(),
+            true,
+        )
+        .unwrap();
+        assert_eq!(
+            list(&f.home, 1, 0, 10, 16000).unwrap()["items"][0]["retained_history_payload_bytes"],
+            total - released
+        );
+        assert!(
+            recover_revision(
+                &f.home,
+                1,
+                "test-session",
+                second,
+                &f.tmp.0.join("still-retained")
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn prune_preview_keeps_payload_shared_with_another_session() {
+        let f = Fixture::new("codex");
+        let second_main = "sessions/2026/01/02/rollout-2026-01-02T12-00-00-test-session2.jsonl";
+        let source2 = Source {
+            root: File::open(&f.provider_home).unwrap(),
+            provider: "codex",
+            session: "test-session2",
+            main: second_main,
+            project: "/example",
+        };
+        let mut original = vec![b'a'; CHUNK + 17];
+        original[0] = b'z';
+        let mut revised = original.clone();
+        revised[0] = b'x';
+        let first_path = f.provider_home.join(&f.main);
+        let second_path = f.provider_home.join(second_main);
+        fs::write(&first_path, &original).unwrap();
+        f.capture(true).unwrap();
+        let first_revision =
+            list_revisions(&f.home, 1, "test-session", 0, 10, 16000).unwrap()["latest_revision"]
+                .as_i64()
+                .unwrap();
+        fs::write(&first_path, &revised).unwrap();
+        f.capture(true).unwrap();
+        fs::write(&second_path, &original).unwrap();
+        capture(&path(&f.home, 1), &source2, true).unwrap();
+        let second_revision =
+            list_revisions(&f.home, 1, "test-session2", 0, 10, 16000).unwrap()["latest_revision"]
+                .as_i64()
+                .unwrap();
+        fs::write(&second_path, &revised).unwrap();
+        capture(&path(&f.home, 1), &source2, true).unwrap();
+        let db = db_at(&path(&f.home, 1), false).unwrap();
+        let bytes: u64 = db
+            .query_row(
+                "SELECT coalesce(sum(length(data)),0) FROM history_blobs",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(bytes > 0);
+        let listed = list(&f.home, 1, 0, 10, 16000).unwrap();
+        assert_eq!(listed["items"][0]["retained_history_payload_bytes"], bytes);
+        assert_eq!(listed["items"][1]["retained_history_payload_bytes"], bytes);
+        let first_preview =
+            cleanup_revisions(&f.home, 1, "test-session", first_revision, None, false).unwrap();
+        assert_eq!(first_preview["releasable_payload_bytes"], 0);
+        cleanup_revisions(
+            &f.home,
+            1,
+            "test-session",
+            first_revision,
+            first_preview["preview_token"].as_str(),
+            true,
+        )
+        .unwrap();
+        let second_preview =
+            cleanup_revisions(&f.home, 1, "test-session2", second_revision, None, false).unwrap();
+        assert_eq!(second_preview["releasable_payload_bytes"], bytes);
+    }
+
+    #[test]
+    fn legacy_native_listing_reports_zero_retained_payload_before_migration() {
+        let f = Fixture::new("codex");
+        let store = path(&f.home, 1);
+        let db = Connection::open(&store).unwrap();
+        db.execute_batch(SCHEMA).unwrap();
+        let data = b"synthetic legacy transcript";
+        let hash = digest(&SHA256, data);
+        let mut sig = Context::new(&SHA256);
+        sig.update(hash.as_ref());
+        let compressed = crate::compression::compress(data, 3).unwrap();
+        db.execute(
+            "INSERT INTO sessions(id,session,provider,project,version,transcript,captured,complete)
+            VALUES(1,'test-session','codex','/example',NULL,?,1,1)",
+            [&f.main],
+        )
+        .unwrap();
+        db.execute("INSERT INTO files(session,path,size,dev,ino,modified,nanos,changed,changed_nanos,signature)
+            VALUES(1,?,?,0,0,0,0,0,0,?)",params![f.main,data.len(),sig.finish().as_ref()]).unwrap();
+        db.execute(
+            "INSERT INTO chunks(session,path,seq,size,hash,data) VALUES(1,?,0,?,?,?)",
+            params![f.main, data.len(), hash.as_ref(), compressed],
+        )
+        .unwrap();
+        drop(db);
+        assert_eq!(
+            list(&f.home, 1, 0, 10, 16000).unwrap()["items"][0]["retained_history_payload_bytes"],
+            0
+        );
+        validate_snapshot(&store).unwrap();
+        let out = f.tmp.0.join("legacy");
+        recover_revision(&f.home, 1, "test-session", 0, &out).unwrap();
+        assert_eq!(fs::read(out.join(&f.main)).unwrap(), data);
     }
 }

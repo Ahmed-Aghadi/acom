@@ -322,19 +322,21 @@ pub(super) fn finalize(
         return Ok(None);
     }
     let old_id = plan.old_revision;
-    let revision = if plan.rewrite || old_id.is_none() {
-        sql(db.execute(
-            "INSERT INTO revisions(session,captured,complete) VALUES(?,?,?)",
-            params![session, now, finished],
-        ))?;
-        db.last_insert_rowid()
-    } else {
-        let id = old_id.unwrap();
-        sql(db.execute(
-            "UPDATE revisions SET captured=?,complete=? WHERE id=?",
-            params![now, finished, id],
-        ))?;
-        id
+    let revision = match (plan.rewrite, old_id) {
+        (false, Some(id)) => {
+            sql(db.execute(
+                "UPDATE revisions SET captured=?,complete=? WHERE id=?",
+                params![now, finished, id],
+            ))?;
+            id
+        }
+        _ => {
+            sql(db.execute(
+                "INSERT INTO revisions(session,captured,complete) VALUES(?,?,?)",
+                params![session, now, finished],
+            ))?;
+            db.last_insert_rowid()
+        }
     };
     if let Some((old_at, old_complete)) = plan.prior {
         for d in &plan.deltas {
@@ -347,12 +349,13 @@ pub(super) fn finalize(
                         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                     )
                     .optional())?;
-                if let Some((id, kind, size)) = previous {
-                    if matches!(kind.as_str(), "append" | "added") && size == d.old {
-                        sql(db.execute("UPDATE native_changes SET new_bytes=?,after_captured_at=?,after_complete=? WHERE id=?",
-                            params![d.new,now,finished,id]))?;
-                        continue;
-                    }
+                if let Some((id, kind, size)) = previous
+                    && matches!(kind.as_str(), "append" | "added")
+                    && size == d.old
+                {
+                    sql(db.execute("UPDATE native_changes SET new_bytes=?,after_captured_at=?,after_complete=? WHERE id=?",
+                        params![d.new,now,finished,id]))?;
+                    continue;
                 }
             }
             sql(db.execute("INSERT INTO native_changes(session,before_revision,revision,path,kind,first_difference,old_bytes,new_bytes,before_captured_at,after_captured_at,before_complete,after_complete)
@@ -623,7 +626,11 @@ pub(super) fn materialize_selected(
     selected: i64,
     root: Option<&Path>,
 ) -> io::Result<(usize, u64)> {
-    let latest = current_revision(db, m.id)?;
+    let latest = if sql(db.table_exists(None, "revisions"))? {
+        current_revision(db, m.id)?
+    } else {
+        None
+    };
     if selected == 0 || latest == Some(selected) {
         return materialize(db, m, root);
     }
@@ -765,13 +772,12 @@ fn window(
     selected: i64,
     latest: i64,
     path: &str,
-    start: u64,
-    count: usize,
+    range: std::ops::Range<u64>,
     size: u64,
 ) -> io::Result<Vec<u8>> {
-    let mut result = Vec::with_capacity(count);
-    let mut pos = start;
-    let end = start.saturating_add(count as u64).min(size);
+    let mut result = Vec::with_capacity((range.end - range.start) as usize);
+    let mut pos = range.start;
+    let end = range.end.min(size);
     while pos < end {
         let seq = pos / CHUNK as u64;
         let chunk = selected_chunk(db, sid, selected, latest, path, seq)?;
@@ -839,10 +845,11 @@ pub fn compare_window(
     let (old_at, _) = revision_info(&db, sid, previous)?;
     let (new_at, _) = revision_info(&db, sid, selected)?;
     let start = offset.saturating_sub(before as u64);
-    let old_data = window(&db, sid, previous, latest, path, start, before + after, old)
-        .map_err(crate::archive::io)?;
-    let new_data = window(&db, sid, selected, latest, path, start, before + after, new)
-        .map_err(crate::archive::io)?;
+    let range = start..start.saturating_add((before + after) as u64);
+    let old_data =
+        window(&db, sid, previous, latest, path, range.clone(), old).map_err(crate::archive::io)?;
+    let new_data =
+        window(&db, sid, selected, latest, path, range, new).map_err(crate::archive::io)?;
     Ok(
         json!({"before_revision":previous,"revision":selected,"path":path,
         "first_difference":offset,"old_bytes":old,"new_bytes":new,
@@ -881,9 +888,19 @@ fn preview(db: &Connection, sid: i64, through: i64) -> R<Value> {
         params![sid, through],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
+    let releasable_payload_bytes: u64 = db.query_row(
+        "SELECT coalesce(sum(length(h.data)),0) FROM history_blobs h
+         WHERE EXISTS (SELECT 1 FROM revision_chunks c JOIN revisions r ON r.id=c.revision
+             WHERE r.session=?1 AND r.id<=?2 AND c.hash=h.hash AND c.size=h.size)
+         AND NOT EXISTS (SELECT 1 FROM revision_chunks c JOIN revisions r ON r.id=c.revision
+             WHERE (r.session<>?1 OR r.id>?2) AND c.hash=h.hash AND c.size=h.size)",
+        params![sid, through],
+        |r| r.get(0),
+    )?;
     Ok(json!({"through":through,"latest_revision":latest,
         "preview_token":format!("{latest}:{generation}"),
-        "versions":versions,"bytes":bytes}))
+        "versions":versions,"bytes":bytes,
+        "releasable_payload_bytes":releasable_payload_bytes}))
 }
 
 pub fn cleanup_revisions(
