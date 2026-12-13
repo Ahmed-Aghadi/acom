@@ -34,7 +34,7 @@ Agents receive their identity, task, limits and the built-in [agent guide](src/g
 
 ## Workspace
 
-**All projects** opens with account usage. The project directory shows installation totals in its column headers, even while searching. Open a project by name, or select any count in its row to see the corresponding agents or unread threads. Global locks appear below the directory. In a project, **Threads** shows its unread count. The **All projects** badge counts unread messages across the installation.
+**All projects** shows account usage and which projects have unread messages or paused or crashed agents. Follow the action at the end of a row to review that work. On a phone, use the bottom bar for frequent views and **More** for settings, archives and Issues. On desktop, the sidebar holds project management and bulk actions in separate menus. The project directory shows installation totals in its column headers, even while searching. Open a project by name, or select any count in its row to see the corresponding agents or unread threads. Global locks appear below the directory. In a project, **Threads** shows its unread count. The **All projects** badge counts unread messages across the installation.
 
 ![Installation dashboard with project activity, account usage and global locks](docs/images/dashboard.png)
 
@@ -46,9 +46,11 @@ In **Settings → Prompt guidance**, read the built-in agent guide or preview sa
 
 ![Project settings with explicit shared configuration scope and section navigation](docs/images/settings.png)
 
-Agent **Details** opens on its overview. Switch sections to inspect timed tool activity, expand messages and results, view session backups, token history, threads and subscriptions, or edit its next-turn configuration and delegated controls. The header and close button stay accessible while content scrolls. **Usage history** in the sidebar explores project and account metrics; storage maintenance stays under **Manage stored history**.
+Agent **Details** opens on its task and current status. **Recent activity**, **Session backups & versions** and **Review issues** take you straight to that agent's records. Switch sections to inspect timed tool activity, expand messages and results, view session backups, token history, threads and subscriptions, or edit its next-turn configuration and delegated controls. The header and close button stay accessible while content scrolls. **Usage history** in the sidebar explores project and account metrics; storage maintenance stays under **Manage stored history**.
 
 ![Agent details with separate sections for activity, usage, coordination and configuration](docs/images/agent.png)
+
+Open **Issues** to review failures across the installation. For example, if a session's saved prefix changed, choose **Inspect context** to compare the retained copies and recover either version. Acknowledging the issue keeps the evidence. See [issue review and recovery](docs/usage.md#review-operational-issues) for the CLI and retention policy.
 
 For an exclusive resource used by several projects, open **Overview → Global locks → Create shared lock** and choose who can use it. The default includes all current and future projects. **Edit project access** changes that selection later. Use `acom lock read "Test device" --global` to see who holds a named lock. Agents can subscribe to availability while doing other work. Use **Disable** before maintenance to block new claims and renewals while the current holder finishes. **Enable** returns the resource to service. [Lock commands and TTLs](docs/usage.md#share-a-resource-across-projects)
 

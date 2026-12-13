@@ -77,6 +77,7 @@ cargo test --locked --offline -p tiny_http --lib
 cargo clippy --all-targets -- -D warnings
 cargo fmt --check
 cargo build && node --test tests/server.cjs tests/pagination.cjs tests/thread-access.cjs tests/wait-watch.cjs tests/subscriptions.cjs
+node --test tests/backup-revisions.cjs
 node --test tests/storage.cjs tests/http-boundaries.cjs tests/process-cleanup.cjs
 node --test tests/failure-reporting.cjs
 node --test tests/token-usage.cjs
@@ -87,6 +88,8 @@ node --test tests/docs.cjs
 cargo audit
 ```
 
+Use `benchmark_warm_overview` to time 100 unchanged polls against two synthetic projects containing 1,000 agents and 2,000 messages together. The timer excludes setup and the first load. `benchmark_native_revision_space` compares logical bytes, compressed payloads and the SQLite allocation after append, rewrite and truncation. Use the same profile, storage and fixture sizes when comparing revisions.
+
 Run the synthetic benchmarks separately with `cargo test --locked --offline -- --ignored --test-threads=1 --nocapture` in an isolated build. `benchmark_permissions_shared_ancestry` reads a helper's 256 issued grants 50 times and verifies the reported owner source. `benchmark_bounded_page_size_accounting` compares how many bytes the two sizing methods serialize for the same metrics page. Timings depend on the build profile and machine.
 
 Browser tests for the UI (optional; no model turns or provider login):
@@ -95,7 +98,9 @@ Browser tests for the UI (optional; no model turns or provider login):
 npm install --no-save --package-lock=false playwright
 npx playwright install chromium
 node --test tests/ui.cjs tests/dashboard.cjs
-node --test tests/charts.cjs tests/project-data.cjs
+node --test tests/charts.cjs tests/project-data.cjs tests/permission-options.cjs
+node --test tests/backup-history.cjs tests/issues-ui.cjs
+ACOM_BROWSER_TEST=1 node --test tests/controls.cjs tests/subscriptions.cjs
 ACOM_BROWSER_TEST=1 node --test tests/server.cjs
 ACOM_BROWSER_TEST=1 node --test tests/search.cjs
 ```
@@ -104,7 +109,7 @@ With Playwright WebKit available, use `ACOM_UI_BROWSER=webkit` to exercise the s
 
 ```sh
 ACOM_UI_BROWSER=webkit node --test tests/charts.cjs
-ACOM_UI_BROWSER=webkit node --test --test-name-pattern='workspace design has readable|phone navigation|phone agent view|opening Usage before|usage range drafts' tests/ui.cjs
+ACOM_UI_BROWSER=webkit node --test --test-name-pattern='installation Issues|agent details prioritize task|workspace design has readable|phone navigation|phone agent view|opening Usage before|usage range drafts' tests/ui.cjs
 ```
 
 For the real-server browser dashboard, project setup, settings and filter flows:

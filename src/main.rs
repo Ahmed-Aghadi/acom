@@ -208,6 +208,10 @@ User commands (they act on the project the current folder is in):
   global-settings read / global-settings set --file FILE
                                           Installation usage_poll_secs and metrics_sample_secs
   usage-check claude|codex                Request a provider refresh (does not wait for new usage)
+  issues list [--state open|acknowledged|resolved|all] [--agent-id ID] / issues read ID
+                                          Across this installation. Specify --project UUID to filter by agent
+  issues acknowledge ID --version V / issues reopen ID --version V
+                                          Review the current issue version without removing evidence
   storage read [--all-projects] / storage cleanup logs|native [--confirm] [--permanent]
   check-activity PATH / export-output FILE   Offline parser report / captured stdout
   storage backups AGENT / storage revisions|changes AGENT SESSION [--after ID]

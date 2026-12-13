@@ -154,6 +154,24 @@ acom metrics --global samples --entity account:claude:five_hour --metric usage_p
 
 `metrics maintain clear|downsample --selection-file FILE` previews history changes. Add `--confirm` to apply, and `--resolution-secs N` for downsampling. Selection files contain `{series:[{entity,metric,kind}],from,to}`, with `kind` from `metrics series` and Unix seconds for the inclusive/exclusive range. No automatic cleanup is enabled. `metrics reset --confirm` is only for an unavailable store and preserves its files in history-trash. Add `metrics --global ...` for account history; it cannot be combined with `--project`.
 
+## Review operational issues
+
+Open **Issues** in the sidebar or under **More** on a phone. The badge counts open issues across the installation. Use **Agent Details → Review issues** to start with the project and agent selected. Agent numbers are local to a project. Use **Clear** to see the installation again.
+
+Select an issue for its impact, first and last observation, repeat count and latest evidence. **Inspect context** opens the affected agent when available. A skipped stretch of native output can make usage incomplete. A verified change to saved content is a separate error with [backup evidence](#recover-a-provider-conversation). A change tells you which bytes differed, without identifying who changed them or why.
+
+```sh
+acom issues list
+acom --project UUID issues list --agent-id ID --state all
+acom issues read ID
+acom issues acknowledge ID --version VERSION
+acom issues reopen ID --version VERSION
+```
+
+Use the current version from **read** for each action. Refresh after a conflict. Acknowledged issues stay in history and continue to count repeats. **Reopen** returns one to Open. A successful retry can mark a failure resolved when acom can confirm recovery. Acknowledgement never retries an operation, deletes a backup or marks a failure fixed.
+
+The local journal includes project, agent, validated session identifiers where available and a small set of operational facts. It excludes transcript excerpts. The journal persists across restarts and project removal, stays outside project exports and has no automatic expiry. A link can outlive its project or retained version. If recording an issue fails, check server diagnostics. A backup may be present even if an issue was never written.
+
 ## Dashboard and controls
 
 The server home page opens **All projects**. Search by project name or folder path. Rows on a wide screen become cards on a phone. Each column header shows its installation-wide total, including projects outside the search results. The agent total includes every lifecycle state. Select a project name to open Overview. Every count in a project row is a link, including zero. **Agents** opens all its agents, and a state count opens that filter. **Unread** counts messages for you and opens the project’s unread threads. **Account usage** shows shared provider readings above the directory. Below it, **Global locks** lists shared locks, including project-restricted locks. It shows up to five at first. Choose **Load more global locks** to see more. Manage a lock from an eligible project’s Overview.
@@ -162,7 +180,7 @@ The project Overview shows agent counts for **All**, **Active**, **Working**, **
 
 On a limit-paused agent, choose **Keep paused** or run `acom keep-paused ID` to hold it through usage recovery. Queued work waits for an explicit resume. **Resume project** and **Resume all** also include manually paused agents.
 
-**Pause project**, **Resume project** and **Resume restart-paused** affect only the selected project. Global equivalents are under **All-project actions**. Counts show eligible agents, not search results: Pause includes working, idle and done agents; Resume includes all paused agents; restart-resume includes only restart-paused agents. Controls disable at zero, while checking counts or during a bulk action. Confirmations name the scope; switching projects does not retarget an action already started. CLI `pause-all`, `resume-all` and `resume-restart` default to all projects; use `--current-project` or the global `--project UUID` option to restrict them.
+Open **Project actions** to pause or resume agents in the selected project, including the option to resume only restart-paused agents. Global equivalents are under **All-project actions**. Counts show eligible agents, not search results: Pause includes working, idle and done agents; Resume includes all paused agents; restart-resume includes only restart-paused agents. Controls disable at zero, while checking counts or during a bulk action. Confirmations name the scope; switching projects does not retarget an action already started. CLI `pause-all`, `resume-all` and `resume-restart` default to all projects; use `--current-project` or the global `--project UUID` option to restrict them.
 
 Bulk results show completed agent IDs and individual errors. A failure does not stop later eligible agents in the same project; inspect the current state and retry only the incomplete work.
 
@@ -170,7 +188,7 @@ Manual Pause, Resume/Retry, Close, Reopen and project/global lifecycle actions a
 
 The overview summary shows active agents and agents needing attention out of all project agents, held locks out of all project locks, and the number of unread messages in threads you belong to. These totals include results beyond the loaded pages. Hover over a summary count to read its details, or click or tap to keep the text open for copying. **Load more agents** loads one page. **Load all agents** (or **Load all matches** when filtered) fetches the remaining pages for that view. **Stop loading** keeps the list you had before the request. Collapse the Agents panel to reach **Project locks** and **Global locks**.
 
-On phones, **Agent view** combines the Overview categories and their counts in one selector. Open the sidebar to switch pages. Tap outside it or press Escape to return to your place.
+On phones, **Agent view** combines the Overview categories and their counts in one selector. The bottom bar leads to All projects, Overview, Threads and Usage. Open **More** for the full sidebar. A conversation on a short screen hides the bar until you go back. Tap outside it or press Escape to return to your place.
 
 Project settings have keyboard-accessible section tabs and a persistent save-state indicator. Application settings and Storage & archives are separate destinations. Use the theme toggle for a quick switch. Choose **Application settings → Browser preferences → Theme → Follow system** to follow your device again. **Restore defaults** immediately resets the three browser preferences to the system theme, automatic message layout and enabled agent-action confirmations. In **Server settings**, **Use defaults** fills in the standard intervals for review. **Save server settings** applies them installation-wide. **Discard changes** reloads the saved values. A stale server settings save keeps your draft and reports the conflict. On phones the project configuration Save button stays visible while changes are pending.
 
@@ -241,6 +259,8 @@ Run `acom --help` for the user and agent commands. Agents get `ACOM_ID` and `ACO
 Launch briefings include identity, project folder, task, model/effort, limits and finishing rule; custom guidance supplements rather than replaces them.
 
 By default, `acom done` closes the agent. Messages wait until you reopen it or a peer uses its delegated **Reopen** permission for that agent. Its next turn resumes the existing session when available. Settings can make it `done` instead, so new messages delivered while it's a current member can wake it; live active-only threads remove done agents. Agents are told which rule applies. `acom launch --task "..." --done` finishes the caller according to that rule and launches another agent in one step, so it fits even when the active-agent limit is full; it does not make the caller terminally replaced. If a message should wake a done agent but there's no room under the limits, the wake waits in line and happens when there's room.
+
+A first launch has a durable startup record as soon as the agent identity is saved. If startup is interrupted, **First launch pending** can appear until acom records the failure. A saved first-launch failure appears as a crash and follows the configured recovery rules. Check that agent before launching another one.
 
 ## Finding agents
 

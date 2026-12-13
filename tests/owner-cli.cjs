@@ -279,6 +279,10 @@ test('user guide, API reference and command help work offline without creating s
 });
 
 test('the issues directory is owner-only, validates scope and keeps empty reads cheap',()=>fixture(async({api,cli,ok,project,base})=>{
+  const help=await cli(['--help']);
+  assert.equal(help.code,0);
+  assert.match(help.stdout,/\bissues list\b/);
+  assert.match(help.stdout,/\bissues acknowledge\b.*--version/);
   const all=await ok(['issues','list']);
   assert.deepEqual(all.items,[]);
   assert.deepEqual(all.counts,{open:0,acknowledged:0,resolved:0,all:0});
