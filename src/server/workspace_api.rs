@@ -1707,7 +1707,7 @@ mod tests {
         let [first, second] = [&f.ids[0], &f.ids[1]];
         let path = format!("/p/{first}/prompt-rules");
         let read = f.request("GET", &path, "", json!({})).unwrap();
-        let rules = json!([{"occasion":"wake","text":"Scoped text","audience":{"type":"agents","ids":[1]}}]);
+        let rules = json!([{"occasions":["wake"],"text":"Scoped text","audience":{"type":"agents","ids":[1]}}]);
         let put = |body| f.request("PUT", &path, "", body);
         assert_eq!(
             put(json!({"rules":rules,"version":read["version"]})).unwrap()["saved"],
@@ -1780,8 +1780,7 @@ mod tests {
         assert_eq!(split["truncated"], true);
         assert_eq!(st.lock().db.total_changes(), before);
         let latest = f.request("GET", &path, "", json!({})).unwrap();
-        let compact =
-            json!([{"occasion":"compact","text":"marker","audience":{"type":"agents","ids":[1]}}]);
+        let compact = json!([{"occasions":["compact"],"text":"marker","audience":{"type":"agents","ids":[1]}}]);
         put(json!({"rules":compact,"version":latest["version"]})).unwrap();
         {
             let guard = st.lock();

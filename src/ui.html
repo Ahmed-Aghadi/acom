@@ -1059,7 +1059,7 @@
     <h2 id="prompt-rules-title">Project guidance rules</h2><p class="meta">These rules stay with this project when you change configurations. Group instructions use the agent’s current group. A selected agent’s permanent replacements inherit the selection.</p>
     <div id="prompt-rule-list"></div><button type="button" id="prompt-rule-new" class="small">Add rule</button>
     <form id="prompt-rule-form" hidden><div class="form-grid">
-      <label>Occasion<select name="occasion"></select></label>
+      <fieldset class="wide"><legend>Apply on</legend><div class="actions" id="rule-occasions"></div></fieldset>
       <label>Applies to<select name="scope"><option value="group">Group</option><option value="agents">Selected agents</option></select></label>
       <label class="wide" data-rule-group>Group name<input name="group" list="guidance-groups" autocomplete="off"></label><datalist id="guidance-groups"></datalist>
       <label class="wide" data-rule-ids hidden>Selected agent IDs<input name="ids" placeholder="e.g. 2, 7" aria-describedby="prompt-target-help"><span id="prompt-target-help">Separate IDs with commas. Remove the original ID to remove its replacement chain.</span></label>
@@ -4352,7 +4352,15 @@
 
     const ruleDialog=$('#prompt-rules-dialog'), ruleForm=$('#prompt-rule-form'), previewDialog=$('#prompt-preview-dialog');
     const promptOptions=Object.entries(promptOccasions).map(([key,title])=>`<option value="${key}">${title}</option>`).join('');
-    for(const element of [ruleForm.elements.occasion,$('#prompt-preview-form').elements.occasion]) element.innerHTML=promptOptions;
+    $('#prompt-preview-form').elements.occasion.innerHTML=promptOptions;
+    function occasionPicker(root){
+      root.innerHTML='<label class="inline-check"><input type="checkbox" data-always> Always</label>'+Object.entries(promptOccasions).map(([value,title])=>`<label class="inline-check"><input type="checkbox" name="occasions" value="${value}"> ${title}</label>`).join('');
+      const all=$('[data-always]',root), boxes=[...root.querySelectorAll('[name=occasions]')];
+      function sync(){all.checked=boxes.every(box=>box.checked);all.indeterminate=!all.checked&&boxes.some(box=>box.checked);}
+      root.onchange=event=>{if(event.target===all)boxes.forEach(box=>box.checked=all.checked);sync();};
+      return values=>{boxes.forEach(box=>box.checked=values.includes(box.value));sync();};
+    }
+    const setRuleOccasions=occasionPicker($('#rule-occasions'));
     let ruleEditor=null, previewRequest=0;
     function currentGuidance(dialog,project,session){
       return dialog.open && dialog._session===session && state.selectedProject===project;
@@ -4383,7 +4391,7 @@
     }
     function showPromptRules(){
       const {rules,successors}=ruleEditor.value;
-      $('#prompt-rule-list').innerHTML=rules.map((rule,i)=>`<div class="actions"><strong>${esc(promptOccasions[rule.occasion])}</strong><span>${esc(audienceLabel(rule,successors))}</span><button type="button" class="small" data-edit-rule="${i}">Edit</button><button type="button" class="small" data-delete-rule="${i}">Remove</button></div>`).join('') || '<p class="meta">No group or selected-agent guidance.</p>';
+      $('#prompt-rule-list').innerHTML=rules.map((rule,i)=>`<div class="actions"><strong>${esc(rule.occasions.map(key=>promptOccasions[key]).join(' · '))}</strong><span>${esc(audienceLabel(rule,successors))}</span><button type="button" class="small" data-edit-rule="${i}">Edit</button><button type="button" class="small" data-delete-rule="${i}">Remove</button></div>`).join('') || '<p class="meta">No group or selected-agent guidance.</p>';
       ruleForm.hidden=true;
       $('#prompt-rule-new').disabled=false;
     }
@@ -4426,7 +4434,7 @@
       const rule=ruleEditor.value.rules[index];
       ruleEditor.index=index;++ruleSearchGeneration;clearTimeout(ruleSearchTimer);
       ruleForm.reset();$('[data-rule-picker]',ruleForm).open=false;
-      ruleForm.elements.occasion.value=rule?.occasion||'launch';
+      setRuleOccasions(rule?.occasions||['launch']);
       ruleForm.elements.scope.value=rule?.audience.type||'group';
       ruleForm.elements.group.value=rule?.audience.name||'';
       ruleForm.elements.ids.value=rule?.audience.ids?.join(', ')||'';
@@ -4434,7 +4442,7 @@
       const agents=state.agents.filter(a=>a.project===state.selectedProject);
       ruleForm.elements.choose.innerHTML='<option value="">Choose a loaded agent, or enter IDs above</option>'+agents.map(a=>`<option value="${Number(a.id)}">#${Number(a.id)} ${esc(a.name||'')}</option>`).join('');
       $('#guidance-groups').innerHTML=[...new Set(agents.map(a=>a.group).filter(Boolean))].map(group=>`<option value="${esc(group)}"></option>`).join('');
-      ruleForm.hidden=false;showAudience();ruleForm.elements.occasion.focus();
+      ruleForm.hidden=false;showAudience();$('#rule-occasions input').focus();
     }
     async function savePromptRules(rules){
       const editor=ruleEditor,current=()=>editor===ruleEditor&&currentGuidance(ruleDialog,editor.project,editor.session);
@@ -4475,7 +4483,9 @@
       }
       const audience=scope==='group'?{type:'group',name:ruleForm.elements.group.value}:{type:'agents',ids:ids.map(Number)};
       const rules=ruleEditor.value.rules.slice();
-      rules[ruleEditor.index]={occasion:ruleForm.elements.occasion.value,audience,text:ruleForm.elements.text.value};
+      const occasions=new FormData(ruleForm).getAll('occasions');
+      if(!occasions.length){$('#prompt-rule-status').textContent='Choose at least one occasion.';return;}
+      rules[ruleEditor.index]={occasions,audience,text:ruleForm.elements.text.value};
       savePromptRules(rules);
     });
     $('#prompt-rule-new').addEventListener('click',()=>editPromptRule(ruleEditor.value.rules.length));

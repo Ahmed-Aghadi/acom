@@ -12627,6 +12627,44 @@ mod tests {
     }
 
     #[test]
+    fn shared_guidance_applies_once_on_a_fresh_resume() {
+        let app = app_with_two_projects();
+        let version = app.prompt_rules(1).unwrap();
+        let apply = |values: Value| {
+            app.set_prompt_rules(1,version["version"].as_str().unwrap(),serde_json::from_value(json!([{"occasions":values,"audience":{"type":"agents","ids":[1]},"text":"shared instruction"}])).unwrap())
+        };
+        assert!(apply(json!([])).is_err());
+        assert!(apply(json!(["resume", "resume"])).is_err());
+        apply(json!(["launch", "wake", "resume", "compact"])).unwrap();
+        let st = app.lock();
+        let launch = app.briefing(&st, 1).unwrap();
+        for event in [Occasion::Wake, Occasion::Resume] {
+            let extra = guidance::compose(&st, 1, event, String::new()).unwrap();
+            assert_eq!(
+                format!("{launch}{extra}")
+                    .matches("shared instruction")
+                    .count(),
+                1
+            );
+        }
+        st.db
+            .execute(
+                "UPDATE agents SET session_started=1,session_id='existing' WHERE id=1",
+                [],
+            )
+            .unwrap();
+        for event in [Occasion::Wake, Occasion::Resume, Occasion::Compact] {
+            assert_eq!(
+                guidance::compose(&st, 1, event, String::new())
+                    .unwrap()
+                    .matches("shared instruction")
+                    .count(),
+                1
+            );
+        }
+    }
+
+    #[test]
     fn scoped_guidance_tracks_current_group_and_true_replacement_lineage() {
         let app = app_with_two_projects();
         let pid = 1;
@@ -12639,7 +12677,7 @@ mod tests {
         }
         let empty = app.prompt_rules(pid).unwrap();
         let version = empty["version"].as_str().unwrap();
-        let rule = |audience: Value, text: &str| json!({"audience":audience,"text":text,"occasion":"compact"});
+        let rule = |audience: Value, text: &str| json!({"audience":audience,"text":text,"occasions":["compact"]});
         let rules = json!([
             rule(json!({"type":"agents","ids":[1,4]}), "one selected rule"),
             rule(json!({"type":"group","name":"team"}), "group rule")
@@ -12706,7 +12744,7 @@ mod tests {
         let app = app_with_two_projects();
         let group = |name: &str| json!({"type":"group","name":name});
         let selected = |ids: &[i64]| json!({"type":"agents","ids":ids});
-        let rule = |audience: Value, size| json!({"audience":audience,"text":"x".repeat(size),"occasion":"compact"});
+        let rule = |audience: Value, size| json!({"audience":audience,"text":"x".repeat(size),"occasions":["compact"]});
         {
             let st = app.lock();
             st.db.execute_batch("INSERT INTO agents(id,project,name,task,harness,model,effort,state,launched_by,launched_at) VALUES(3,1,'B','t','codex','m','e','idle',0,0),(4,1,'A2','t','codex','m','e','idle',0,0);").unwrap();

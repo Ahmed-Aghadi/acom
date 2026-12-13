@@ -43,7 +43,7 @@ pub enum Audience {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PromptRule {
-    occasion: Occasion,
+    occasions: Vec<Occasion>,
     audience: Audience,
     text: String,
 }
@@ -63,6 +63,19 @@ fn decode(data: &str) -> R<Vec<PromptRule>> {
     serde_json::from_str(data).map_err(|e| bad(format!("invalid prompt rules: {e}")))
 }
 
+pub(super) fn validate_occasions(values: &[Occasion]) -> R<()> {
+    if values.is_empty()
+        || values.len() > 4
+        || values
+            .iter()
+            .enumerate()
+            .any(|(i, v)| values[..i].contains(v))
+    {
+        return Err(bad("choose one or more distinct guidance occasions"));
+    }
+    Ok(())
+}
+
 fn validate(db: &Connection, project: i64, rules: &[PromptRule]) -> R<String> {
     let data = serde_json::to_string(rules).map_err(|e| bad(e.to_string()))?;
     if rules.len() > 128 || data.len() > 524288 {
@@ -75,7 +88,8 @@ fn validate(db: &Connection, project: i64, rules: &[PromptRule]) -> R<String> {
         if r.text.trim().is_empty() || r.text.len() > 20000 {
             return Err(bad("each guidance rule needs 1–20000 bytes of text"));
         }
-        let size = if r.occasion == Occasion::Compact {
+        validate_occasions(&r.occasions)?;
+        let size = if r.occasions.contains(&Occasion::Compact) {
             r.text.len() + 2
         } else {
             0
@@ -148,7 +162,13 @@ struct Addition {
     text: String,
 }
 
-fn additions(st: &St, project: i64, agent: Option<&Agent>, occasion: Occasion) -> R<Vec<Addition>> {
+fn additions(
+    st: &St,
+    project: i64,
+    agent: Option<&Agent>,
+    occasion: Occasion,
+    alongside_launch: bool,
+) -> R<Vec<Addition>> {
     let settings = st.settings_for(Some(project));
     let mut result = vec![Addition {
         source: "Configuration".into(),
@@ -159,11 +179,10 @@ fn additions(st: &St, project: i64, agent: Option<&Agent>, occasion: Occasion) -
         if !rules.is_empty() {
             let ancestors = lineage(st, a.id)?;
             let mut selected = Vec::new();
-            for (index, r) in rules
-                .into_iter()
-                .enumerate()
-                .filter(|(_, r)| r.occasion == occasion)
-            {
+            for (index, r) in rules.into_iter().enumerate().filter(|(_, r)| {
+                r.occasions.contains(&occasion)
+                    && !(alongside_launch && r.occasions.contains(&Occasion::Launch))
+            }) {
                 match r.audience {
                     Audience::Group { name } if a.grp.as_ref() == Some(&name) => {
                         result.push(Addition {
@@ -206,9 +225,16 @@ fn with_additions(mut base: String, additions: Vec<Addition>) -> String {
 
 pub(super) fn compose(st: &St, id: i64, occasion: Occasion, base: String) -> R<String> {
     let a = st.agent(id)?;
+    // A fresh conversation gets a full launch briefing alongside its wake or resume.
+    let alongside_launch = matches!(occasion, Occasion::Resume | Occasion::Wake)
+        && st.db.query_row(
+            "SELECT session_started=0 OR session_id IS NULL FROM agents WHERE id=?1",
+            [id],
+            |r| r.get::<_, bool>(0),
+        )?;
     Ok(with_additions(
         base,
-        additions(st, a.project, Some(&a), occasion)?,
+        additions(st, a.project, Some(&a), occasion, alongside_launch)?,
     ))
 }
 
@@ -255,7 +281,7 @@ impl App {
         let a = st.agent(id)?;
         Ok(with_additions(
             launch_text(st, a.project, Some(&a))?,
-            additions(st, a.project, Some(&a), Occasion::Launch)?,
+            additions(st, a.project, Some(&a), Occasion::Launch, false)?,
         ))
     }
 
@@ -286,7 +312,7 @@ impl App {
                 "[resume time]",
             ),
         };
-        let additions = additions(&st, project, a, occasion)?;
+        let additions = additions(&st, project, a, occasion, false)?;
         let mut text = base;
         if occasion != Occasion::Compact {
             text.push_str("\n[Pending updates and current coordination summary, when present]");
@@ -352,7 +378,7 @@ pub(super) fn at_launch(st: &St, id: i64, text: String) -> R<()> {
     let project = st.agent(id)?.project;
     let mut rules = decode(&stored(&st.db, project)?)?;
     rules.push(PromptRule {
-        occasion: Occasion::Launch,
+        occasions: vec![Occasion::Launch],
         audience: Audience::Agents { ids: vec![id] },
         text,
     });

@@ -706,7 +706,7 @@ mod tests {
             INSERT INTO locks VALUES(1,'resource','Synthetic lock',1,1,1,9999999999,NULL);
             INSERT INTO agent_continuations VALUES(1,'Old continuation',NULL,0);").unwrap();
         let configured = engine.prompt_rules(1).unwrap();
-        let prompt_rules = json!([{"occasion":"wake","text":"Archived instruction","audience":{"type":"agents","ids":[1]}}]);
+        let prompt_rules = json!([{"occasions":["wake"],"text":"Archived instruction","audience":{"type":"agents","ids":[1]}}]);
         engine
             .set_prompt_rules(
                 1,

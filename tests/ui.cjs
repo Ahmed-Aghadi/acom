@@ -2538,8 +2538,8 @@ test('live threads expose escaped membership history and mark outside-membership
 
 test('project guidance previews stay read-only and conflicting selected-agent edits preserve the draft',async()=>fixture(async(page,data)=>{
   data.agents=[{id:1,project:projectId(1),name:'Worker',state:'idle'}];
-  const group={occasion:'compact',audience:{type:'group',name:'Team'},text:'A group instruction'};
-  const selected={occasion:'compact',audience:{type:'agents',ids:[1]},text:'Review this update'};
+  const group={occasions:['compact'],audience:{type:'group',name:'Team'},text:'A group instruction'};
+  const selected={occasions:['compact'],audience:{type:'agents',ids:[1]},text:'Review this update'};
   let rules=[group,selected],version=1,conflict=true;
   await page.route('**/prompt-rules*',async route=>{
     if(route.request().method()==='PUT'){

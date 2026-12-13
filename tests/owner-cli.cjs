@@ -88,7 +88,7 @@ test('startup hold can be released from one project or globally without resuming
 test('owner prompt-rule commands isolate projects, reject stale edits and preview the selected audience',()=>fixture(async({ok,cli,file,project,second})=>{
   const settings=(id,...args)=>['--project',id,'settings',...args];
   const empty=await ok(settings(project.id,'prompt-rules'));
-  const rules=[{occasion:'wake',audience:{type:'agents',ids:[1]},text:'Pick up the saved checklist.'}];
+  const rules=[{occasions:['wake'],audience:{type:'agents',ids:[1]},text:'Pick up the saved checklist.'}];
   const saved=file('rules.json',rules);
   await ok(settings(project.id,'set-prompt-rules','--file',saved,'--version',empty.version));
   assert.deepEqual((await ok(settings(second.id,'prompt-rules'))).rules,[]);
