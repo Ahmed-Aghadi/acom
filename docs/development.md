@@ -39,7 +39,7 @@ Run `cargo test page_sizes -- --ignored --nocapture` with an isolated build to c
 
 The 2 KiB setting balances short-session overhead and larger captures. In the same run 1 KiB pages used 12 KiB for a single reply and 64 KiB for 128 replies. Workloads and filesystem allocation vary. Existing stores keep their page size.
 
-Run `cargo test benchmark_repeated_guidance -- --ignored --nocapture` to compare input storage. In a 256-turn synthetic journal, recording the guide once used 160 KiB, repeating a 512-character rule used 256 KiB and repeating the entire guide used 3,348 KiB. Real sizes depend on the text and turn content. Keep the full briefing for fresh sessions and keep recurring guidance short.
+Run `cargo test benchmark_repeated_guidance -- --ignored --nocapture` to compare input storage. In a 256-turn synthetic journal, recording the guide once used 148 KiB, repeating a 512-character rule used 242 KiB and repeating the entire guide used 3,442 KiB. Real sizes depend on the text and turn content. Keep the full briefing for fresh sessions and keep recurring guidance short.
 
 Large tool payloads are indexed inside the compressed activity stream. Native recovery has independent retention and works when activity is excluded from an archive or deleted. A synthetic comparison of 2,048 paired tool records with 128 KiB frames found that replacing shared text with references saved 20% of the compressed bytes at 25% overlap and 42% at 75% overlap. Expanding a referenced result required a second frame lookup. This comparison assumes a matching native payload is already durable. Independent stores also handle stdout-only records and provider rewrites without dangling references.
 
