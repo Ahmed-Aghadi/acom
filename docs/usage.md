@@ -33,30 +33,55 @@ Settings files contain the complete settings object, not a config record or a pa
 
 `acom settings prompt-rules` returns this project's rules and edit version. Pass the edited rule array to `acom settings set-prompt-rules --file rules.json --version VERSION`. An empty array clears the rules. `acom settings prompt-preview compact --agent 7` shows what applies to that agent after compaction. Both reads accept the usual `--offset`, `--version` and `--max-bytes` options for large records.
 
-A grants file is a JSON array. For example, a coordinator allowed to close its own idle helpers could receive:
+### Assign and review permissions
+
+The owner can assign grants in **Launch → Delegated controls** or edit a worker's direct grants in **Agent Details → Configuration → Delegated controls**. Choose actions, scopes and eligible target states. A row checkbox selects all eligible states for that action. For project lock enable and disable permissions, choose individual names or project scope for current and future locks. Only the owner can enable or disable global locks.
+
+Under **Permission presets**, use **Download preset** to save a grant selection as a `.json` file. Choose your own filename and use **Load preset** to reuse it. The file is a grant array accepted by `--grants-file`. Loading it validates the selections for the current project and fills the draft. Launch or apply the draft to grant the permissions.
+
+The following `lead-grants.json` lets an agent grant its direct helpers permission to edit their own wake tags. It also lets the agent pass a narrower depth of issuing authority to another lead. Add a separate `self-wake` grant if the first agent also needs to edit its own wake rule.
 
 ```json
-[{"action":"close","scope":"launched","states":["idle"]}]
+[
+  {
+    "action": "delegate",
+    "depth": 2,
+    "grant": {
+      "action": "self-wake",
+      "scope": "self",
+      "states": ["working"],
+      "limits": {"fields": ["tags"], "tags": ["review", "ready"]}
+    }
+  }
+]
 ```
 
-Agent lifecycle actions are `pause`, `resume`, `close`, `reopen`. Scopes are `launched`, `project`, or `selected` with an `agents` array of other local IDs. States must be eligible for the action: pause accepts working/idle/done, resume paused/crashed, close working/idle/paused/done/crashed, reopen closed. Grants are never implied by this example or enabled by default.
+As owner, launch the agent with `acom launch --name "Review lead" --task "Coordinate review" --grants-file lead-grants.json`. To issue the example use permission, put the inner `grant` object in a JSON array in `helper-grants.json`. The lead can pass the file to `acom launch --grants-file helper-grants.json` with a task, or run `acom permissions issue 7 --file helper-grants.json` for its existing direct helper 7.
+
+The helper can change tags within the approved values if untagged behavior stays the same. A launcher with `initial-wake` permission can set `--preferences '{"wake":{"untagged":false}}'` at launch to keep untagged peer messages quiet when the helper later adds tags. Agents inspect their received and issued records with `acom permissions` and can withdraw a grant they issued with `acom permissions withdraw GRANT_ID`. Issuance and withdrawal deliver notices on the next eligible update.
+
+The owner can inspect any agent's direct grants, live sources and delegation records with `acom permissions ID`. To revoke the direct grants on agent 4 while preserving a dependent grant, first inspect the read-only preview.
 
 ```sh
-acom launch --name Coordinator --task "Review the project" --grants-file grants.json
-acom --json permissions 1
-acom permissions set 1 --file grants.json --version VERSION_FROM_READ
-acom permissions revoke 1 --version VERSION_FROM_READ
+acom permissions 4
+acom permissions preview 4 --if-version DIRECT_VERSION
 ```
 
-For lock permissions, use a grant such as `{"action":"lock-disable","scope":"selected","locks":["Test device"]}` or `{"action":"lock-enable","scope":"project"}`. The first allows disabling that exact project lock. The second allows enabling any current or future project lock. Only the user can enable or disable global locks.
+In `affected`, inspect each issued grant's ID, recipient and `retained` status. The preview shows which grants will be revoked and which rights remain through another source. If grant 24 is an affected grant you want to keep, review again with `--keep 24` and use that preview's returned version when applying.
 
-In the agent scopes under **Delegated controls**, each row pairs an allowed action with the states of the agent being controlled. Select the action to toggle every eligible state in that row. Set replaces the whole grant list, and revoke removes it. Both reject a stale version. Invalid launch grants roll back the new identity and related events. If worker startup fails after creation, the visible crashed agent retains its grants for recovery. Helpers cannot grant authority to themselves or their children. True replacements follow the existing inheritance rules.
+```sh
+acom permissions preview 4 --if-version DIRECT_VERSION --keep 24
+acom permissions revoke 4 --version PREVIEW_VERSION --keep 24
+acom permissions 4
+```
+
+Use `acom permissions RECIPIENT_ID` as owner to confirm the preserved grant on its recipient. To replace the direct list, preview with `--file FILE` and apply with `acom permissions set 4 --file FILE --version PREVIEW_VERSION`. Repeat any `--keep` and `--notify` flags in both commands. If the plan is stale, read and preview again. Keeping issuing authority preserves its dependent grants. In the browser, use **Review changes**, select **Keep as a direct grant** where needed, then **Apply changes**.
 
 `--file -`, `--grants-file -` and `--selection-file -` read JSON from stdin. Duplicate keys, invalid UTF-8 and input larger than 16 MiB are rejected. Supply `--task` when launch grants use stdin so the task and grants do not compete for the same input.
 
 ### Project permissions
 
-Open **Project settings → Locks & behavior → Project permissions**. Choose who receives access, then which workers or locks they can control. Preview changes before applying. Direct grants can be added, replaced in full or revoked by matching scope and states. Revoking a selected set matches that exact set of IDs. Overlapping rules remain in force. The lifecycle shortcut leaves guidance, wake and lock permissions alone.
+Open **Project settings → Locks & behavior → Project permissions**. Choose who receives access, then choose the use permissions and their scopes. Preview changes before applying. Direct grants can be added, replaced in full or revoked by matching action, scope, states and any limits. Revoking a selected set matches that exact set of IDs. Overlapping rules remain in force. To give an agent permission to issue grants, use the individual editor. Exclude agents with direct issuing authority from a bulk replacement and edit them individually.
 
 **Include future matching agents** creates a separate live rule. Agents can change their group or choose one for a helper, so a group rule can give them access without your review. Exclusions apply only to that rule and follow replacements. A live rule follows the current group. A one-time change affects current recipients and their true successors. Remove live rules in the same dialog.
 
@@ -66,21 +91,23 @@ Open **Project settings → Locks & behavior → Project permissions**. Choose w
 {"operation":"add","rule":{"recipients":{"type":"selected","ids":[1,2]},"grants":[{"action":"pause","scope":"launched","states":["working"]}]}}
 ```
 
-Use `replace` or `revoke` for other direct changes. For a live grant use `live`, recipients `{"type":"all"}` or `{"type":"group","name":"Review"}`, and optional `exclude` IDs inside the rule. Remove by source with `{"operation":"remove","id":1}`. Each controller can act only on other workers. Agent Details lists direct and live sources separately.
+Use `replace` or `revoke` for other direct changes. For a live grant use `live`, recipients `{"type":"all"}` or `{"type":"group","name":"Review"}`, and optional `exclude` IDs inside the rule. Remove by source with `{"operation":"remove","id":1}`. Agent Details shows direct, live and delegation sources.
 
 ### Message wakes and instructions
 
 In Project settings → Prompt guidance, open **Peer message wakes** to set a project rule or type a group name and load its rule. In Agent Details → Configuration, **Guidance and peer message wakes** edits one agent. Your agent override wins, followed by its current group, project and delegated preference. With no rule, every peer message qualifies. Your messages always qualify. Quiet messages remain in the inbox for the next update. An eligible wake still respects pauses, startup hold and capacity.
 
-`acom wake-rule [--group NAME]` and `acom preferences ID` return the version to use with `--set JSON --if-version VERSION`. Use JSON null to clear a rule or field. With preferences you can add `--notify` to wake an eligible idle agent immediately. Otherwise a change takes effect immediately and the notice accompanies the next update.
+`acom wake-rule [--group NAME]` and `acom preferences ID` return the version to use with `--set JSON --if-version VERSION`. Use JSON null to clear a rule or field. The owner can add `--notify` to a preference edit to wake an eligible idle agent immediately. Without that flag, changes take effect immediately and peer or owner edit notices accompany the next update.
 
 For example, `{"tags":["review"],"senders":[2,3]}` matches the review tag from either sender. Tags are optional, exact and case sensitive. Thread IDs use `threads`. Untagged messages qualify unless a tag filter is set, or you specify `untagged` explicitly. Use `{}` to allow all. `acom tags` lists visible tags. Search by tag in Threads or use `acom messages --tag review`.
 
-Preferences have two independent fields, e.g. `{"guidance":{"occasions":["launch","compact"],"text":"Check the handoff."},"wake":{"tags":["review"]}}`. A true replacement keeps the preferences. New helpers start with their own rules. Grant initial guidance or wakes separately from editing either later. Delegated edits cannot overwrite your instructions or wake rules.
+Preferences have independent `guidance` and `wake` fields. Use initial grants to supply preferences at helper launch and edit grants to change a peer's preferences later. `self-guidance` and `self-wake` let a working agent update its own permitted fields. For example, an agent with guidance permission for wake can read `acom preferences` and use `acom preferences --set '{"guidance":{"occasions":["wake"],"text":"Check the handoff."}}' --if-version VERSION`. Omitted fields stay unchanged. Owner-authored preferences and applicable owner wake rules are protected from agent edits. A true replacement keeps saved preferences.
+
+In **Project settings → Prompt guidance → Per-agent guidance limits**, set the byte limits for per-agent instructions. The defaults are 2,000 UTF-8 bytes overall and 1,000 when the occasions include compaction. A blank limit disables that cap. The transport ceiling still applies. In the CLI the corresponding settings are `preference_limits.guidance_bytes` and `preference_limits.compact_bytes`. Use JSON null to disable either cap. Lowering a limit applies to subsequent writes. To limit an individual agent further, restrict when it can change guidance, set a smaller byte cap or approve exact text templates. For wakes, choose editable fields and optional allowed sender IDs, thread IDs and tags. See the [preference grant fields](../SPEC.md#preference-permissions).
 
 ### Scheduling and attribution
 
-In Launch, choose a local time or wait for a provider window to roll over with confirmed capacity. The CLI accepts `--not-before UNIX_SECONDS` or `--at-reset WINDOW` on ordinary launches. The queue pins the selected model and effort. Permissions and limits are checked again before starting. Inspect `acom launches` for delays and use `acom cancel-launch ID` while queued. A launch ID is separate from the assigned agent ID.
+In Launch, choose a local time or wait for a provider window to roll over with confirmed capacity. The CLI accepts `--not-before UNIX_SECONDS` or `--at-reset WINDOW` on ordinary launches. The queue pins the selected model and effort. Permission to issue grants or set initial preferences is checked again at assignment. If required authority was revoked, the schedule fails before an agent is assigned. Inspect `acom launches` for the reason and use `acom cancel-launch ID` while queued. A launch ID is separate from the assigned agent ID.
 
 In Usage history → Turn accounting, or `acom cost --by turn`, inspect usage by turn, agent, model, group or project. A missing report lowers coverage. Corrections to cumulative counts can reduce the total. Save a dated observation with `acom model-note --provider PROVIDER --model ID --effective UNIX_SECONDS --weight NUMBER --note TEXT`. It is visible to project agents. Estimates multiply reported millions of tokens by the weight effective at turn start. Omit the weight to end an estimate. This cannot infer subscription charges or the fraction spent outside acom.
 
@@ -369,9 +396,7 @@ Attempt counts and visited models survive restarts; successful turns and manual 
 
 Agents run unattended, so nobody can answer a permission prompt. By default they run with full permissions: Claude with `--dangerously-skip-permissions`, Codex with `--dangerously-bypass-approvals-and-sandbox`. They can do anything your user account can, so only run acom where that's acceptable. To restrict them, change the extra launch flags in Settings, e.g. `--permission-mode acceptEdits` for Claude or `--sandbox workspace-write` for Codex; anything the harness would then ask about is denied.
 
-The launch dialog’s optional **Delegated controls** section assigns grants before the first worker starts. Details → **Configuration → Delegated controls** edits them later. The agent scopes control lifecycle actions independently: pause, resume, close and reopen. No grants or presets are enabled by default. Choose directly launched workers, selected IDs or the whole project. Each scope shows Pause, Resume, Close and Reopen with their eligible states. Check individual states, an action to select its whole row, or **All actions and states** for the scope. Under **Selected agents**, use **Another set of agents** when different IDs need different permissions. Under **Project locks**, select Disable or Enable for individual locks, or use the all-locks row for current and future locks. Save once after editing all scopes. An agent can perform an action if any saved grant covers the target and its current state. Helpers do not inherit authority; true replacements inherit it and the predecessor loses it. Direct-worker and selected-worker scopes follow replacements, but do not include arbitrary descendants.
-
-In Agent details, **Clear selection** clears the permission draft. **Save permissions** applies it, and **Discard changes** reloads the saved grants. Agents inspect grants with `acom permissions` and act with `acom control close --agents launched --if-state idle`. Each target has an outcome; permission, caller-turn and target-state checks run at mutation time, including after cleanup waits. This can close idle workers without spending their model turns. Saving a stale permission draft gives a conflict rather than restoring revoked authority. These are trusted-local application rules, not authentication or protection against an agent impersonating the owner or modifying files.
+acom permissions govern actions within the trusted local application. See [Assign and review permissions](#assign-and-review-permissions) for the owner's controls. A working agent with a lifecycle grant uses `acom control`. For example, `acom control close --agents launched --if-state idle` targets its own idle helpers and reports the outcome for each. The server rechecks the caller's turn, the target's state and current grants at mutation time, including after waiting for process cleanup.
 
 ## Historical metrics
 
