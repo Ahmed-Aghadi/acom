@@ -374,31 +374,41 @@ pub(in crate::app) fn effective_issued(st: &St, recipient: i64) -> R<Vec<Permiss
         .collect())
 }
 
-fn with_root(db: &Connection, entry: &Entry) -> R<Value> {
-    let root: i64 = db.query_row(
-        "WITH RECURSIVE path(id,source) AS (
-           SELECT id,source FROM permission_delegations WHERE id=?1
-           UNION
-           SELECT grants.id,grants.source FROM permission_delegations grants
-           JOIN path ON grants.id=path.source
-         )
-         SELECT id FROM path WHERE source IS NULL",
-        [entry.id],
-        |row| row.get(0),
-    )?;
+// Resolve a shared source once per read or issue. Owner edits can move branches
+// between requests, so the results must stay local to this operation.
+fn with_root(db: &Connection, entry: &Entry, by_source: &mut HashMap<i64, i64>) -> R<Value> {
+    let source = entry.source.unwrap_or(entry.id);
+    let root = if let Some(&id) = by_source.get(&source) {
+        id
+    } else {
+        let id = db
+            .prepare_cached(
+                "WITH RECURSIVE path(id,source) AS (
+                   SELECT id,source FROM permission_delegations WHERE id=?1
+                   UNION
+                   SELECT grants.id,grants.source FROM permission_delegations grants
+                   JOIN path ON grants.id=path.source
+                 )
+                 SELECT id FROM path WHERE source IS NULL",
+            )?
+            .query_row([source], |row| row.get(0))?;
+        by_source.insert(source, id);
+        id
+    };
     let mut result = json!(entry);
     result["root"] = json!(root);
     Ok(result)
 }
 
 pub(in crate::app) fn permissions(st: &St, recipient: i64) -> R<Value> {
+    let mut by_source = HashMap::new();
     let mut incoming = vec![];
     let mut issued = vec![];
     for entry in received(&st.db, recipient)? {
-        incoming.push(with_root(&st.db, &entry)?);
+        incoming.push(with_root(&st.db, &entry, &mut by_source)?);
     }
     for entry in outgoing(&st.db, recipient)? {
-        issued.push(with_root(&st.db, &entry)?);
+        issued.push(with_root(&st.db, &entry, &mut by_source)?);
     }
     Ok(json!({"authorities":roots(&st.db, recipient)?,"issued":issued,"received":incoming}))
 }
@@ -575,6 +585,7 @@ pub(in crate::app) fn issue(
 ) -> R<Value> {
     require_transaction(st)?;
     let (project, issues) = plan_issue(st, issuer, target, rules, initial)?;
+    let mut by_source = HashMap::new();
     let mut ids = vec![];
     let mut changed = false;
     for issue in issues {
@@ -604,7 +615,7 @@ pub(in crate::app) fn issue(
             None,
             "agent.delegation-issued",
             by,
-            with_root(&st.db, &entry)?,
+            with_root(&st.db, &entry, &mut by_source)?,
         )?;
         ids.push(id);
         changed = true;
@@ -619,7 +630,7 @@ pub(in crate::app) fn issue(
     let mut items = vec![];
     for entry in received(&st.db, target)? {
         if ids.contains(&entry.id) {
-            items.push(with_root(&st.db, &entry)?);
+            items.push(with_root(&st.db, &entry, &mut by_source)?);
         }
     }
     Ok(json!({"agent":target,"issued":items,"changed":changed}))

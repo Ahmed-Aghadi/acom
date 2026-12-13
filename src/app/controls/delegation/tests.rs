@@ -447,11 +447,9 @@ fn persisted_lineage_survives_reopen_and_archive_validation_rejects_tampering() 
     assert!(validate_archive(reopened).is_ok());
     let root = worker["issued"][0]["root"].as_i64().unwrap();
     let issued = issued_id(&worker);
-    let entry = read_entries(reopened, "id=?1", [issued])
-        .unwrap()
-        .pop()
-        .unwrap();
-    assert_eq!(with_root(reopened, &entry).unwrap()["root"], root);
+    let records = permissions(&st, 2).unwrap();
+    assert_eq!(records["received"][0]["id"], issued);
+    assert_eq!(records["received"][0]["root"], root);
     for (sql, arg) in [
         (
             "UPDATE permission_delegations SET source=id WHERE id=?1",
@@ -564,4 +562,43 @@ fn preserving_an_authority_transfers_its_unselected_subtree_to_an_independent_ro
             .is_empty()
     );
     assert!(validate_archive(&st.db).is_ok());
+}
+
+#[test]
+#[ignore = "synthetic permission read benchmark"]
+fn benchmark_permissions_shared_ancestry() {
+    let f = Fixture::new();
+    let pause = plain("project", &["idle"]);
+    let auth = authority(&pause, json!("unlimited"));
+    f.direct(1, vec![auth.clone()]);
+    let receipt = f.issue(1, 2, vec![auth]).unwrap();
+    let source = issued_id(&receipt);
+    let root = receipt["issued"][0]["root"].as_i64().unwrap();
+    f.app.lock().atomic(|st| {
+        for id in 1000..1256 {
+            st.db.execute(
+                "INSERT INTO agents(id,project,name,task,harness,model,effort,state,launched_by,launched_at)
+                 VALUES(?1,1,'Helper','Check','codex','m','e','idle',2,0)",
+                [id],
+            )?;
+            insert(&st.db, 1, id, Some(2), Some(source), &pause)?;
+        }
+        Ok(())
+    }).unwrap();
+    let read = || {
+        let response = f.app.permissions(2, None).unwrap();
+        let records = response["delegation"]["issued"].as_array().unwrap();
+        assert_eq!(records.len(), 256);
+        assert!(records.iter().all(|record| record["root"] == root));
+        assert_eq!(response["delegation"]["received"][0]["root"], root);
+    };
+    read();
+    let start = std::time::Instant::now();
+    for _ in 0..50 {
+        read();
+    }
+    eprintln!(
+        "50 permissions reads, 256 grants sharing authority: {:?}",
+        start.elapsed()
+    );
 }

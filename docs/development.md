@@ -85,6 +85,8 @@ node --test tests/docs.cjs
 cargo audit
 ```
 
+Run the synthetic benchmarks separately with `cargo test --locked --offline -- --ignored --test-threads=1 --nocapture` in an isolated build. `benchmark_permissions_shared_ancestry` reads a helper's 256 issued grants 50 times and verifies the reported owner source. `benchmark_bounded_page_size_accounting` compares how many bytes the two sizing methods serialize for the same metrics page. Timings depend on the build profile and machine.
+
 Browser tests for the UI (optional; no model turns or provider login):
 
 ```sh
