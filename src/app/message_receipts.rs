@@ -253,15 +253,26 @@ impl App {
             .ok_or_else(|| not_found("no such message"))?;
         let sql = format!(
             "SELECT s.id,CASE WHEN length(a.name)>36 THEN substr(a.name,1,35)||'…' ELSE a.name END name,
-            r.notified_at,r.fetched_at,coalesce(k.mark,'new') mark
+            r.notified_at,r.fetched_at,coalesce(k.mark,'new') mark,
+            q.source AS quiet_source,
+            (f.message IS NOT NULL AND r.fetched_at IS NULL AND coalesce(k.mark,'new')='new') AS followup_pending
             FROM ({AUDIENCE}) s JOIN agents a ON a.id=s.id
             LEFT JOIN message_receipts r ON r.message_id=?1 AND r.agent_id=s.id
-            LEFT JOIN marks k ON k.message_id=?1 AND k.agent_id=s.id"
+            LEFT JOIN marks k ON k.message_id=?1 AND k.agent_id=s.id
+            LEFT JOIN quiet_messages q ON q.message=?1 AND q.agent=s.id
+            LEFT JOIN reopen_requests f ON f.message=?1 AND f.agent=s.id"
         );
         self.select_page(
             &st,
             &q,
-            &["message_receipts", "member_intervals", "marks", "agents"],
+            &[
+                "message_receipts",
+                "member_intervals",
+                "marks",
+                "agents",
+                "quiet_messages",
+                "reopen_requests",
+            ],
             &format!("message-receipts:{id}"),
             &sql,
             &[id.into(), tid.into(), sender.into()],

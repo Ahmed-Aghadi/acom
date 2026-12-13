@@ -651,6 +651,15 @@ impl Workspace {
             if agents > 0 || !st.procs.is_empty() || !st.stopping_agents.is_empty() {
                 return Err(conflict("only a project without agents can be removed"));
             }
+            if st.db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM scheduled_launches WHERE state='queued')",
+                [],
+                |row| row.get::<_, bool>(0),
+            )? {
+                return Err(conflict(
+                    "cancel scheduled launches before removing the project",
+                ));
+            }
             st.shutting_down = true;
         }
         // The intent makes an interruption between the filesystem move and registry

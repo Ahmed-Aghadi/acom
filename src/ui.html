@@ -3110,7 +3110,7 @@
           const stamp = value => value == null ? 'No time recorded' : when(value);
           const rows = result.items.map(recipient => {
             const details = recipient.truncated ? 'Details exceed the preview budget.' :
-              `Notified: ${esc(stamp(recipient.notified_at))}<br>Fetched: ${esc(stamp(recipient.fetched_at))}<br>Work mark: ${esc(recipient.mark)}`;
+              `Notified: ${esc(stamp(recipient.notified_at))}<br>Fetched: ${esc(stamp(recipient.fetched_at))}<br>Work mark: ${esc(recipient.mark)}${recipient.quiet_source?`<br>Quiet at send · ${esc(recipient.quiet_source)}`:''}${recipient.followup_pending?'<br>Follow-up pending until this turn ends':''}`;
             return `<div data-recipient="${esc(recipient.id)}"><strong>${agentReference(recipient.id, `#${recipient.id}${recipient.name ? ` ${recipient.name}` : ''}`)}</strong><div class="meta">${details}</div></div>`;
           });
           if (direction==='next'||direction==='prev') clearContent($('#receipt-items'));
@@ -4329,6 +4329,7 @@
       if (summary?.reply_finished) parts.push('Reply finished');
       if (summary?.background_task_count) parts.push(`${fmt(summary.background_task_count)} background task${summary.background_task_count===1?'':'s'}`);
       if (summary?.pending_messages>0) parts.push(`${fmt(summary.pending_messages)} pending message${summary.pending_messages===1?'':'s'}`);
+      if(summary?.pending_messages>0&&summary.reply_finished&&summary.background_task_count)parts.push('Awaiting a hook, explicit check or next eligible turn');
       const latest=summary?.latest;
       if(latest?.title && !parts.length)parts.push(`Last reported · ${latest.title} · ${when(latest.updated_at||latest.at)}`);
       const node=$('#log-summary');setText(node,parts.join(' · '));node.hidden=!parts.length;
@@ -4614,7 +4615,7 @@
           <p class="meta launch-project">Reaching either provider threshold holds new launches and retries. Usage stops are excluded. A successful turn clears the worker’s unresolved failures. Failures still count in their time window. You can retry a crashed worker explicitly.</p>
           ${state.editor.project ? '<details data-safeguard-status><summary>Current safeguard counts</summary><pre class="record-text" role="status"></pre></details>' : ''}
         </details>
-        <h3>Locks</h3><label style="max-width:300px">Maximum lock TTL (seconds) <input type="number" name="max_lock_ttl_secs" min="1" max="4294967295" step="1" required value="${s.max_lock_ttl_secs}"></label><p class="meta launch-project">Every acquisition and renewal has a timed expiry; omitted TTL uses this maximum. Larger TTLs are rejected. Lowering the maximum shortens existing leases. Every pause stops the agent's processes, then releases its locks.</p>
+        <h3>Locks</h3><label style="max-width:300px">Maximum lock TTL (seconds) <input type="number" name="max_lock_ttl_secs" min="1" max="4294967295" step="1" required value="${s.max_lock_ttl_secs}"></label><p class="meta launch-project">Every acquisition and renewal has a timed expiry; omitted TTL uses this maximum. Larger TTLs are rejected. Lowering the maximum shortens manual leases. Supervised commands adopt it at renewal. Every pause stops the agent's processes, then releases its locks.</p>
         <h3>Recovery</h3><label class="inline-check"><input type="checkbox" aria-describedby="usage-recovery-help" name="auto_resume" ${s.auto_resume ? 'checked' : ''}> Auto-resume agents paused by usage limits</label><p id="usage-recovery-help" class="meta launch-project">Includes quota stops reported by the provider. Manual and restart pauses require explicit resume.</p><details><summary>When can work resume?</summary><p>A fresh account reading must confirm available usage. There must also be room under the project’s limits and permission to start. An estimated reset time alone keeps the agent waiting.</p></details>
         <h3>Behavior</h3><div class="actions"><button type="button" id="permission-bulk-open">Project permissions</button><span class="meta launch-project">Apply grants once or manage live rules.</span></div><label><span><input type="checkbox" name="done_closes" ${s.done_closes ? 'checked' : ''} style="width:auto"> Close agents when they mark done</span><span>Closed agents require explicit Reopen; messages wait in their inbox. Turn this off to let finished agents wake for new messages.</span></label>
         <label class="inline-check"><input type="checkbox" name="allow_agent_model_change" ${s.allow_agent_model_change ? 'checked' : ''}> Allow agents to change their model, including cross-provider replacement</label>

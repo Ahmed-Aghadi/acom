@@ -990,6 +990,8 @@ fn initialize_views(db: &Connection) -> R<()> {
         "model_notes",
         "context_observations",
         "message_receipts",
+        "quiet_messages",
+        "reopen_requests",
         "threads",
         "messages",
         "members",
@@ -1906,7 +1908,7 @@ impl St {
         let deadline = now() + i64::from(max);
         let affected = rows(
             &st.db,
-            "SELECT name,holder FROM locks WHERE project=?1 AND holder IS NOT NULL AND
+            "SELECT name,holder FROM locks WHERE project=?1 AND holder IS NOT NULL AND run_id IS NULL AND
                  (expires_at IS NULL OR expires_at>?2)",
             params![project, deadline],
         )?;
@@ -8678,6 +8680,36 @@ mod tests {
         assert!(st.take_updates(1).unwrap().contains("its TTL ran out"));
         assert!(st.held_by(1).unwrap().is_empty());
         assert!(st.held_by(2).unwrap().contains(&"schema".into()));
+    }
+
+    #[test]
+    fn ttl_reduction_waits_for_the_supervisor_to_renew() {
+        let app = app_with_two_projects();
+        let mut st = app.lock();
+        let expiry = now() + 30;
+        hold(&st, "protected", 1, Some(expiry));
+        st.db
+            .execute("UPDATE locks SET run_id='lease' WHERE name='protected'", [])
+            .unwrap();
+        st.cap_lock_ttls(1, 1).unwrap();
+        assert_eq!(
+            st.db
+                .query_row(
+                    "SELECT expires_at FROM locks WHERE name='protected'",
+                    [],
+                    |r| r.get::<_, i64>(0)
+                )
+                .unwrap(),
+            expiry
+        );
+        assert!(
+            LeaseRequest {
+                run_id: Some("lease".into()),
+                renewing: true
+            }
+            .ttl(None, 1)
+            .is_err()
+        );
     }
 
     #[test]

@@ -927,6 +927,7 @@ test('quiet peer messages preserve waits and inbox, user messages and matching t
       assert.match(result.not_woken.find(x=>x.agent===1).reason,/quiet/);
     }
     assert.equal(active(),1);
+    assert.equal((await api('GET','/messages/1/receipts')).items[0].quiet_source,'Group team');
     assert.equal(db(c=>c.prepare('SELECT count(*) n FROM message_receipts').get().n),0);
     await api('POST','/messages',{agent:2,thread,text:'decision',tags:['action']});
     assert.equal(active(),0);
@@ -1006,6 +1007,7 @@ test('permission previews bind recipients, scopes and notification mode, live so
     assert.deepEqual((await permission(1)).grants,grants);
     const live=await apply({operation:'live',rule});
     assert.equal(run().items[0].id,live.source);
+    assert.equal(db(c=>c.prepare("SELECT json_extract(details,'$.source') source FROM events WHERE kind='agent.permission-rule' ORDER BY id DESC LIMIT 1").get().source),live.source);
     db(c=>c.exec("UPDATE agents SET grp='team',state='working' WHERE id=3"));
     assert.equal((await permission(3)).sources[0].id,live.source);
     assert.deepEqual((await permission(3)).grants,[]);

@@ -257,7 +257,7 @@ impl St {
         let deadline = now() + i64::from(max);
         let affected = rows(
             &self.db,
-            "SELECT name,holder FROM global.shared_locks WHERE holder_project=?1 AND expires_at>?2",
+            "SELECT name,holder FROM global.shared_locks WHERE holder_project=?1 AND run_id IS NULL AND expires_at>?2",
             params![self.project_key, deadline],
         )?;
         for row in &affected {

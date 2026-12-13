@@ -259,6 +259,14 @@ impl App {
             };
             rule.validate(&st.db,1,persistent)?;
             if matches!(change,Change::Live{..})&&live.iter().any(|(_,r)|json!(r)==json!(rule)){return Err(conflict("this live permission rule already exists"))}
+                let source=if expected.is_some(){match &change{
+                    Change::Live{..}=>{
+                        st.db.execute("INSERT INTO permission_rules(project,rule) VALUES(1,?1)",[json!(rule).to_string()])?;
+                        Some(st.db.last_insert_rowid())
+                    }
+                    Change::Remove{id}=>{st.db.execute("DELETE FROM permission_rules WHERE id=?1",[id])?;Some(*id)}
+                    _=>None
+                }}else{None};
             let mut preview=vec![];
             let mut count=0;
             let mut changed=0;
@@ -281,7 +289,7 @@ impl App {
                 if different {changed+=1;}
                 if expected.is_some() && different{
                     if persistent {
-                        st.event(1,Some(id),None,"agent.permission-rule","user",json!({"operation":input["operation"],"source":input["id"]}))?;
+                        st.event(1,Some(id),None,"agent.permission-rule","user",json!({"operation":input["operation"],"source":source}))?;
                         notice(st,id,notify)?;
                     }else{write_direct(st,id,&updated,"user",notify)?;}
                 }
@@ -301,14 +309,6 @@ impl App {
             let version=fingerprint(fingerprint_parts);
             if let Some(expected)=expected{
                 if version!=expected{return Err(conflict("permission preview changed; preview again before applying"))}
-                let source=match change{
-                    Change::Live{..}=>{
-                        st.db.execute("INSERT INTO permission_rules(project,rule) VALUES(1,?1)",[json!(rule).to_string()])?;
-                        Some(st.db.last_insert_rowid())
-                    }
-                    Change::Remove{id}=>{st.db.execute("DELETE FROM permission_rules WHERE id=?1",[id])?;Some(id)}
-                    _=>None
-                };
                 st.event(1,None,None,"project.permissions","user",json!({"operation":input["operation"],"source":source,"rule":rule,"changed":changed,"notify":notify}))?;
                 return Ok(json!({"applied":true,"changed":changed,"recipients":count,"source":source}));
             }
