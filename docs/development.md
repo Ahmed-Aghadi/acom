@@ -28,6 +28,17 @@ Treat source observation time, a local sampling/check attempt, and successful ch
 
 After a harness upgrade, run `acom check-activity PATH` against an installation, project, log directory or individual journal. It reads compressed frames offline and reports counts by event type and classification. Records larger than 32 MiB count as unknown in this report. Raw export streams their complete bytes. Review unfamiliar types with a synthetic fixture before exposing new fields. `acom export-output FILE` reconstructs captured stdout and can contain private data. Keep real streams and recovered transcripts outside the repository.
 
+Run `cargo test page_sizes -- --ignored --nocapture` with an isolated build to compare 1, 2 and 4 KiB SQLite pages. The fixtures measure allocated blocks after capture, validate activity snapshots and recover the native transcript. One run on a filesystem with 4 KiB blocks gave the following results.
+
+| Synthetic capture | 4 KiB pages | 2 KiB pages |
+| --- | ---: | ---: |
+| One activity reply | 36 KiB | 20 KiB |
+| 128 activity replies | 76 KiB | 60 KiB |
+| 1 KiB repetitive native transcript | 24 KiB | 12 KiB |
+| 2 MiB incompressible native transcript | 2,072 KiB | 2,072 KiB |
+
+The 2 KiB setting balances short-session overhead and larger captures. In the same run 1 KiB pages used 12 KiB for a single reply and 64 KiB for 128 replies. Workloads and filesystem allocation vary. Existing stores keep their page size.
+
 Run `cargo test benchmark_repeated_guidance -- --ignored --nocapture` to compare input storage. In a 256-turn synthetic journal, recording the guide once used 160 KiB, repeating a 512-character rule used 256 KiB and repeating the entire guide used 3,348 KiB. Real sizes depend on the text and turn content. Keep the full briefing for fresh sessions and keep recurring guidance short.
 
 Large tool payloads are indexed inside the compressed activity stream. Native recovery has independent retention and works when activity is excluded from an archive or deleted. A synthetic comparison of 2,048 paired tool records with 128 KiB frames found that replacing shared text with references saved 20% of the compressed bytes at 25% overlap and 42% at 75% overlap. Expanding a referenced result required a second frame lookup. This comparison assumes a matching native payload is already durable. Independent stores also handle stdout-only records and provider rewrites without dangling references.

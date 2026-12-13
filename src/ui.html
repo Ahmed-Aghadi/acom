@@ -236,6 +236,27 @@
     .query-help code { white-space: normal; }
     .filter-scope-note { margin: 8px 0 0; color: var(--muted); font-size: 12px; }
     .preference-panel { margin-bottom: 24px; }
+    #storage-scope, #storage-status { overflow-wrap:anywhere; }
+    #storage-panel #storage-scope { margin-top:12px; font-weight:600; color:var(--ink); }
+    #storage-panel .preference-body { container-type:inline-size; }
+    #storage-report { margin-top:16px; display:grid; grid-template-columns:minmax(0,1fr); align-items:start; gap:16px; }
+    @container (min-width:700px) {
+      #storage-report:has([data-storage-project]:not([hidden])) { grid-template-columns:repeat(2,minmax(0,1fr)); }
+    }
+    #storage-report dl { margin:0; }
+    .storage-sizes { display:grid; gap:14px; border:1px solid var(--line); border-radius:10px; padding:16px; font-size:13px; background:var(--surface); }
+    .storage-sizes > div { display:flex; align-items:baseline; justify-content:space-between; flex-wrap:wrap; gap:2px 10px; position:relative; }
+    .storage-sizes dt { color:var(--secondary); }
+    .storage-sizes dd { margin:0 0 0 auto; font-weight:600; }
+    .storage-sizes > div:first-child dt { font-size:15px; font-weight:600; color:var(--ink); }
+    .storage-sizes > div:first-child dd { font-size:18px; color:var(--accent); }
+    .storage-sizes > div:has(dd.measured) { padding-bottom:9px; }
+    .storage-sizes dd.measured::after { content:""; position:absolute; inset:auto 0 0; height:4px; background:linear-gradient(to right,var(--accent) var(--share),var(--line) var(--share)); border-radius:3px; }
+    #storage-report .details { grid-column:1/-1; }
+    @media (max-width:480px) {
+      .storage-sizes { padding:12px; }
+      .storage-sizes > div:first-child dd { font-size:15px; }
+    }
     .preference-body { padding: 16px 20px; }
     .preference-body p { margin: 4px 0 0; color: var(--secondary); font-size: 13px; }
     .preference-body .form-grid { margin: 16px 0; align-items: start; }
@@ -587,7 +608,6 @@
     #launch-form > .form-grid { grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; }
     #launch-form > .form-grid label { gap:5px; }
     #launch-form textarea[name=task] { padding:12px; font-size:14px; resize:vertical; }
-    #launch-form .launch-project { white-space:normal; overflow-wrap:anywhere; }
     #launch-project { max-height:4.6em; overflow:auto; }
     #launch-form > details { margin-top:12px; }
     @media (max-width:480px) {
@@ -702,7 +722,7 @@
     .settings h3 { margin: 0 0 16px; font-size: 16px; font-weight: 500; }
     .settings p { max-width: 800px; font-size: 13px; line-height: 1.5; }
     .settings #config-applied { margin-top: 0; color: var(--ink); font-size: 13px; font-weight: 500; }
-    .harness-settings { margin-bottom: 16px; padding: 20px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
+    .harness-settings { margin-bottom: 16px; padding: 16px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
     .harness-settings h4 { margin: 0 0 16px; text-transform: capitalize; font-size: 14px; font-weight: 500; }
     .model-picker { border: 1px solid var(--line); border-radius: 8px; padding: 12px; background: var(--panel); }
     summary { cursor: pointer; color: var(--ink); font-size: 13px; font-weight: 500; }
@@ -812,13 +832,30 @@
     .utility-navigation { margin-top:4px; padding-top:12px; border-top:1px solid var(--line); }
     .navigation button:not(:has(svg)) { padding-left:42px; }
     .settings-jump { margin:0 -24px; padding:8px 24px; background:var(--panel); }
-    .config-selection { padding:20px 0; max-width:900px; }
-    .config-selection #config-applied { margin:0 0 12px; }
-    #config-scope details { margin-top:6px; }
-    #config-scope { margin:12px 0; padding:12px; border-left:3px solid var(--accent); background:var(--surface); }
+    .config-selection { display:grid; grid-template-columns:minmax(0,1fr); padding:16px 0; gap:12px; }
+    .config-selection #config-applied { margin:0; }
+    .config-selection .actions { align-self:end; }
+    .config-selection .form-grid { gap:10px; }
+    #config-scope { display:flex; flex-wrap:wrap; align-items:baseline; gap:6px 16px; padding:10px 12px; font-size:13px; background:var(--surface); border-radius:8px; }
+    #config-scope details { min-width:0; }
+    #config-scope summary { color:var(--accent); }
+    .settings-content { container-type:inline-size; }
+    #settings-models { max-width:none; }
+    #settings-models .form-grid { gap:12px; }
+    #settings-models .harness-settings { min-width:0; }
+    #settings-models .model-picker { min-width:0; }
+    #settings-models .model-options label { flex-wrap:wrap; overflow-wrap:anywhere; }
+    @container (min-width:840px) {
+      #settings-models { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); column-gap:16px; }
+      #settings-models > :is(h3,p) { grid-column:1/-1; }
+      #settings-models .form-grid { grid-template-columns:minmax(0,2fr) minmax(0,1fr); }
+    }
+    @media (min-width:1120px) {
+      .config-selection { grid-template-columns:minmax(0,1fr) auto; }
+      .config-selection > :is(#config-applied,#config-scope) { grid-column:1/-1; }
+    }
     .settings-section { border:0; padding:24px 0 0; max-width:1000px; }
     .settings-section > h3:first-child { margin-top:0; }
-    .harness-settings { padding:16px; }
     .settings-panel > .panel-head { border-radius:12px 12px 0 0; }
     #page-application, #page-storage { max-width:1200px; }
     #page-application .panel + .panel, #page-storage .panel + .panel { margin-top:24px; }
@@ -1076,7 +1113,37 @@
     </section>
     <section class="page" id="page-storage" aria-labelledby="storage-page-title">
       <div class="page-heading"><div><h1 id="storage-page-title">Storage &amp; archives</h1><p class="page-description">Measure disk usage, manage captured files and move project snapshots.</p></div></div>
-      <section class="panel preference-panel" id="storage-panel" aria-labelledby="storage-title" aria-busy="false"><div class="panel-head"><h2 id="storage-title">Storage</h2><button type="button" class="small" id="storage-calculate">Calculate disk usage</button></div><div class="preference-body"><p>Allocated disk space in acom’s data directory, calculated only on request. Project files and native Claude/Codex histories elsewhere are not scanned. Files may change during or after calculation.</p><p id="storage-scope"></p><p id="storage-status" role="status" aria-label="Disk usage calculation">Not calculated yet.</p><dl class="details" id="storage-report" hidden><dt data-storage-project id="storage-project-label">This project’s total</dt><dd id="storage-project" data-storage-project></dd><dt data-storage-project>Project core data</dt><dd id="storage-project-core" data-storage-project></dd><dt data-storage-project>Project output logs</dt><dd id="storage-project-logs" data-storage-project></dd><dt data-storage-project>Project metric history</dt><dd id="storage-project-metrics" data-storage-project></dd><dt data-storage-project>Project native session copies</dt><dd id="storage-project-native" data-storage-project></dd><dt>All projects’ output logs</dt><dd id="storage-all-projects"></dd><dt>All core databases</dt><dd id="storage-database"></dd><dt>All metric history</dt><dd id="storage-metrics"></dd><dt>All native session copies</dt><dd id="storage-native"></dd><dt>Recoverable trash</dt><dd id="storage-trash"></dd><dt>Other / unassigned data</dt><dd id="storage-other"></dd><dt>Total acom data</dt><dd id="storage-total"></dd><dt>Data directory</dt><dd id="storage-home"></dd><dt>Last calculation</dt><dd id="storage-scanned"></dd></dl></div></section>
+      <section class="panel preference-panel" id="storage-panel" aria-labelledby="storage-title" aria-busy="false">
+        <div class="panel-head"><h2 id="storage-title">Disk usage</h2><button type="button" class="primary small" id="storage-calculate">Calculate disk usage</button></div>
+        <div class="preference-body">
+          <p>Measures allocated space in acom’s data directory on request. The scan skips project source files and external Claude and Codex histories.</p>
+          <p id="storage-scope"></p>
+          <p id="storage-status" role="status" aria-label="Disk usage calculation">Not calculated yet.</p>
+          <div id="storage-report" hidden>
+            <dl class="storage-sizes" data-storage-project aria-label="Project disk usage">
+              <div><dt id="storage-project-label">This project’s total</dt><dd id="storage-project"></dd></div>
+              <div><dt>Core data</dt><dd id="storage-project-core"></dd></div>
+              <div><dt>Output logs</dt><dd id="storage-project-logs"></dd></div>
+              <div><dt>Metric history</dt><dd id="storage-project-metrics"></dd></div>
+              <div><dt>Native session copies</dt><dd id="storage-project-native"></dd></div>
+              <div><dt>Directories and other data</dt><dd id="storage-project-other"></dd></div>
+            </dl>
+            <dl class="storage-sizes" aria-label="Installation disk usage">
+              <div><dt>Total acom data</dt><dd id="storage-total"></dd></div>
+              <div><dt>All core databases</dt><dd id="storage-database"></dd></div>
+              <div><dt>All projects’ output logs</dt><dd id="storage-all-projects"></dd></div>
+              <div><dt>All metric history</dt><dd id="storage-metrics"></dd></div>
+              <div><dt>All native session copies</dt><dd id="storage-native"></dd></div>
+              <div><dt>Recoverable trash</dt><dd id="storage-trash"></dd></div>
+              <div><dt>Other / unassigned data</dt><dd id="storage-other"></dd></div>
+            </dl>
+            <dl class="details">
+              <dt>Data directory</dt><dd id="storage-home"></dd>
+              <dt>Last calculation</dt><dd id="storage-scanned"></dd>
+            </dl>
+          </div>
+        </div>
+      </section>
       <section class="panel preference-panel"><div class="preference-body" id="project-data-host"></div></section>
     </section>
     <section class="page" id="page-usage" aria-labelledby="usage-page-title">
@@ -2166,14 +2233,32 @@
       $('#storage-status').classList.toggle('inline-error', !!error && !busy);
       $('#storage-report').hidden = !report;
       if (!report) return;
-      document.querySelectorAll('[data-storage-project]').forEach(node=>node.hidden=project==null);
-      for (const [id, value] of [['project', report.bytes.project], ['project-core',report.bytes.project_core], ['project-logs',report.bytes.project_logs], ['project-metrics',report.bytes.project_metrics], ['project-native',report.bytes.project_native], ['all-projects', report.bytes.all_project_logs], ['database', report.bytes.database], ['metrics',report.bytes.metrics], ['native',report.bytes.native], ['trash',report.bytes.trash], ['other', report.bytes.other], ['total', report.bytes.total]]) {
+      $('[data-storage-project]').hidden = project == null;
+      const sizes = report.bytes;
+      const showSize = (id, value, total) => {
         const node = $(`#storage-${id}`);
-        if (value == null) { setText(node, 'Unavailable'); node.removeAttribute('title'); continue; }
         const unit = Math.min(5, Math.floor(Math.log2(Math.max(1, value)) / 10));
         const size = `${(value / 1024 ** unit).toLocaleString(undefined, {maximumFractionDigits:unit ? 2 : 0})} ${['B','KiB','MiB','GiB','TiB','PiB'][unit]}`;
-        setText(node, `${report.complete ? '' : 'At least '}${size}`); node.title = `${fmt(value)} allocated bytes`;
+        setText(node, `${report.complete ? '' : 'At least '}${size}`);
+        node.title = `${fmt(value)} allocated bytes`;
+        const measured = report.complete && total > 0;
+        node.classList.toggle('measured', measured);
+        if (measured) node.style.setProperty('--share', `${100 * value / total}%`);
+        else node.style.removeProperty('--share');
+      };
+      if (project != null) {
+        showSize('project', sizes.project);
+        let other = sizes.project;
+        for (const key of ['core','logs','metrics','native']) {
+          const bytes = sizes[`project_${key}`];
+          other -= bytes;
+          showSize(`project-${key}`, bytes, sizes.project);
+        }
+        showSize('project-other', other, sizes.project);
       }
+      showSize('total', sizes.total);
+      showSize('all-projects', sizes.all_project_logs, sizes.total);
+      for (const key of ['database','metrics','native','trash','other']) showSize(key, sizes[key], sizes.total);
       setText($('#storage-home'), report.home);
       setText($('#storage-scanned'), `${when(report.started_at)} → ${when(report.completed_at)}`);
     }
@@ -4804,8 +4889,8 @@
       });
       const configControls = `<p class="launch-project" id="config-applied">${esc(appliedConfigText())}</p><div class="form-grid"><label>Select configuration <select id="config-select">${state.configs.map(c => `<option value="${c.id}" ${c.id === state.editor.config ? 'selected' : ''}>${esc(c.name || `Config #${c.id}`)}</option>`).join('')}${state.editor.project == null ? '' : `<option value="custom" ${state.editor.config == null ? 'selected' : ''}>Custom</option>`}</select></label>
         ${config && config.id !== 'default' ? `<label>Config name <input name="config_name" value="${esc(config.name)}" required></label>` : '<span></span>'}</div>
-        <div class="launch-project" id="config-scope">${config ? (config.id === 'default' ? 'Default is read-only. Copy it with Save as new config, or choose Custom for this project.' : `Saving edits this shared config${state.editor.project == null ? '' : ' and applies it to this project'}.`) : 'Custom settings apply only to this project. Save applies your changes.'}${state.editor.pending ? ' Selection is not applied yet; Save applies it to this project.' : ''}${usedBy.length ? `<details><summary>Projects using this configuration (${usedBy.length})</summary>${esc(usedBy.join(', '))}</details>` : ''}</div>
-        <div class="actions"><button type="button" class="small" data-more="configs" hidden>More configurations</button><button type="button" id="save-config-as">Save as new config</button>${config && config.id !== 'default' ? `<button type="button" class="danger" id="remove-config" ${usedBy.length ? 'disabled' : ''} title="Only unused configs can be removed">Remove config</button>` : ''}</div>`;
+        <div class="actions"><button type="button" class="small" data-more="configs" hidden>More configurations</button><button type="button" id="save-config-as">Save as new config</button>${config && config.id !== 'default' ? `<button type="button" class="danger" id="remove-config" ${usedBy.length ? 'disabled' : ''} title="Only unused configs can be removed">Remove config</button>` : ''}</div>
+        <div class="launch-project" id="config-scope">${config ? (config.id === 'default' ? 'Default is read-only. Copy it with Save as new config, or choose Custom for this project.' : `Saving edits this shared config${state.editor.project == null ? '' : ' and applies it to this project'}.`) : 'Custom settings apply only to this project. Save applies your changes.'}${state.editor.pending ? ' Selection is not applied yet; Save applies it to this project.' : ''}${usedBy.length ? `<details><summary>Projects using this configuration (${usedBy.length})</summary>${esc(usedBy.join(', '))}</details>` : ''}</div>`;
       const harnesses = Object.entries(s.harnesses || {}).map(([name, h]) => `<div class="harness-settings" data-harness="${esc(name)}"><h4>${esc(name)}</h4><div class="form-grid">
         <label><span><input type="checkbox" name="enabled" ${h.enabled ? 'checked' : ''} style="width:auto"> Enabled</span></label><span></span>
         <label>Default model <select name="model">${modelOptions(name, h.models, h.model)}</select></label><label>Default effort <select name="effort">${options(h.efforts, h.effort)}</select></label>

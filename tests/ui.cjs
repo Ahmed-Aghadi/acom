@@ -1701,7 +1701,7 @@ test('project-lock and thread-message counts use singular only for one item', as
     data.threads = [conversation(Array.from({length:count}, (_, index) => ({id:index+1,sender:0,at:1700000000,text:'Sample'})))];
     await page.evaluate(() => refresh());
     assert.equal(await page.locator('#workspace-stats .stat').last().locator('.stat-note').textContent(), `${count} project lock${count === 1 ? '' : 's'}. Includes disabled locks.`);
-    assert.ok((await page.locator('[data-thread="1"] [data-part=summary]').textContent()).includes(`· ${count} message${count === 1 ? '' : 's'} ·`));
+    assert.equal(await page.locator('[data-thread="1"] [data-part=summary] .thread-fact').nth(1).textContent(),`${count} message${count === 1 ? '' : 's'}`);
   }
   assert.equal(data.requests.length, 0);
 }));
@@ -9734,4 +9734,45 @@ test('a phone launch exposes the required task near the top and stays usable wit
   await page.evaluate(()=>refresh());
   assert.ok(await page.locator('#launch-dialog').evaluate(node=>node.scrollWidth<=node.clientWidth));
   assert.equal(await page.locator('#launch-form textarea[name=task]').inputValue(),'Draft for this project');
+}));
+
+test('wide settings expose both provider defaults together and preserve model choices on small screens',async()=>fixture(async(page,data)=>{
+  await manualPolling(page);await page.setViewportSize({width:1600,height:900});await reloadPage(page);
+  await page.locator('[data-page=settings]').click();
+  await page.locator('#settings-models [data-harness=codex]').waitFor();
+  const defaults=page.locator('#settings-models [data-harness] select[name=model]');
+  const bounds=await defaults.evaluateAll(nodes=>nodes.map(node=>node.getBoundingClientRect().toJSON()));
+  assert.equal(bounds.length,2);
+  assert.equal(bounds[0].top,bounds[1].top);
+  assert.ok(bounds[0].bottom<900&&bounds[0].right<bounds[1].left);
+  const values=await defaults.evaluateAll(nodes=>nodes.map(node=>node.value));
+  await page.setViewportSize({width:360,height:730});
+  assert.ok(await page.locator('#settings-models').evaluate(el=>el.scrollWidth<=el.clientWidth));
+  assert.deepEqual(await defaults.evaluateAll(nodes=>nodes.map(node=>node.value)),values);
+}));
+
+test('storage breakdown compares each category to its own total and withholds bars for incomplete scans',async()=>fixture(async(page,data)=>{
+  const project=projectId(1),bytes={project:8192,project_core:2048,project_logs:4096,project_metrics:0,project_native:0,all_project_logs:4096,database:8192,metrics:0,native:0,trash:0,other:4096,total:16384};
+  data.storageReports={[project]:{home:'/workspace/fixtures',project,started_at:1720000000,completed_at:1720000001,complete:true,limited:false,entries:8,skipped:0,bytes}};
+  await manualPolling(page);await reloadPage(page);
+  await page.locator('[data-page=storage]').click();
+  await page.locator('#storage-calculate').click();await page.locator('#storage-report').waitFor();
+  const share=id=>page.locator('#storage-'+id).evaluate(el=>el.style.getPropertyValue('--share'));
+  assert.equal(await share('project-logs'),'50%');
+  assert.equal(await share('all-projects'),'25%');
+  assert.equal(await page.locator('#storage-project-other').textContent(),'2 KiB');
+  for(const width of [1440,360]){
+    await page.setViewportSize({width,height:850});
+    assert.ok(await page.locator('#storage-panel').evaluate(el=>el.scrollWidth<=el.clientWidth));
+    const report=await page.locator('#storage-report').boundingBox();
+    const totals=await page.locator('.storage-sizes').evaluateAll(nodes=>nodes.map(n=>n.getBoundingClientRect().toJSON()));
+    assert.equal(totals[0].top===totals[1].top,width===1440);
+    assert.ok(Math.abs(totals[1].right-(report.x+report.width))<1);
+    if(process.env.ACOM_UI_SCREENSHOT_DIR)await page.screenshot({path:path.join(process.env.ACOM_UI_SCREENSHOT_DIR,`storage-report-${width}.png`),fullPage:true});
+  }
+  data.storageReports[project].complete=false;
+  await page.locator('#storage-calculate').click();await page.locator('#storage-status').filter({hasText:'Partial'}).waitFor();
+  assert.equal(await share('project-logs'),'');
+  assert.equal(await share('all-projects'),'');
+  assert.equal(await page.locator('#storage-project-other').textContent(),'At least 2 KiB');
 }));
