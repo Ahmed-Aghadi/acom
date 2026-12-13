@@ -4255,7 +4255,18 @@ fn main() {
             if output_json(&result) {
                 return;
             }
-            println!("marked {} message(s) {mark}", selected.len());
+            let target = if result["count"] == 1 {
+                format!("message #{}", selected[0])
+            } else {
+                format!("{} messages", result["count"])
+            };
+            println!("{target} marked {mark} ({} changed)", result["changed"]);
+            if result["own"] != 0 {
+                println!(
+                    "You sent {} of these messages. For incoming work, use the message ID from `acom inbox` or the thread.",
+                    result["own"]
+                );
+            }
         }
         Cmd::Locks { page, global } => {
             let resource = if global { "global-locks" } else { "locks" };

@@ -731,6 +731,37 @@ test('thread access and removal remain consistent across API, CLI and restart', 
   });
 });
 
+test('mark reports an already handled outgoing message without claiming incoming work', async () => {
+  await isolated(async ({ api, create, cli }) => {
+    const thread = (await create()).id;
+    const send = async (agent, text) => (await api('POST', '/messages', { agent, thread, text })).id;
+    const question = await send(1, 'Which colour?');
+    const answer = await send(0, 'Teal');
+    const result = cli(['mark', String(question), 'handled'], 1);
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, new RegExp(`message #${question}.*handled.*0 changed`));
+    assert.match(result.stdout, /you sent.*acom inbox/i);
+    assert.equal((await api('GET', '/inbox/1')).items[0].id, answer);
+    const selection = { agent: 1, ids: [question, answer, answer], mark: 'handled' };
+    assert.deepEqual(await api('POST', '/marks', selection), { count: 2, changed: 1, own: 1, mark: 'handled' });
+    assert.deepEqual(await api('POST', '/marks', selection), { count: 2, changed: 0, own: 1, mark: 'handled' });
+    assert.equal((await api('GET', '/inbox/1')).items.length, 0);
+  });
+});
+
+test('a failed mark batch leaves earlier message marks intact', async () => {
+  await isolated(async ({ api, create, db, request }) => {
+    const thread = (await create()).id;
+    const send = async text => (await api('POST', '/messages', { agent: 0, thread, text })).id;
+    const ids = [await send('one'), await send('two')];
+    db(c => c.exec(`CREATE TRIGGER reject_last_mark BEFORE INSERT ON marks WHEN NEW.message_id=${ids[1]}
+      BEGIN SELECT RAISE(ABORT, 'failed write'); END`));
+    const result = await request('POST', '/marks', { agent: 1, ids, mark: 'handled' });
+    assert.match(result.value.error, /failed write/);
+    assert.deepEqual((await api('GET', '/inbox/1')).items.map(m => m.id), ids);
+  });
+});
+
 test('message receipts distinguish summary delivery, complete fetch and independent marks', async () => {
   await isolated(async ({ api, denied, db, create, cli }) => {
     const thread = (await create({ members: ['1', '2'] })).id;

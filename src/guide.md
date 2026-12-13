@@ -76,9 +76,9 @@ Notification delivery, reading and work completion are separate:
 | --- | --- |
 | Hook / successful wait delivery | acom has notified you; it does not deliver message bodies or finish their work. |
 | `acom inbox` / `acom read <ID>` / thread read | Read accessible content; does not mark it handled. |
-| `acom mark <IDs> new\|in-progress\|handled` | Explicitly track work: not dealt with, acting on it, or finished. |
+| `acom mark <message IDs> new\|in-progress\|handled` | Use the incoming message ID from `acom inbox` or the thread. Your own posts start handled. |
 
-`acom inbox` defaults to your `new` messages; `--mark in-progress` or `--mark handled` selects others. A notification need not repeat just because a message remains new. Messages sent while you were not a member appear as catch-up labelled `[sent while you were not a member]`, independently of marks; rejoining preserves earlier membership periods. Catch-up itself does not wake you. Leaving retains marks and public-thread inbox bookkeeping, but private messages/history become inaccessible until you rejoin. Thread reads include recent membership, ownership, access and closure history.
+`acom inbox` defaults to your `new` messages; `--mark in-progress` or `--mark handled` only filters the list. A notification need not repeat just because a message remains new. Messages sent while you were not a member appear as catch-up labelled `[sent while you were not a member]`, independently of marks; rejoining preserves earlier membership periods. Catch-up itself does not wake you. Leaving retains marks and public-thread inbox bookkeeping, but private messages/history become inaccessible until you rejoin. Thread reads include recent membership, ownership, access and closure history.
 
 ## Waiting and subscriptions
 

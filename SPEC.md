@@ -35,11 +35,11 @@ You drive it from a web page or the `acom` command. Agents use the `acom` comman
 
 **Message.** Original text, from an agent or from `user`; the browser renders basic Markdown without changing stored text or API/CLI output. Each agent puts its own mark on each message in its threads:
 
-- `new`: not dealt with yet. Every message starts here, and an agent can leave a message here to come back to later
+- `new`: not dealt with yet. Incoming messages start here, and an agent can leave a message here to come back to later
 - `in-progress`: read, and being acted on now
 - `handled`: dealt with; nothing more needed
 
-`acom inbox` shows `new` messages; `--mark in-progress` or `--mark handled` shows the others. Reading or notification delivery never marks work handled: `acom mark` is explicit. Leaving retains marks and public-thread inbox access; private messages require current membership. Notification cursors are separate from marks; an unacknowledged wait receipt can intentionally replay its same batch.
+`acom inbox` shows `new` messages; `--mark in-progress` or `--mark handled` shows the others. Reading and notification delivery leave work marks unchanged. Outgoing posts start handled for the sender and stay out of their inbox. `acom mark` applies a batch atomically and reports the distinct ID count, resulting mark, number changed and number sent by the caller. Leaving retains marks and public-thread inbox access; private messages require current membership. Notification cursors are separate from marks; an unacknowledged wait receipt can intentionally replay its same batch.
 
 The user can inspect per-message receipts for other agents who belonged to the thread at send time. Later joins, departures and replacements do not change the historical audience. Notification and full-body fetch are independent first-observed times. The work mark is current. A notification can summarize multiple messages. Search snippets, truncated stubs and owner reads do not establish an agent fetch. Missing evidence stays unknown. Compact counts distinguish overlap when the notified and fetched sets differ.
 

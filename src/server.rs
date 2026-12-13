@@ -1619,8 +1619,7 @@ fn route(app: &Arc<App>, method: &str, p: &[&str], q: &Query, b: &Value) -> R<Re
             if ids.is_empty() {
                 return Err(bad("ids is required"));
             }
-            app.set_marks(int(b, "agent")?, &ids, &text(b, "mark")?)?;
-            J(json!({}))
+            J(app.set_marks(int(b, "agent")?, &ids, &text(b, "mark")?)?)
         }
 
         // locks

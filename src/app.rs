@@ -5555,34 +5555,38 @@ impl App {
         Ok(v)
     }
 
-    pub fn set_marks(&self, agent: i64, ids: &[i64], mark: &str) -> R<()> {
-        let st = self.lock();
-        st.agent(agent)?;
+    pub fn set_marks(&self, agent: i64, ids: &[i64], mark: &str) -> R<Value> {
         let mark = parse_mark(mark)?;
-        for id in ids {
-            let n: i64 = st.db.query_row(
-                "SELECT count(*) FROM messages m JOIN threads t ON t.id=m.thread_id JOIN agents a ON a.project=t.project
+        let ids: BTreeSet<_> = ids.iter().copied().collect();
+        let mut st = self.lock();
+        st.agent(agent)?;
+        st.atomic(|st| {
+            let mut changed = 0;
+            let mut own = 0;
+            let mut lookup = st.db.prepare_cached(
+                "SELECT m.thread_id, m.sender, coalesce(k.mark,'new') FROM messages m
+                 JOIN threads t ON t.id=m.thread_id JOIN agents a ON a.project=t.project
+                 LEFT JOIN marks k ON k.agent_id=a.id AND k.message_id=m.id
                  WHERE m.id=?1 AND a.id=?2",
-                params![id, agent],
-                |r| r.get(0),
             )?;
-            if n == 0 {
-                return Err(not_found(format!("no message {id} in your project")));
-            }
-            let tid: i64 =
-                st.db
-                    .query_row("SELECT thread_id FROM messages WHERE id=?1", [id], |r| {
-                        r.get(0)
-                    })?;
-            Self::require_thread_read(&st, tid, agent)?;
-        }
-        for id in ids {
-            st.db.execute(
+            let mut write = st.db.prepare_cached(
                 "INSERT OR REPLACE INTO marks(agent_id,message_id,mark) VALUES(?1,?2,?3)",
-                params![agent, id, mark],
             )?;
-        }
-        Ok(())
+            for id in &ids {
+                let (tid, sender, previous): (i64, i64, String) = lookup
+                    .query_row(params![id, agent], |r| {
+                        Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                    })
+                    .optional()?
+                    .ok_or_else(|| not_found(format!("no message {id} in your project")))?;
+                Self::require_thread_read(st, tid, agent)?;
+                own += usize::from(sender == agent);
+                if previous != mark {
+                    changed += write.execute(params![agent, id, mark])?;
+                }
+            }
+            Ok(json!({"count": ids.len(), "mark": mark, "changed": changed, "own": own}))
+        })
     }
 
     // ---------- locks ----------
