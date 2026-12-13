@@ -1421,3 +1421,40 @@ test('permission presets only validate, using this project and the prospective r
   }
   assert.deepEqual(snapshot(),before);
 }));
+
+test('a compressed project snapshot restores permission sources and policy without reviving a worker',async()=>isolated(async({api,project,db,root})=>{
+  db(c=>c.exec("UPDATE agents SET state='working'; UPDATE agents SET launched_by=1 WHERE id=2"));
+  const route='/agents/1/permissions', grant={...selfGrant('guidance'),limits:{occasions:['wake'],max_bytes:5000}};
+  const settings=(await api('GET','/configs/default')).settings;
+  const policy={guidance_bytes:null,compact_bytes:3500};
+  await api('PUT','/projects/'+project.id+'/config',{custom:{...settings,preference_limits:policy}});
+  await api('PUT',route,{version:(await api('GET',route)).version,grants:[delegation(grant,'unlimited')]});
+  const [issued]=(await api('POST','/agents/2/permissions/issue',{agent:1,grants:[grant]})).issued;
+  const pref='/agents/2/preferences', guidance={text:'Comparison text. '.repeat(150),occasions:['wake']};
+  await api('POST',pref,{agent:2,version:(await api('GET',pref+'?viewer=2')).version,preferences:{guidance}});
+  const source=path.join(root,'synthetic.tar.zst');
+  await api('POST','/projects/'+project.id+'/export',{destination:source});
+  const original=await api('GET',route);
+  await isolated(async destination=>{
+    const folder=path.join(destination.root,'restored');
+    fs.mkdirSync(folder);
+    const inspected=await destination.api('POST','/projects/inspect-archive',{source});
+    assert.equal(inspected.project,project.id);
+    const imported=await destination.api('POST','/projects/import',{source,path:folder,version:inspected.version});
+    assert.equal(imported.workers_started,0);
+    const pathFor=route=>'/p/'+project.id+route;
+    const restored=await destination.api('GET',pathFor(route));
+    assert.deepEqual(restored.delegation.issued,[issued]);
+    assert.notEqual(restored.version,original.version,'edit versions stay in their original installation');
+    const result=await destination.api('GET',pathFor(pref));
+    assert.deepEqual(result.preference_limits,policy);
+    assert.deepEqual(result.guidance,{author:2,value:guidance});
+    assert.equal((await destination.api('GET',pathFor('/agents/2'))).state,'paused');
+    await destination.denied('PUT',pathFor(route),{grants:[],version:original.version});
+    const plan=await destination.api('POST',pathFor(route+'/preview'),{grants:[],version:restored.version});
+    assert.equal(plan.affected[0].id,issued.id);
+    await destination.api('PUT',pathFor(route),{grants:[],version:plan.version});
+    assert.equal((await destination.api('GET',pathFor('/agents/2/permissions'))).delegation,undefined);
+  });
+  assert.deepEqual(await api('GET',route),original,'editing the restored copy leaves the source untouched');
+}));
