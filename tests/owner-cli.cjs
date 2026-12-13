@@ -92,8 +92,12 @@ test('owner prompt-rule commands isolate projects, reject stale edits and previe
   const saved=file('rules.json',rules);
   await ok(settings(project.id,'set-prompt-rules','--file',saved,'--version',empty.version));
   assert.deepEqual((await ok(settings(second.id,'prompt-rules'))).rules,[]);
-  assert.equal((await ok(settings(project.id,'prompt-preview','wake','--agent','1'))).additions[0].text,rules[0].text);
-  assert.deepEqual((await ok(settings(project.id,'prompt-preview','wake','--agent','2'))).additions,[]);
+  // A synthetic agent without a session receives the full first-turn briefing.
+  const preview=id=>ok(settings(project.id,'prompt-preview','wake','--agent',id,'--max-bytes','65536'));
+  const first=await preview('1');
+  assert.match(first.builtin,/## Your task/);
+  assert.equal(first.additions[0].text,rules[0].text);
+  assert.deepEqual((await preview('2')).additions,[]);
   const stale=await cli(settings(project.id,'set-prompt-rules','--file',saved,'--version',empty.version));
   assert.notEqual(stale.code,0); assert.match(stale.stderr,/changed/i);
 }));
@@ -132,16 +136,17 @@ test('owner configuration, permissions, scoped controls and structured output cr
   for (const args of [['agents'],['agent','1'],['projects'],['configs'],['limits'],['threads'],['locks'],['activity'],['history'],['subscriptions','--agent','1']]) {
     const result=await ok(scoped(['--json',...args]));assert.equal(typeof result,'object');
   }
+  const pause=await ok(scoped(['--json','pause-all']));
+  assert.ok(pause.results.every(row=>row.project===project.id));
+  assert.equal(db.prepare('SELECT state FROM agents WHERE id=1').get().state,'paused');
   const thread=await ok(scoped(['--json','thread','new','--title','Sample thread','--members','1']));
   const sent=await ok(scoped(['--json','send','--thread',String(thread.id),'Sample text']));
   assert.ok(sent.id>0);
+  assert.match(sent.not_woken.find(entry=>entry.agent===1).reason,/paused/);
   assert.equal((await ok(scoped(['--json','read',String(sent.id)]))).text,'Sample text');
   const read=await ok(scoped(['--json','thread','read',String(thread.id)]));
   assert.equal(read.messages.items[0].id,sent.id);
   const search=await ok(scoped(['--json','messages','--id',String(sent.id)]));assert.equal(search.items[0].id,sent.id);
-  const pause=await ok(scoped(['--json','pause-all']));
-  assert.ok(pause.results.every(row=>row.project===project.id));
-  assert.equal(db.prepare('SELECT state FROM agents WHERE id=1').get().state,'paused');
   const empty=await ok(['--project',second.id,'--json','agents']);assert.equal(empty.total,0);
   const rootReceipt=await cli(['--json','receipt','999999','--global']);assert.notEqual(rootReceipt.code,0);assert.doesNotMatch(rootReceipt.stderr,/isn't in an acom project/);
 }));
@@ -291,4 +296,15 @@ test('the issues directory is owner-only, validates scope and keeps empty reads 
   assert.equal((await api('/issues/1/acknowledge',{version:1})).status,404);
   assert.notEqual((await cli(['issues','list'],{extraEnv:{ACOM_ID:'1',ACOM_URL:base+'/p/'+project.id}})).code,0);
   assert.deepEqual(await ok(['issues','list']),all);
+}));
+
+test('missing provider on a direct wake preserves the sent message and records a visible startup failure',()=>fixture(async({ok,project,db})=>{
+  const scoped=(...args)=>ok(['--project',project.id,'--json',...args]);
+  const thread=await scoped('thread','new','--title','Wake attempt','--members','1');
+  const sent=await scoped('send','--thread',String(thread.id),'Saved despite a failed start');
+  assert.match(sent.not_woken.find(entry=>entry.agent===1).reason,/message saved/i);
+  assert.equal(db.prepare('SELECT state FROM agents WHERE id=1').get().state,'crashed');
+  assert.equal((await scoped('read',String(sent.id))).text,'Saved despite a failed start');
+  const issues=await scoped('issues','list','--agent-id','1');
+  assert.ok(issues.items.some(item=>item.code==='agent.start'&&item.details.phase==='message'));
 }));

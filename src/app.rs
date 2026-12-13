@@ -3653,6 +3653,14 @@ impl App {
         )?)
     }
 
+    fn bulk_controls(ids: Vec<i64>, errors: Vec<String>) -> Value {
+        let mut result = json!({"ids":ids});
+        if !errors.is_empty() {
+            result["errors"] = json!(errors);
+        }
+        result
+    }
+
     pub fn pause_all(self: &Arc<Self>, project: Option<i64>, by: &str) -> R<Value> {
         let mut st = self.lock();
         let ids = Self::action_ids(&st, project, PAUSE_ELIGIBLE)?;
@@ -3669,7 +3677,7 @@ impl App {
                 Err(e) => errors.push(format!("agent {id}: {}", e.1)),
             }
         }
-        Ok(json!({"ids":paused,"errors":errors}))
+        Ok(Self::bulk_controls(paused, errors))
     }
 
     pub fn resume_all(self: &Arc<Self>, project: Option<i64>, by: &str) -> R<Value> {
@@ -3697,7 +3705,7 @@ impl App {
                 Err(e) => errors.push(format!("agent {id}: {}", e.1)),
             }
         }
-        Ok(json!({"ids":resumed,"errors":errors}))
+        Ok(Self::bulk_controls(resumed, errors))
     }
 
     /// Unlike Resume all, leave manual and usage-limit pauses alone.
