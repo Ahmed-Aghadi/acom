@@ -1894,6 +1894,102 @@ test('named configs can be saved, reused, renamed and removed only when unused',
   assert.equal(await page.locator('#remove-config').count(), 0);
 }));
 
+test('partial Save as new config retries only its missing project binding',async()=>fixture(async(page,data)=>{
+  let bindings=0;
+  await page.route(`**/projects/${projectId(1)}/config`,route=>{
+    bindings++;
+    return bindings===1?route.fulfill({status:503,json:{error:'Synthetic binding failure'}}):route.continue();
+  });
+  await page.locator('[data-page=settings]').click();
+  await (await visibleControl(page,'[data-limit=active] [name=hard]')).fill('12');
+  await page.locator('#save-config-as').click();
+  await (await visibleControl(page,'#config-form [name=name]')).fill('Synthetic large jobs');
+  await (await visibleControl(page,'#config-form button.primary')).click();
+  await page.locator('#toast').filter({hasText:'created, but project application could not be confirmed'}).waitFor();
+  assert.equal(data.configs.length,3);
+  assert.equal(data.projects[0].config,configId(2));
+  assert.equal(await page.locator('#config-dialog').isVisible(),false);
+  assert.equal(await page.locator('#config-select').inputValue(),configId(3));
+  assert.equal(await page.locator('[form=settings-form]').innerText(),'Apply configuration');
+  await page.locator('[form=settings-form]').click();
+  await page.locator('#toast').filter({hasText:'Settings saved'}).waitFor();
+  assert.equal(data.projects[0].config,configId(3));
+  assert.equal(data.configs.length,3);
+  assert.equal(bindings,2);
+  assert.equal(data.requests.filter(request=>request.url==='/configs'&&request.method==='POST').length,1);
+}));
+
+test('cross-field safeguard error reveals and focuses its input across settings tabs',async()=>fixture(async(page,data)=>{
+  await page.locator('[data-page=settings]').click();
+  await page.locator('#settings-jump-limits').click();
+  const details=page.locator('#settings-limits details').filter({has:page.locator('[name=max_agents_created]')});
+  await (await visibleControl(page,details.locator(':scope > summary'))).click();
+  await details.locator('[data-crash-provider=claude] [name=failures]').fill('3');
+  await page.locator('#settings-jump-prompts').click();
+  await page.locator('[form=settings-form]').click();
+  await page.locator('#toast').filter({hasText:'both a failure count and a window'}).waitFor();
+  assert.equal(await page.locator('#settings-jump-limits').getAttribute('aria-selected'),'true');
+  const missing=details.locator('[data-crash-provider=claude] [name=window_secs]');
+  assert.equal(await missing.isVisible(),true);
+  assert.equal(await missing.evaluate(input=>input===document.activeElement),true);
+  assert.equal(data.requests.length,0);
+  await missing.fill('3600');
+  await page.locator('[form=settings-form]').click();
+  await page.locator('#toast').filter({hasText:'Settings saved'}).waitFor();
+  assert.equal(data.settings.limits.provider_crashes.claude.window_secs,3600);
+}));
+
+test('partial shared edit keeps committed settings and retries only a changed project binding',async()=>fixture(async(page,data)=>{
+  data.configs.push({id:configId(3),name:'Alternate',settings:settings()});
+  await reloadPage(page);
+  await page.locator('[data-page=settings]').click();
+  await (await visibleControl(page,'#config-select')).selectOption(configId(3));
+  await (await visibleControl(page,'[data-limit=active] [name=hard]')).fill('12');
+  let bindings=0;
+  await page.route(`**/projects/${projectId(1)}/config`,route=>{
+    bindings++;
+    return bindings===1?route.fulfill({status:503,json:{error:'Synthetic binding failure'}}):route.continue();
+  });
+  await page.locator('[form=settings-form]').click();
+  await page.locator('#toast').filter({hasText:'saved, but project application could not be confirmed'}).waitFor();
+  assert.equal(data.configs[2].settings.limits.active.hard,12);
+  assert.equal(data.projects[0].config,configId(2));
+  assert.equal(await page.locator('#settings-save-state').textContent(),'Selection not applied');
+  await page.locator('[form=settings-form]').click();
+  await page.locator('#toast').filter({hasText:'Settings saved'}).waitFor();
+  assert.equal(data.projects[0].config,configId(3));
+  assert.equal(bindings,2);
+  assert.equal(data.requests.filter(request=>request.url===`/configs/${configId(3)}`&&request.method==='PUT').length,1);
+}));
+
+test('editing an already applied shared config avoids an unrelated binding write',async()=>fixture(async(page,data)=>{
+  await page.locator('[data-page=settings]').click();
+  await (await visibleControl(page,'[data-limit=active] [name=hard]')).fill('12');
+  await saveSettings(page);
+  assert.equal(data.settings.limits.active.hard,12);
+  assert.equal(data.requests.filter(request=>request.url===`/projects/${projectId(1)}/config`).length,0);
+}));
+
+test('an unconfirmed binding response reconciles committed state without a duplicate retry',async()=>fixture(async(page,data)=>{
+  let bindings=0;
+  await page.route(`**/projects/${projectId(1)}/config`,async route=>{
+    bindings++;
+    await route.fetch();
+    await route.fulfill({status:503,json:{error:'Synthetic response lost after commit'}});
+  });
+  await page.locator('[data-page=settings]').click();
+  await page.locator('#save-config-as').click();
+  await (await visibleControl(page,'#config-form [name=name]')).fill('Synthetic committed config');
+  await (await visibleControl(page,'#config-form button.primary')).click();
+  await page.locator('#toast').filter({hasText:'could not be confirmed'}).waitFor();
+  assert.equal(data.projects[0].config,configId(3));
+  await page.evaluate(()=>refresh());
+  await page.waitForFunction(()=>state.project?.config===state.editor?.config&&!state.editor?.pending);
+  assert.equal(await page.locator('[form=settings-form]').isDisabled(),true);
+  assert.equal(bindings,1);
+  assert.equal(data.configs.length,3);
+}));
+
 test('duplicate config names keep the draft and dialog for correction', async () => fixture(async (page, data) => {
   await page.locator('[data-page=settings]').click();
   await (await visibleControl(page,'[data-limit=active] [name=hard]')).fill('9');

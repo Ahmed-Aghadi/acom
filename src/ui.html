@@ -5036,6 +5036,7 @@
     window.addEventListener('focus', markThreadRead);
 
     function syncSettings(force = false) {
+      if (state.editor?.pending && !state.editor.dirty && state.editor.project === state.project?.id && state.editor.config === state.project?.config) state.editor.pending=false;
       if (!state.settings || state.saving || state.configLoading || ((state.editor?.dirty || state.editor?.pending) && !force)) return;
       const project = state.project?.id ?? null;
       const config = state.project ? state.project.config : (state.editor?.project == null ? state.editor?.config ?? 'default' : 'default');
@@ -6935,6 +6936,19 @@
       }
     });
 
+    function settingsFailure(message,control) {
+      const error=new Error(message);error.control=control;throw error;
+    }
+    function showSettingsError(error) {
+      const control=error.control;
+      if (control?.isConnected) {
+        const section=control.closest('.settings-section');
+        if (section) settingsTabs?.select(section.id.slice('settings-'.length));
+        for (let parent=control.parentElement;parent&&parent!==$('#settings-form');parent=parent.parentElement) if(parent.tagName==='DETAILS')parent.open=true;
+        control.focus({preventScroll:true});control.scrollIntoView({block:'center'});
+      }
+      toast(error.message,true);
+    }
     function collectSettings() {
       const form = $('#settings-form');
       const next = structuredClone(state.editor.settings);
@@ -6945,10 +6959,12 @@
         h.model = $('[name=model]', root).value; h.effort = $('[name=effort]', root).value;
         h.models = checked(root, 'allowed_model'); h.efforts = checked(root, 'allowed_effort');
         if (h.model === '__custom__') {
-          h.model = customModel($('[name=custom_model]', root).value);
+          const input=$('[name=custom_model]', root);
+          try {h.model = customModel(input.value);} catch(error) {settingsFailure(error.message,input);}
           if (!h.models.includes(h.model)) h.models.push(h.model);
         }
-        h.flags = parseFlags($('[name=flags]', root).value);
+        const flags=$('[name=flags]', root);
+        try {h.flags = parseFlags(flags.value);} catch(error) {settingsFailure(error.message,flags);}
       });
       form.querySelectorAll('[data-limit]').forEach(root => {
         const [kind, name] = root.dataset.limit.split('.');
@@ -6958,10 +6974,10 @@
       });
       function optionalCount(root,name,min,max=4294967295) {
         const input=root.querySelector('[name="'+name+'"]');
-        if (input.validity.badInput) throw new Error('Enter a whole number for '+input.labels[0].textContent.trim()+'.');
+        if (input.validity.badInput) settingsFailure('Enter a whole number for '+input.labels[0].textContent.trim()+'.',input);
         if (input.value==='') return null;
         const value=Number(input.value);
-        if (!Number.isInteger(value)||value<min||value>max) throw new Error(input.labels[0].textContent.trim()+' must be a whole number from '+min+' to '+max+'.');
+        if (!Number.isInteger(value)||value<min||value>max) settingsFailure(input.labels[0].textContent.trim()+' must be a whole number from '+min+' to '+max+'.',input);
         return value;
       }
       for (const key of ['max_agents_created','delegated_crash_retries']) {
@@ -6972,27 +6988,31 @@
       for (const section of form.querySelectorAll('[data-crash-provider]')) {
         const provider=section.dataset.crashProvider;
         const unresolved=optionalCount(section,'unresolved',1), failures=optionalCount(section,'failures',1), window_secs=optionalCount(section,'window_secs',1);
-        if ((failures==null)!==(window_secs==null)) throw new Error(provider+' needs both a failure count and a window length.');
+        if ((failures==null)!==(window_secs==null)) settingsFailure(provider+' needs both a failure count and a window length.',section.querySelector(`[name=${failures==null?'failures':'window_secs'}]`));
         if (unresolved!=null || failures!=null) thresholds[provider]={unresolved,failures,window_secs};
       }
       if (Object.keys(thresholds).length) next.limits.provider_crashes=thresholds; else delete next.limits.provider_crashes;
       next.max_lock_ttl_secs = Number($('[name=max_lock_ttl_secs]', form).value);
-      if (!Number.isInteger(next.max_lock_ttl_secs) || next.max_lock_ttl_secs < 1 || next.max_lock_ttl_secs > 4294967295) throw new Error('Maximum lock TTL must be a positive whole number of seconds (at most 4294967295).');
+      if (!Number.isInteger(next.max_lock_ttl_secs) || next.max_lock_ttl_secs < 1 || next.max_lock_ttl_secs > 4294967295) settingsFailure('Maximum lock TTL must be a positive whole number of seconds (at most 4294967295).',$('[name=max_lock_ttl_secs]',form));
       next.auto_resume = $('[name=auto_resume]', form).checked;
       next.done_closes = $('[name=done_closes]', form).checked;
       next.allow_agent_model_change = $('[name=allow_agent_model_change]', form).checked;
       next.allow_agent_effort_change = $('[name=allow_agent_effort_change]', form).checked;
       next.crash_retries = Object.create(null);
       form.querySelectorAll('[data-retry-rule]').forEach(root => {
-        const selected = (name, custom) => $('[name='+name+']',root).value === '__custom__' ? customModel($('[name='+custom+']',root).value) : $('[name='+name+']',root).value;
+        const selected = (name, custom) => {
+          const input=$('[name='+name+']',root),customInput=$('[name='+custom+']',root);
+          if(input.value!=='__custom__')return input.value;
+          try{return customModel(customInput.value);}catch(error){settingsFailure(error.message,customInput);}
+        };
         const source = selected('retry_source','retry_custom_source');
-        if (Object.hasOwn(next.crash_retries, source)) throw new Error(`Only one retry rule is allowed for ${source}.`);
+        if (Object.hasOwn(next.crash_retries, source)) settingsFailure(`Only one retry rule is allowed for ${source}.`,$('[name=retry_source]',root));
         const sameModelRetries = Number($('[name=same_model_retries]', root).value);
-        if (!Number.isInteger(sameModelRetries) || sameModelRetries < 0 || sameModelRetries > 4294967295) throw new Error('Same-model retries must be a whole number from 0 to 4294967295.');
+        if (!Number.isInteger(sameModelRetries) || sameModelRetries < 0 || sameModelRetries > 4294967295) settingsFailure('Same-model retries must be a whole number from 0 to 4294967295.',$('[name=same_model_retries]',root));
         const rule = {harness:$('[name=retry_harness]',root).value,model:selected('retry_model','retry_custom_model'),same_model_retries:sameModelRetries};
         const target = next.harnesses[rule.harness];
-        if (source === rule.model) throw new Error('Choose a different replacement model.');
-        if (!target?.enabled || !target.models.includes(rule.model)) throw new Error('Enable the retry provider and allow its model in Harnesses.');
+        if (source === rule.model) settingsFailure('Choose a different replacement model.',$('[name=retry_model]',root));
+        if (!target?.enabled || !target.models.includes(rule.model)) settingsFailure('Enable the retry provider and allow its model in Harnesses.',$('[name=retry_model]',root));
         next.crash_retries[source] = rule;
       });
       next.preference_limits = {guidance_bytes:optionalCount(form,'guidance_bytes',1,10485760),compact_bytes:optionalCount(form,'compact_bytes',1,10485760)};
@@ -7050,21 +7070,41 @@
       if (state.saving || state.configLoading) throw new Error('Wait for the current configuration request to finish before saving.');
       const editor = state.editor;
       const next = collectSettings();
+      const originalConfig=editor.config;
+      const dirty=editor.dirty;
       setSettingsBusy(true);
       toast('Saving settings…');
       try {
-        let config = editor.config;
+        let config = originalConfig, committed=false, created=false;
+        let configName=editor.name;
         if (name !== undefined) {
           const result = await api('/configs', { method: 'POST', body: JSON.stringify({ name, settings: next }) });
-          config = result.id;
+          config = result.id;configName=name;committed=created=true;
         } else if (config != null && config !== 'default') {
           const rename = $('[name=config_name]', $('#settings-form'))?.value.trim();
           if (settingsFingerprint(next) !== editor.baseline || (rename != null && rename !== editor.name)) {
             await api(`/configs/${config}`, { method: 'PUT', body: JSON.stringify({ settings: next, ...(rename == null ? {} : { name: rename }) }) });
+            configName=rename??editor.name;committed=true;
           }
         }
-        if (editor.project != null) {
-          await api(`/projects/${editor.project}/config`, { method: 'PUT', body: JSON.stringify(config == null ? { custom: next } : { config }) });
+        if (committed) {
+          const cached=state.configs.find(item=>item.id===config);
+          if (cached) Object.assign(cached,{name:configName,settings:structuredClone(next)});
+          else state.configs.push({id:config,name:configName,settings:structuredClone(next),projects:[]});
+          Object.assign(editor,{config,settings:structuredClone(next),name:configName,dirty:false,pending:editor.project!=null&&state.project?.config!==config});
+          renderSettings();
+        }
+        const needsBinding=editor.project!=null&&(config==null?dirty||editor.pending:state.project?.config!==config);
+        if (needsBinding) {
+          try {
+            await api(`/projects/${editor.project}/config`, { method: 'PUT', body: JSON.stringify(config == null ? { custom: next } : { config }) });
+          } catch(error) {
+            if (committed) {
+              const partial=new Error(`${created?'Configuration created':'Configuration saved'}, but project application could not be confirmed: ${error.message}. Check the applied configuration, then retry Apply configuration if needed.`);
+              partial.partialConfig=true;throw partial;
+            }
+            throw error;
+          }
         }
         state.editor = { project: editor.project, config, dirty: false, pending: false };
         await refresh();
@@ -7100,7 +7140,7 @@
     });
     $('#settings-form').addEventListener('submit', async event => {
       event.preventDefault();
-      try { await saveConfig(); } catch (error) { toast(error.message, true); }
+      try { await saveConfig(); } catch (error) { showSettingsError(error); }
     });
     $('#config-form').addEventListener('submit', async event => {
       event.preventDefault();
@@ -7109,7 +7149,10 @@
       try {
         await saveConfig(new FormData(form).get('name').trim());
         if (submission.current()) { $('#config-dialog').close(); form.reset(); }
-      } catch (error) { toast(error.message, true); }
+      } catch (error) {
+        if(error.partialConfig&&submission.current()){$('#config-dialog').close();form.reset();}
+        showSettingsError(error);
+      }
     });
 
     const agentTabs=window.acomNavigation.tabs($('#agent-tabs'), ['overview','activity','usage','coordination','configuration'].map(id=>({id,label:id.charAt(0).toUpperCase()+id.slice(1),panel:$(`#agent-section-${id}`)})), {
