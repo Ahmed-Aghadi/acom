@@ -359,17 +359,11 @@ impl Workspace {
     }
 
     fn summary(&self, project: &Project, engine: &App) -> R<Value> {
-        let (config, config_name): (Option<i64>, Option<String>) = engine.lock().db.query_row(
-            "SELECT CASE WHEN p.custom IS NULL THEN p.config END,
-                    CASE WHEN p.custom IS NOT NULL THEN 'Custom'
-                         WHEN p.config=1 THEN 'Default' ELSE c.name END
-             FROM projects p LEFT JOIN global.configs c ON c.id=p.config WHERE p.id=1",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )?;
-        let (counts, unread, _) = engine.dashboard_counts()?;
+        let st = engine.lock();
+        let (config, config_name) = App::workspace_config(&st)?;
+        let (counts, unread, _) = engine.dashboard_counts_locked(&st)?;
+        drop(st);
         let active = counts["working"].as_i64().unwrap() + counts["idle"].as_i64().unwrap();
-        let config = config.map(|id| engine.config_key(id)).transpose()?;
         Ok(json!({
             "id":project.id, "name":project.name, "path":project.path,
             "created_at":project.created_at, "source_instance":project.source_instance,
@@ -1750,6 +1744,8 @@ mod tests {
         let workspace = fixture.open();
         let added = workspace.add(&fixture.project("sample"), "user").unwrap();
         let engine = workspace.lookup(id(&added)).unwrap();
+        assert_eq!(added["config"], "default");
+        assert_eq!(added["config_name"], "Default");
         insert_idle(&engine);
         let (thread, _) = engine
             .create_thread(
@@ -1798,6 +1794,11 @@ mod tests {
         let custom = workspace.project(id(&added)).unwrap();
         assert!(custom["config"].is_null());
         assert_eq!(custom["config_name"], "Custom");
+        engine.set_project_config(1, Some(1), None, "user").unwrap();
+        let restored = workspace.project(id(&added)).unwrap();
+        assert_eq!(restored["config"], "default");
+        assert_eq!(restored["config_name"], "Default");
+        assert_eq!(restored["unread"], 2);
         workspace.shutdown().unwrap();
     }
 

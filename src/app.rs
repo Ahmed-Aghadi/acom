@@ -6946,26 +6946,44 @@ impl App {
          AND EXISTS(SELECT 1 FROM member_intervals i WHERE i.thread_id=t.id AND i.agent_id=0
            AND m.id>i.start_after AND (i.end_after IS NULL OR m.id<=i.end_after))";
 
+    const CONFIG_NAME_SQL: &str = "CASE WHEN p.custom IS NOT NULL THEN 'Custom' WHEN p.config=1 THEN 'Default' ELSE c.name END";
+
     fn project_sql() -> String {
         format!("SELECT p.id,p.name,p.path,CASE WHEN p.custom IS NULL THEN p.config END config,
-          CASE WHEN p.custom IS NOT NULL THEN 'Custom' WHEN p.config=1 THEN 'Default' ELSE c.name END config_name,
+          {} config_name,
           (SELECT count(*) FROM agents a WHERE a.project=p.id) agents,
           (SELECT count(*) FROM agents a WHERE a.project=p.id AND a.state IN ('working','idle')) active,
           (SELECT count(*) FROM ({}) m LEFT JOIN user_reads r ON r.thread_id=m.thread_id
            WHERE m.project=p.id AND m.id>coalesce(r.message_id,0)) unread
-         FROM projects p LEFT JOIN global.configs c ON c.id=p.config", Self::OWNER_RECEIVED_MESSAGES)
+         FROM projects p LEFT JOIN global.configs c ON c.id=p.config", Self::CONFIG_NAME_SQL, Self::OWNER_RECEIVED_MESSAGES)
+    }
+
+    pub(crate) fn workspace_config(st: &St) -> R<(Option<String>, Option<String>)> {
+        let sql = format!(
+            "SELECT CASE WHEN p.custom IS NOT NULL THEN NULL
+                         WHEN p.config=1 THEN 'default' ELSE c.uuid END, {}
+             FROM projects p LEFT JOIN global.configs c ON c.id=p.config
+             WHERE p.id=1 AND (p.custom IS NOT NULL OR p.config IS NULL OR p.config=1 OR c.id IS NOT NULL)",
+            Self::CONFIG_NAME_SQL
+        );
+        st.db
+            .prepare_cached(&sql)?
+            .query_row([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .optional()?
+            .ok_or_else(|| not_found("no saved configuration"))
     }
 
     /// Each workspace engine contains one project. Polls read revision counters;
     /// a message never forces a rescan of agents, or vice versa.
     pub(crate) fn dashboard_counts(&self) -> R<(Value, i64, bool)> {
-        let st = self.lock();
-        let (agents_version, unread_version): (i64, i64) = st.db.query_row(
+        self.dashboard_counts_locked(&self.lock())
+    }
+
+    pub(crate) fn dashboard_counts_locked(&self, st: &St) -> R<(Value, i64, bool)> {
+        let (agents_version, unread_version): (i64, i64) = st.db.prepare_cached(
             "SELECT (SELECT value FROM view_revisions WHERE name='agents'), sum(value)
              FROM view_revisions WHERE name IN ('threads','messages','members','member_intervals','user_reads')",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )?;
+        )?.query_row([], |r| Ok((r.get(0)?, r.get(1)?)))?;
         let mut cache = self
             .dashboard_cache
             .lock()
