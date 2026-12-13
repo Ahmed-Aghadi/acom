@@ -246,73 +246,130 @@ impl App {
         let change: Change = serde_json::from_value(input.clone())
             .map_err(|e| bad(format!("invalid permission change: {e}")))?;
         let mut st = self.lock();
-        let result=st.atomic(|st|{
-            let live=live_rules(&st.db,1)?;
-            let persistent=matches!(change,Change::Live{..}|Change::Remove{..});
-            let mut rule=match &change{
-                Change::Add{rule}|Change::Replace{rule}|Change::Revoke{rule}=>rule.clone(),
-                Change::Live{rule}=>{
-                    if live.len()>=64{return Err(conflict("at most 64 live permission rules"))}
+        let result = st.atomic(|st| {
+            let live = live_rules(&st.db, 1)?;
+            let persistent = matches!(change, Change::Live { .. } | Change::Remove { .. });
+            let mut rule = match &change {
+                Change::Add { rule } | Change::Replace { rule } | Change::Revoke { rule } => rule.clone(),
+                Change::Live { rule } => {
+                    if live.len() >= 64 {
+                        return Err(conflict("at most 64 live permission rules"));
+                    }
                     rule.clone()
                 }
-                Change::Remove{id}=>live.iter().find(|(key,_)|key==id).ok_or_else(||not_found("no such live permission rule"))?.1.clone(),
+                Change::Remove { id } => live
+                    .iter()
+                    .find(|(key, _)| key == id)
+                    .ok_or_else(|| not_found("no such live permission rule"))?
+                    .1
+                    .clone(),
             };
-            rule.validate(&st.db,1,persistent)?;
-            if matches!(change,Change::Live{..})&&live.iter().any(|(_,r)|json!(r)==json!(rule)){return Err(conflict("this live permission rule already exists"))}
-                let source=if expected.is_some(){match &change{
-                    Change::Live{..}=>{
-                        st.db.execute("INSERT INTO permission_rules(project,rule) VALUES(1,?1)",[json!(rule).to_string()])?;
+            rule.validate(&st.db, 1, persistent)?;
+            if matches!(change, Change::Live { .. }) && live.iter().any(|(_, r)| json!(r) == json!(rule)) {
+                return Err(conflict("this live permission rule already exists"));
+            }
+            let source = if expected.is_some() {
+                match &change {
+                    Change::Live { .. } => {
+                        st.db.execute(
+                            "INSERT INTO permission_rules(project,rule) VALUES(1,?1)",
+                            [json!(rule).to_string()],
+                        )?;
                         Some(st.db.last_insert_rowid())
                     }
-                    Change::Remove{id}=>{st.db.execute("DELETE FROM permission_rules WHERE id=?1",[id])?;Some(*id)}
-                    _=>None
-                }}else{None};
-            let mut preview=vec![];
-            let mut count=0;
-            let mut changed=0;
-            let mut next=None;
-            let mut fingerprint_parts=vec![fingerprint(format!("{}:{input}:{notify}:{}",self.home.display(),json!(live)))];
-            let mut cursor=st.db.prepare("SELECT id FROM agents WHERE project=1 AND state<>'replaced' ORDER BY id")?;
-            for row in cursor.query_map([],|r|r.get::<_,i64>(0))?{
-                let id=row?;
-                let a=st.agent(id)?;
-                fingerprint_parts.push(fingerprint((id,&a.grp,a.launched_by)));
-                if !rule.matches(st,&a)?{continue;}
-                count+=1;
-                let before=grants(st,id)?;
-                fingerprint_parts.push(fingerprint(json!(before).to_string()));
-                let supplied=for_recipient(&rule.grants,id);
-                if supplied.is_empty() && !persistent {return Err(bad(format!("agent {id} would only target itself. Exclude it or choose another target")));}
-                let updated=update_direct(&before,&change,supplied.clone());
-                let updated=normalize_rules(&st.db,id,1,updated)?;
-                let different=if persistent{!supplied.is_empty()}else{before!=updated};
-                if different {changed+=1;}
-                if expected.is_some() && different{
-                    if persistent {
-                        st.event(1,Some(id),None,"agent.permission-rule","user",json!({"operation":input["operation"],"source":source}))?;
-                        notice(st,id,notify)?;
-                    }else{write_direct(st,id,&updated,"user",notify)?;}
+                    Change::Remove { id } => {
+                        st.db
+                            .execute("DELETE FROM permission_rules WHERE id=?1", [id])?;
+                        Some(*id)
+                    }
+                    _ => None,
                 }
-                if expected.is_none() && id>after{
-                    if preview.len()<limit{
-                        let mut remaining=vec![];
-                        for (key,existing) in &live{
-                            if existing.matches(st,&a)? && !matches!(&change,Change::Remove{id:old} if key==old){
+            } else {
+                None
+            };
+            let mut preview = vec![];
+            let mut count = 0;
+            let mut changed = 0;
+            let mut next = None;
+            let mut fingerprint_parts = vec![fingerprint(format!(
+                "{}:{input}:{notify}:{}",
+                self.home.display(),
+                json!(live)
+            ))];
+            let mut cursor = st
+                .db
+                .prepare("SELECT id FROM agents WHERE project=1 AND state<>'replaced' ORDER BY id")?;
+            for row in cursor.query_map([], |r| r.get::<_, i64>(0))? {
+                let id = row?;
+                let a = st.agent(id)?;
+                fingerprint_parts.push(fingerprint((id, &a.grp, a.launched_by)));
+                if !rule.matches(st, &a)? {
+                    continue;
+                }
+                count += 1;
+                let before = grants(st, id)?;
+                fingerprint_parts.push(fingerprint(json!(before).to_string()));
+                let supplied = for_recipient(&rule.grants, id);
+                if supplied.is_empty() && !persistent {
+                    return Err(bad(format!(
+                        "agent {id} would only target itself. Exclude it or choose another target"
+                    )));
+                }
+                let updated = update_direct(&before, &change, supplied.clone());
+                let updated = normalize_rules(&st.db, id, 1, updated)?;
+                let different = if persistent {
+                    !supplied.is_empty()
+                } else {
+                    before != updated
+                };
+                if different {
+                    changed += 1;
+                }
+                if expected.is_some() && different {
+                    if persistent {
+                        st.event(
+                            1,
+                            Some(id),
+                            None,
+                            "agent.permission-rule",
+                            "user",
+                            json!({"operation":input["operation"],"source":source}),
+                        )?;
+                        notice(st, id, notify)?;
+                    } else {
+                        write_direct(st, id, &updated, "user", notify)?;
+                    }
+                }
+                if expected.is_none() && id > after {
+                    if preview.len() < limit {
+                        let mut remaining = vec![];
+                        for (key, existing) in &live {
+                            if existing.matches(st, &a)?
+                                && !matches!(&change,Change::Remove{id:old} if key==old)
+                            {
                                 remaining.push(*key);
                             }
                         }
                         preview.push(json!({"id":id,"name":a.name,"changed":different,"direct":before,"after":updated,"remaining_rules":remaining,"applicable":supplied}));
-                    }else{next=preview.last().and_then(|r|r["id"].as_i64());}
+                    } else {
+                        next = preview.last().and_then(|r| r["id"].as_i64());
+                    }
                 }
             }
             drop(cursor);
-            let version=fingerprint(fingerprint_parts);
-            if let Some(expected)=expected{
-                if version!=expected{return Err(conflict("permission preview changed; preview again before applying"))}
+            let version = fingerprint(fingerprint_parts);
+            if let Some(expected) = expected {
+                if version != expected {
+                    return Err(conflict(
+                        "permission preview changed; preview again before applying",
+                    ));
+                }
                 st.event(1,None,None,"project.permissions","user",json!({"operation":input["operation"],"source":source,"rule":rule,"changed":changed,"notify":notify}))?;
                 return Ok(json!({"applied":true,"changed":changed,"recipients":count,"source":source}));
             }
-            Ok(json!({"version":version,"items":preview,"recipients":count,"changed":changed,"next_after":next,"rule":rule}))
+            Ok(
+                json!({"version":version,"items":preview,"recipients":count,"changed":changed,"next_after":next,"rule":rule}),
+            )
         })?;
         if expected.is_some() {
             self.cv.notify_all();

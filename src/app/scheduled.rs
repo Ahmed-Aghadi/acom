@@ -25,30 +25,62 @@ impl App {
             ));
         }
         let mut st = self.lock();
-        st.atomic(|st|{
-            let created=now();
-            if due.is_some_and(|at|at<=created||at>253402300799){
-                return Err(bad("not-before requires a future Unix timestamp in seconds"));
+        st.atomic(|st| {
+            let created = now();
+            if due.is_some_and(|at| at <= created || at > 253402300799) {
+                return Err(bad(
+                    "not-before requires a future Unix timestamp in seconds",
+                ));
             }
             // Validate the complete resolved launch without allocating a permanent identity.
             st.db.execute_batch("SAVEPOINT schedule_check")?;
-            let (id,warnings)=self.prepare_launch(st,by,None,project,req.clone(),LaunchMode::Preview)?;
-            options.clone().install(st,id,by,None)?;
-            let a=st.agent(id)?;
-            st.db.execute_batch("ROLLBACK TO schedule_check; RELEASE schedule_check")?;
-            req.harness=Some(a.harness.clone());
-            req.model=Some(a.model.clone());
-            req.effort=Some(a.effort.clone());
-            let (win,reset)=if let Some(window)=window {
-                let watch=subscriptions::normalize_usage(st,&UsageWatch{provider:a.harness.clone(),window,condition:"reset-due".into(),percent:None})?;
-                let reset:Option<i64>=st.db.query_row("SELECT resets_at FROM global.usage WHERE provider=?1 AND win=?2",params![a.harness,watch.window],|r|r.get(0)).optional()?.flatten();
-                (Some(watch.window),Some(reset.ok_or_else(||bad("no observed reset time for this provider window"))?))
-            }else{(None,None)};
-            let due=due.or(reset).unwrap();
+            let (id, warnings) =
+                self.prepare_launch(st, by, None, project, req.clone(), LaunchMode::Preview)?;
+            options.clone().install(st, id, by, None)?;
+            let a = st.agent(id)?;
+            st.db
+                .execute_batch("ROLLBACK TO schedule_check; RELEASE schedule_check")?;
+            req.harness = Some(a.harness.clone());
+            req.model = Some(a.model.clone());
+            req.effort = Some(a.effort.clone());
+            let (win, reset) = if let Some(window) = window {
+                let watch = subscriptions::normalize_usage(
+                    st,
+                    &UsageWatch {
+                        provider: a.harness.clone(),
+                        window,
+                        condition: "reset-due".into(),
+                        percent: None,
+                    },
+                )?;
+                let reset: Option<i64> = st
+                    .db
+                    .query_row(
+                        "SELECT resets_at FROM global.usage WHERE provider=?1 AND win=?2",
+                        params![a.harness, watch.window],
+                        |r| r.get(0),
+                    )
+                    .optional()?
+                    .flatten();
+                (
+                    Some(watch.window),
+                    Some(reset.ok_or_else(|| bad("no observed reset time for this provider window"))?),
+                )
+            } else {
+                (None, None)
+            };
+            let due = due.or(reset).unwrap();
             st.db.execute("INSERT INTO scheduled_launches(launcher,created,due,provider,model,effort,name,window,reset,request,state) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,'queued')",
-                params![by,created,due,a.harness,a.model,a.effort,req.name,win,reset,json!((&req,options)).to_string()])?;
-            let id=st.db.last_insert_rowid();
-            st.event(a.project,None,None,"launch.queued",&actor(by,None),json!({"schedule":id,"due":due,"provider":a.harness,"window":win}))?;
+                        params![by,created,due,a.harness,a.model,a.effort,req.name,win,reset,json!((&req,options)).to_string()])?;
+            let id = st.db.last_insert_rowid();
+            st.event(
+                a.project,
+                None,
+                None,
+                "launch.queued",
+                &actor(by, None),
+                json!({"schedule":id,"due":due,"provider":a.harness,"window":win}),
+            )?;
             Ok(json!({"schedule":id,"state":"queued","due":due,"window":win,"warnings":warnings}))
         })
     }
@@ -67,12 +99,23 @@ impl App {
 
     pub fn cancel_launch(&self, id: i64, by: i64) -> R<Value> {
         let mut st = self.lock();
-        st.atomic(|st|{
-            if by>0 && st.agent(by)?.state!="working"{return Err(conflict("only a working launcher can cancel its own schedule"));}
-            if st.db.execute("UPDATE scheduled_launches SET state='canceled',request=NULL,reason=NULL WHERE id=?1 AND state='queued' AND (?2=0 OR launcher=?2)",params![id,by])?!=1{
-                return Err(conflict("no matching queued launch"));
+        st.atomic(|st| {
+            if by > 0 && st.agent(by)?.state != "working" {
+                return Err(conflict(
+                    "only a working launcher can cancel its own schedule",
+                ));
             }
-            st.event(1,None,None,"launch.canceled",&actor(by,None),json!({"schedule":id}))?;
+            if st.db.execute("UPDATE scheduled_launches SET state='canceled',request=NULL,reason=NULL WHERE id=?1 AND state='queued' AND (?2=0 OR launcher=?2)",params![id,by])?!=1{
+                        return Err(conflict("no matching queued launch"));
+                    }
+            st.event(
+                1,
+                None,
+                None,
+                "launch.canceled",
+                &actor(by, None),
+                json!({"schedule":id}),
+            )?;
             Ok(json!({"schedule":id,"state":"canceled"}))
         })
     }
@@ -104,14 +147,27 @@ impl App {
                 );
             }
         }
-        let result=st.atomic(|st|{
-            let raw:String=st.db.query_row("SELECT request FROM scheduled_launches WHERE id=?1 AND state='queued'",[id],|r|r.get(0))?;
-            let (req,options):(LaunchReq,LaunchOptions)=serde_json::from_str(&raw).map_err(|_|bad("invalid scheduled request"))?;
-            options.authorize(by,None)?;
-            let (agent,warnings)=self.prepare_launch(st,by,None,Some(1),req,LaunchMode::Scheduled)?;
-            options.install(st,agent,by,None)?;
+        let result = st.atomic(|st| {
+            let raw: String = st.db.query_row(
+                "SELECT request FROM scheduled_launches WHERE id=?1 AND state='queued'",
+                [id],
+                |r| r.get(0),
+            )?;
+            let (req, options): (LaunchReq, LaunchOptions) =
+                serde_json::from_str(&raw).map_err(|_| bad("invalid scheduled request"))?;
+            options.authorize(by, None)?;
+            let (agent, warnings) =
+                self.prepare_launch(st, by, None, Some(1), req, LaunchMode::Scheduled)?;
+            options.install(st, agent, by, None)?;
             st.db.execute("UPDATE scheduled_launches SET state='starting',request=NULL,assigned=?2,reason=NULL WHERE id=?1",params![id,agent])?;
-            st.event(1,Some(agent),None,"launch.assigned","acom",json!({"schedule":id,"warnings":warnings}))?;
+            st.event(
+                1,
+                Some(agent),
+                None,
+                "launch.assigned",
+                "acom",
+                json!({"schedule":id,"warnings":warnings}),
+            )?;
             Ok(agent)
         });
         let (state, reason) = match result {

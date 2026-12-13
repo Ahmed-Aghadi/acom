@@ -100,10 +100,17 @@ pub(super) fn finish(st: &St, agent: i64, values: [Option<i64>; 5], complete: bo
 impl App {
     pub fn add_model_note(&self, note: ModelNote) -> R<Value> {
         note.validate()?;
-        self.lock().atomic(|st|{
+        self.lock().atomic(|st| {
             st.db.execute("INSERT INTO model_notes(provider,model,effective,weight,note,at) VALUES(?1,?2,?3,?4,?5,?6)",params![note.provider,note.model,note.effective,note.weight,note.note,now()])?;
-            let id=st.db.last_insert_rowid();
-            st.event(1,None,None,"project.model-note","user",json!({"id":id,"model":note.model,"effective":note.effective}))?;
+            let id = st.db.last_insert_rowid();
+            st.event(
+                1,
+                None,
+                None,
+                "project.model-note",
+                "user",
+                json!({"id":id,"model":note.model,"effective":note.effective}),
+            )?;
             Ok(json!({"id":id}))
         })
     }

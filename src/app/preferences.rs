@@ -190,10 +190,17 @@ fn can_edit(st: &St, a: &Agent, actor: i64, kind: &str, initial: bool) -> R<()> 
     if actor == 0 {
         return Ok(());
     }
-    if st.agent(actor)?.state != "working" || (initial && actor != a.launched_by) {
+    let controller = st.agent(actor)?;
+    // Only the scheduler can execute an initial request from an idle launcher.
+    let valid = if initial {
+        actor == a.launched_by && matches!(controller.state.as_str(), "idle" | "working")
+    } else {
+        controller.state == "working"
+    };
+    if !valid {
         return Err(Fail(
             403,
-            "requires an authorized working controller".into(),
+            "the controller cannot set this preference in its current state".into(),
         ));
     }
     let action = if initial { "initial" } else { "edit" };

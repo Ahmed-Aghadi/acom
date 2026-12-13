@@ -1098,3 +1098,36 @@ test('persistent context subscriptions use the peer snapshot and reject ambiguou
     assert.equal(db(c=>c.prepare('SELECT count(*) n FROM subscription_updates').get().n),1);
   });
 });
+
+test('scheduled initial guidance is reauthorized when the launcher has gone idle',async()=>{
+  await isolated(async({db,api})=>{
+    const schedule=async()=>{
+      db(c=>c.exec("UPDATE agents SET state='working' WHERE id=1"));
+      const job=await api('POST','/agents',{agent:1,task:'fixture',not_before:Math.floor(Date.now()/1000)+3600,
+        preferences:{guidance:{occasions:['launch'],text:'Synthetic note'}}});
+      db(c=>c.exec("UPDATE agents SET state='idle' WHERE id=1"));
+      return job.schedule;
+    };
+    const grant=async enabled=>{
+      const {version}=await api('GET','/agents/1/permissions');
+      await api('PUT','/agents/1/permissions',{version,grants:enabled?[{action:'initial-guidance',scope:'launched',states:['idle']}]:[]});
+    };
+    const trigger=async id=>{
+      db(c=>c.prepare('UPDATE scheduled_launches SET due=unixepoch() WHERE id=?').run(id));
+      for(let i=0;i<60;i++){
+        const row=db(c=>c.prepare('SELECT * FROM scheduled_launches WHERE id=?').get(id));
+        if(row.state==='failed')return row; // Fixture PATH deliberately lacks clients.
+        await new Promise(resolve=>setTimeout(resolve,150));
+      }
+      assert.fail('scheduled launch was never resolved');
+    };
+    await grant(true);
+    const first=await schedule();
+    await grant(false);
+    assert.equal((await trigger(first)).assigned,null);
+    await grant(true);
+    const second=await trigger(await schedule());
+    assert.equal(second.assigned,5,second.reason);
+    assert.equal((await api('GET','/agents/5/preferences')).guidance.author,1);
+  });
+});
