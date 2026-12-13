@@ -2,7 +2,7 @@
   'use strict';
 
   const css = `
-    .acom-issues{min-width:0;color:var(--ink)}
+    .acom-issues{min-width:0;color:var(--ink);container:issues / inline-size}
     .acom-issues *{box-sizing:border-box}
     .acom-issues button,.acom-issues input,.acom-issues select{font:inherit}
     .acom-issues button{cursor:pointer;min-height:36px;padding:8px 12px;border:1px solid var(--line);border-radius:8px;background:var(--panel);color:var(--ink)}
@@ -61,7 +61,15 @@
     .acom-issues .is-primary{background:var(--primary);border-color:var(--primary);color:var(--on-primary)}
     .acom-issues .is-primary:hover:not(:disabled){background:var(--primary);filter:brightness(.94)}
     .acom-issues .is-detail-hint{font-size:12px;color:var(--muted);margin-top:12px}
-    @media(max-width:850px){.acom-issues .is-layout{grid-template-columns:minmax(0,1fr)}.acom-issues .is-detail{position:static}}
+    .acom-issues .is-row-meta>span{min-width:0;overflow-wrap:anywhere}
+    .acom-issues .is-back{display:none}
+    .acom-issues .is-list .is-row{height:auto;white-space:normal}
+    @container issues (max-width:710px){
+      .acom-issues .is-layout{grid-template-columns:minmax(0,1fr)}
+      .acom-issues .is-detail{position:static}
+      .acom-issues .is-layout[data-selected=false] .is-detail,.acom-issues .is-layout[data-selected=true] .is-list{display:none}
+      .acom-issues .is-back{display:block;margin-bottom:16px}
+    }
     @media(max-width:520px){.acom-issues .is-head{align-items:start}.acom-issues .is-head button{padding:7px 9px}.acom-issues .is-tabs button{padding:7px 9px}.acom-issues .is-filters{gap:9px}.acom-issues .is-project{flex-basis:100%;max-width:none}.acom-issues .is-detail{padding:17px}}
   `;
 
@@ -74,9 +82,11 @@
   const stateOf = row => row.resolved_at != null ? 'resolved' : row.acknowledged_at != null ? 'acknowledged' : 'open';
   const date = seconds => seconds == null ? '—' : new Date(seconds * 1000).toLocaleString();
   const label = key => key.replaceAll('_', ' ').replace(/\b\w/g, character => character.toUpperCase());
-  const safeDetails = ['revision', 'previous', 'before_revision', 'changes', 'first_difference', 'kind'];
+  const safeDetails = ['revision', 'previous', 'before_revision', 'changes', 'first_difference', 'kind',
+    'status','operation','phase','provider','cause','stage','expected_bytes','observed_bytes',
+    'identity_changed','last_success','io_kind','consecutive','resource'];
 
-  function mount(host, { request, inspect, projects, current, onChange = () => {} }) {
+  function mount(host, { request, inspect, projects, current, onChange = () => {}, moreProjects, loadProjects }) {
     if (!(host instanceof Element)) throw new TypeError('Issues host is required');
     let destroyed = false, generation = 0, activeState = 'open', activeProject = '', activeAgent = '';
     let page = null, rows = [], selected = null, pending = false, loading = false, paging = false, deferred = null;
@@ -85,7 +95,7 @@
     root.append(style);
     const head = el('header', 'is-head');
     const titleBox = el('div');
-    titleBox.append(el('p', 'is-eyebrow', 'Operations'), el('h1', '', 'Issues'), el('p', 'is-description', 'Review durable problems across projects, acknowledge what you are handling, and reopen anything that needs attention again.'));
+    titleBox.append(el('p', 'is-eyebrow', 'Operations'), el('h1', '', 'Issues'), el('p', 'is-description', 'Review failures and changes across projects. Acknowledging an issue keeps its history.'));
     const refreshButton = el('button', '', 'Refresh'); refreshButton.type = 'button';
     head.append(titleBox, refreshButton);
     const tabs = el('div', 'is-tabs'); tabs.setAttribute('role', 'group'); tabs.setAttribute('aria-label', 'Issue status');
@@ -103,7 +113,14 @@
     const agentInput = el('input'); agentInput.type = 'text'; agentInput.inputMode = 'numeric'; agentInput.placeholder = 'Any agent'; agentInput.setAttribute('aria-label', 'Agent ID'); agentLabel.append(agentInput);
     const apply = el('button', '', 'Apply filters'); apply.type = 'button';
     const clear = el('button', '', 'Clear'); clear.type = 'button';
-    filters.append(projectLabel, agentLabel, apply, clear);
+    const more = el('button', '', 'More projects'); more.type = 'button';
+    filters.append(projectLabel, more, agentLabel, apply, clear);
+    more.addEventListener('click',async()=>{
+      more.disabled=true;
+      try { await loadProjects(); syncProjects(); }
+      catch(error) { report(`Could not load projects. ${error.message}`,true); }
+      finally { more.disabled=false; }
+    });
     const filterError = el('p', 'is-filter-error'); filterError.hidden = true; filterError.id = `issues-filter-error-${Math.random().toString(36).slice(2)}`;
     agentInput.setAttribute('aria-describedby', filterError.id);
     const notice = el('div', 'is-notice'); notice.setAttribute('role', 'status'); notice.hidden = true;
@@ -141,7 +158,9 @@
       } else if (useSince && page?.revision) params.set('since', page.revision);
       return `/issues?${params}`;
     };
+    const projectName = row => row.project ? (projects() || []).find(x => x.id === row.project)?.name || row.project : 'Installation';
     function syncProjects() {
+      more.hidden=!loadProjects || !moreProjects?.();
       const choices = [{ id: '', name: 'All projects' }, ...(projects() || []).filter(x => x && typeof x.id === 'string').map(x => ({ id: x.id, name: x.name || x.id }))];
       if (activeProject && !choices.some(x => x.id === activeProject)) choices.push({ id: activeProject, name: `Unavailable project (${activeProject})` });
       const key = JSON.stringify(choices);
@@ -178,9 +197,16 @@
           top.append(severity, el('span', 'is-row-title', row.title || row.code || `Issue #${row.id}`));
           button.append(top, el('span', 'is-row-message', row.message || ''));
           const meta = el('span', 'is-row-meta');
+          meta.append(el('span','',projectName(row)+(row.agent==null?'':` · Agent #${row.agent}`)));
           meta.append(el('span', '', `#${row.id}`), el('span', '', label(stateOf(row))), el('span', '', `${row.occurrences || 1} occurrence${row.occurrences === 1 ? '' : 's'}`), el('span', '', `Last seen ${date(row.last_at)}`));
           button.append(meta);
-          button.addEventListener('click', () => { selected = row; renderRows(); renderDetail(); });
+          button.addEventListener('click', () => {
+            selected=row;renderRows();renderDetail();
+            const back=detail.querySelector('.is-back');
+            if(back?.getClientRects().length){
+              back.focus({preventScroll:true});detail.scrollIntoView({block:'start'});
+            }
+          });
           li.append(button); contents.append(li);
         }
         listBody.replaceChildren(contents);
@@ -192,16 +218,23 @@
       renderCounts();
     }
     function renderDetail() {
+      layout.dataset.selected=String(Boolean(selected));
+      const focused = detail.contains(document.activeElement) ? document.activeElement?.textContent : null;
       if (!selected) {
         detail.replaceChildren(el('h2', '', 'Select an issue'), el('p', '', 'Choose a row to see its impact, next step and evidence.'));
         return;
       }
       const row = selected;
       const severity = el('span', 'is-severity', row.severity || 'info'); severity.dataset.severity = row.severity || 'info';
-      detail.replaceChildren(severity, el('h2', '', row.title || row.code || `Issue #${row.id}`), el('p', '', row.message || ''));
+      const back=el('button','is-back','Back to issues');back.type='button';
+      back.addEventListener('click',()=>{
+        selected=null;renderRows();renderDetail();
+        listBody.querySelector(`[data-issue-id="${CSS.escape(String(row.id))}"]`)?.focus();
+      });
+      detail.replaceChildren(back, severity, el('h2', '', row.title || row.code || `Issue #${row.id}`), el('p', '', row.message || ''));
       detail.append(el('h3', '', 'Suggested next step'), el('p', 'is-action', row.action || 'Inspect this issue.'));
       const facts = [
-        ['Status', label(stateOf(row))], ['Code', row.code], ['Project', (projects() || []).find(x => x.id === row.project)?.name || row.project || '—'],
+        ['Status', label(stateOf(row))], ['Code', row.code], ['Project',projectName(row)],['Session', row.session || '—'],
         ['Agent', row.agent == null ? '—' : `#${row.agent}`], ['Turn', row.turn == null ? '—' : `#${row.turn}`],
         ['First seen', date(row.first_at)], ['Last seen', date(row.last_at)], ['Occurrences', row.occurrences],
         ['Acknowledged', date(row.acknowledged_at)], ['Resolved', date(row.resolved_at)],
@@ -210,11 +243,11 @@
       for (const [name, value] of facts) { dl.append(el('dt', '', name), el('dd', '', value ?? '—')); }
       detail.append(dl);
       if (row.details && typeof row.details === 'object') {
-        const evidence = safeDetails.filter(key => ['string', 'number'].includes(typeof row.details[key]));
+        const evidence = safeDetails.filter(key => ['string', 'number', 'boolean'].includes(typeof row.details[key]));
         if (evidence.length) {
           detail.append(el('h3', '', 'Evidence'));
           const evidenceList = el('dl');
-          for (const key of evidence) evidenceList.append(el('dt', '', label(key)), el('dd', '', row.details[key]));
+          for (const key of evidence) evidenceList.append(el('dt', '', label(key)), el('dd', '', key==='last_success'?date(row.details[key]):row.details[key]));
           detail.append(evidenceList);
         }
       }
@@ -228,6 +261,7 @@
         button.disabled = pending; button.addEventListener('click', () => mutate(row, action)); actions.append(button);
       }
       detail.append(actions);
+      if(focused)[...detail.querySelectorAll('button')].find(x=>x.textContent===focused)?.focus({preventScroll:true});
       if (stateOf(row) === 'resolved') detail.append(el('p', 'is-detail-hint', 'Resolved issues are read only.'));
     }
     function applyPage(data, append) {
@@ -238,11 +272,11 @@
       renderRows(); renderDetail();
     }
     async function load({ olderPage = false, force = false } = {}) {
-      if (!visible() || (pending && !force) || (olderPage ? paging || !page?.has_more : loading)) return;
+      if (!visible() || (pending && !force) || loading || paging || (olderPage && !page?.has_more)) return;
       syncProjects();
       const token = generation;
       if (olderPage) paging = true; else loading = true;
-      refreshButton.disabled = loading; older.disabled = paging;
+      refreshButton.disabled = true; older.disabled = true;
       const path = query(olderPage, !olderPage && !force);
       try {
         const data = await call(path);
@@ -275,6 +309,9 @@
       if (draft && (!/^[1-9]\d*$/.test(draft) || !Number.isSafeInteger(Number(draft)))) {
         filterError.textContent = 'Enter a positive agent ID.'; filterError.hidden = false; agentInput.setAttribute('aria-invalid', 'true'); return;
       }
+      if(draft && !projectSelect.value){
+        filterError.textContent='Choose a project to filter by agent ID.';filterError.hidden=false;return;
+      }
       filterError.hidden = true; agentInput.removeAttribute('aria-invalid');
       const nextProject = projectSelect.value, nextAgent = draft;
       if (nextProject !== activeProject || nextAgent !== activeAgent) {
@@ -283,19 +320,23 @@
     }
     async function mutate(row, action) {
       if (pending || stateOf(row) === 'resolved' || !visible()) return;
-      pending = true; renderDetail();
+      const token=++generation;loading=false;paging=false;deferred=null;pending = true; renderDetail();
       try {
         const updated = await call(`/issues/${row.id}/${action}`, { method: 'POST', body: JSON.stringify({ version: row.version }) });
         if (destroyed) return;
+        if (token!==generation){onChange();return;}
         if (selected?.id === row.id) selected = updated;
         report(action === 'acknowledge' ? 'Issue acknowledged.' : 'Issue reopened.');
         onChange(); generation++; page = null; rows = []; deferred = null; loading = false; paging = false;
         await load({ force: true });
       } catch (error) {
-        if (destroyed) return;
+        if (destroyed || token!==generation) return;
         report(error.status === 409 ? 'This issue changed. Refreshing the latest state.' : `Could not ${action} issue: ${error.message || 'Request failed'}`, true);
         if (error.status === 409) { generation++; page = null; rows = []; loading = false; await load({ force: true }); }
-      } finally { pending = false; if (!destroyed) renderDetail(); }
+      } finally {
+        pending = false;
+        if (!destroyed){renderDetail();refreshButton.disabled=older.disabled=loading||paging;}
+      }
     }
     refreshButton.addEventListener('click', () => load({ force: true }));
     older.addEventListener('click', () => load({ olderPage: true }));

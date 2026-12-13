@@ -292,5 +292,73 @@
     toggle.addEventListener('click',()=>{if(state.open){state.open=false;preserve(render);}else void open();});
     return {open,refresh,destroy};
   }
-  window.AcomBackupHistory={mount};
+  // Append each fetched session once. Rebuilding earlier rows on "Load more"
+  // would detach a selected comparison, its controls and any pending requests.
+  function directory(host, {agent,project,request,command,copy,when,fmt,target}) {
+    const status=host.querySelector('#backup-status'), help=host.querySelector('#backup-help');
+    const more=host.querySelector('#backups-more'), refresh=host.querySelector('#backups-refresh');
+    const items=host.querySelector('#backup-items'), panels=new Map();
+    let disposed=false,loading=false,after=null;
+    function history(session,node) {
+      const panel=mount(node,{agent,project,session,request,recoverCommand:revision=>command(session,revision)});
+      panels.set(session,panel);
+      return panel;
+    }
+    if(target?.session) {
+      const lead=element('div','log-row');
+      add(lead,element('strong','',`Session ${target.session} · Issue #${target.id}`));
+      items.append(lead);
+      void history(target.session,lead).open(target.details?.revision);
+    }
+    async function load() {
+      if(disposed||loading)return;
+      loading=true;more.disabled=refresh.disabled=true;
+      status.textContent='Checking for backups…';
+      try{
+        const params=new URLSearchParams({limit:10});
+        if(after!=null)params.set('after',after);
+        const page=await request(`/agents/${agent}/backups?${params}`);
+        if(disposed)return;
+        if(page.has_more && !(page.next_after>Number(after)))throw new Error('Backup list did not advance. Refresh to start over.');
+        for(const item of page.items){
+          if(help.hidden){
+            const resume=item.provider==='claude'?'claude --resume SESSION':'codex resume SESSION';
+            help.textContent=`Run the recovery command on this server to verify and extract a backup into a new directory under your home. To resume, stop any writer to that session, restore the extracted files under the provider home, then run ${resume} from the original project.`;
+            help.hidden=false;
+          }
+          if(panels.has(item.session))continue;
+          const node=element('div','log-row');
+          const detail=item.status==='in_progress'?'In progress · captured through this time':item.status==='captured'?'Captured at turn end':item.status;
+          add(node,element('div','log-kind',[item.provider,item.provider_version,detail].filter(Boolean).join(' · ')),
+            element('div','meta',`${when(item.captured_at)} · ${fmt(item.files)} file${item.files===1?'':'s'} · ${fmt(item.bytes)} bytes`));
+          const line=element('div','copy-line'), code=element('code','log-title',command(item.session));
+          code.id='backup-command-'+item.id;
+          add(line,code,copy(code.id));node.append(line);
+          if(item.transcript){
+            const path=element('p','meta','Original path: ');
+            path.append(element('code','',item.transcript));node.append(path);
+          }
+          items.append(node);
+          history(item.session,node);
+        }
+        after=page.next_after;
+        more.hidden=!page.has_more;
+        status.textContent=items.childElementCount?'':'No native session backup available.';
+      }catch(error){
+        if(!disposed)status.textContent=`Backups unavailable: ${error.message}`;
+      }finally{
+        loading=false;
+        if(!disposed)more.disabled=refresh.disabled=false;
+      }
+    }
+    more.addEventListener('click',load);
+    void load();
+    return {destroy(){
+      disposed=true;more.removeEventListener('click',load);
+      for(const panel of panels.values())panel.destroy();
+      more.disabled=refresh.disabled=false;
+    }};
+  }
+
+  window.AcomBackupHistory={mount,directory};
 })();

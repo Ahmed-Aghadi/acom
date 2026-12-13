@@ -286,10 +286,12 @@ async function fixture(run) {
       res.setHeader('X-Content-Type-Options', 'nosniff');
       return res.end(fs.readFileSync(asset));
     }
-    if(req.method==='GET'&&['/assets/charts.js','/assets/project-data.js','/assets/ui-navigation.js','/assets/permission-options.js','/assets/permission-review.js','/assets/dashboard.js'].includes(pathname)) {
+    if(req.method==='GET'&&['/assets/charts.js','/assets/issues.js','/assets/backup-history.js','/assets/project-data.js','/assets/ui-navigation.js','/assets/permission-options.js','/assets/permission-review.js','/assets/dashboard.js'].includes(pathname)) {
       res.setHeader('Content-Type','text/javascript; charset=utf-8');res.setHeader('X-Content-Type-Options','nosniff');
       return res.end(fs.readFileSync(path.join(__dirname,'../src',path.basename(pathname))));
     }
+    if(req.method==='GET'&&pathname==='/issues/summary')return send({open:0,acknowledged:0,resolved:0,all:0});
+    if(req.method==='GET'&&pathname==='/issues')return send({items:[],has_more:false,counts:{open:0,acknowledged:0,resolved:0,all:0}});
     if(req.method==='GET'&&(pathname==='/metrics'||pathname==='/metrics/projects'||pathname==='/metrics/series')) {
       if(pathname==='/metrics/series')return send({items:[{id:1,series:{entity:'account:claude:five_hour',metric:'usage_pct',kind:'gauge'},first_at:1,last_at:2}],next:null,status:{available:true}});
       const project=scopeProject||params.get('projects')?.split(',')[0],entity=params.get('entity')||(project?'agent:1':'account:claude:five_hour'),metric=params.get('metric')||'total_tokens',at=Math.floor(Date.now()/1000),counter=metric!=='usage_pct';
@@ -10323,4 +10325,49 @@ test('message search combines literal text with an exact tag without carrying ta
   await page.locator('#message-search-form').evaluate(form=>form.requestSubmit());
   await page.locator('[data-message-result="3"]').waitFor();
   assert.deepEqual(await page.locator('#message-search-results [data-message-result]').evaluateAll(nodes=>nodes.map(node=>Number(node.dataset.messageResult))),[3,1]);
+}));
+
+test('installation Issues opens the exact project, agent and retained backup even outside the first session page',async()=>fixture(async(page,data)=>{
+  const project=projectId(1);
+  data.agents=[{id:1,name:'Worker',state:'idle',harness:'codex',project}];
+  data.backups=[{id:1,session:'first-session',provider:'codex',files:1,bytes:100,captured_at:1720000010,status:'captured'}];
+  const item={id:7,version:3,project,agent:1,turn:2,session:'other-session',severity:'error',code:'native.rewrite',
+    title:'Earlier session content changed',message:'Previous revision retained.',action:'Compare the revisions.',details:{revision:9,previous:8,changes:1,first_difference:12},
+    first_at:1720000010,last_at:1720000010,occurrences:1};
+  const counts={all:1,open:1,resolved:0,acknowledged:0};
+  let calls=[];
+  await page.route(url=>url.pathname==='/issues'||url.pathname.startsWith('/issues/'),route=>{
+    const path=new URL(route.request().url()).pathname;
+    return route.fulfill({json:path==='/issues/summary'?counts:path==='/issues/7'?item:{counts,items:[item],revision:'r1',has_more:false}});
+  });
+  await page.route('**/backups/*/*',route=>{
+    const path=new URL(route.request().url()).pathname;calls.push(path);
+    const items=path.endsWith('/changes')?[{id:3,revision:9,before_revision:8,path:'session.jsonl',kind:'rewrite',first_difference:12,old_bytes:100,new_bytes:100}]
+      :[8,9].map(revision=>({revision,latest:revision===9,files:1,bytes:100,complete:true,captured_at:1720000010}));
+    return route.fulfill({json:{items,latest_revision:9,has_more:false}});
+  });
+  await manualPolling(page);
+  await page.goto(new URL('/',page.url()).href);
+  await page.waitForFunction(()=>document.querySelector('#live-text').textContent==='live');
+  assert.equal(await page.locator('[data-page=issues]').count(),1);
+  await page.locator('#issues-count').filter({hasText:'1'}).waitFor();
+  await page.locator('[data-page=issues]').click();
+  await page.locator('[data-issue-id="7"]').click();
+  assert.equal(calls.length,0,'comparison data stays private until explicit inspection');
+  await page.getByRole('button',{name:'Inspect context'}).click();
+  const panel=page.locator('#agent-backups');
+  await panel.getByRole('button',{name:/Compare revision 9/}).waitFor();
+  assert.equal(new URL(page.url()).searchParams.get('project'),project);
+  assert.equal(await page.locator('#agent-dialog').isVisible(),true);
+  assert.equal(await page.locator('#agent-tabs-configuration').getAttribute('aria-selected'),'true');
+  assert.match(await panel.innerText(),/--revision 9 .*other-session/);
+  assert.deepEqual(calls.sort(),['changes','revisions'].map(x=>'/p/'+project+'/agents/1/backups/other-session/'+x));
+  await page.keyboard.press('Escape');
+  await page.locator('[data-action=details]').first().click();
+  await page.locator('#agent-tabs-configuration').click();
+  await page.locator('#agent-backups > summary').click();
+  await page.locator('#backup-items').getByRole('button',{name:'Review versions'}).click();
+  await panel.getByRole('button',{name:/Compare revision 9/}).waitFor();
+  assert.doesNotMatch(await panel.innerText(),/other-session/);
+  assert.match(await panel.innerText(),/--revision 9 .*first-session/);
 }));

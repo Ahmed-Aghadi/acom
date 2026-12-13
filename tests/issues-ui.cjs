@@ -72,7 +72,10 @@ test('filters, details, safe text and accessible controls survive refresh', asyn
   await page.evaluate(() => window.screen.refresh());
   assert.equal(await agent.inputValue(), '7');
   await page.getByRole('button', { name: /apply filters/i }).click();
-  assert.ok((await page.evaluate(() => window.fixture.calls)).some(x => x.url.includes('agent_id=7')));
+  assert.equal((await page.evaluate(() => window.fixture.calls)).some(x => x.url.includes('agent_id=7')),false);
+  assert.match(await page.locator('.is-filter-error').innerText(),/project/i);
+  await page.getByRole('combobox', {name:'Project'}).selectOption(project(1));
+  assert.ok((await page.evaluate(() => window.fixture.calls)).some(x => x.url.includes('agent_id=7') && x.url.includes('project=')));
   await page.screenshot({ path: `${process.env.ACOM_UI_SCREENSHOT_DIR}/issues-desktop-light.png`, fullPage: true });
   await page.evaluate(() => { document.documentElement.dataset.theme = 'dark'; });
   await page.screenshot({ path: `${process.env.ACOM_UI_SCREENSHOT_DIR}/issues-desktop-dark.png`, fullPage: true });
@@ -162,4 +165,19 @@ test('live refresh preserves selected text and failed action stays reviewable', 
   await page.getByRole('button', { name: 'Acknowledge', exact: true }).click();
   assert.match(await page.locator('.is-notice').innerText(), /Could not acknowledge issue: Read only/);
   assert.equal(await page.getByRole('button', { name: /backup changed 3/i }).count(), 1);
+});
+
+test('a phone shows scoped incident evidence immediately and returns focus to its place in the queue',async t=>{
+  const page=await pageFixture(t,[issue(1,{details:{stage:'metadata',expected_bytes:100,observed_bytes:80,identity_changed:false,output:'private text'}})]);
+  await page.setViewportSize({width:320,height:720});
+  const row=page.locator('[data-issue-id="1"]');
+  assert.match(await row.innerText(),/Alpha.*#7/);
+  await row.click();
+  assert.equal(await row.isVisible(),false);
+  const text=await page.locator('.is-detail').innerText();
+  assert.match(text,/Expected Bytes\s+100/);
+  assert.match(text,/Identity Changed\s+false/);
+  assert.doesNotMatch(text,/private text/);
+  await page.getByRole('button',{name:'Back to issues'}).click();
+  assert.equal(await row.evaluate(node=>node===document.activeElement),true);
 });

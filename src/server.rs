@@ -24,6 +24,8 @@ const PERMISSION_OPTIONS: &str = include_str!("permission-options.js");
 const NAVIGATION: &str = include_str!("ui-navigation.js");
 const CHARTS: &str = include_str!("charts.js");
 const PROJECT_DATA: &str = include_str!("project-data.js");
+const ISSUES: &str = include_str!("issues.js");
+const BACKUP_HISTORY: &str = include_str!("backup-history.js");
 const MARKDOWN_NOTICES: &str = include_str!("vendor/NOTICES.txt");
 pub(crate) const MAX_REQUEST_BYTES: usize = 16 * 1024 * 1024;
 mod metrics_api;
@@ -599,6 +601,8 @@ fn validate_request(method: &str, p: &[&str], q: &Query, b: &Value) -> R<()> {
                 | "markdown-NOTICES.txt"
                 | "charts.js"
                 | "project-data.js"
+                | "issues.js"
+                | "backup-history.js"
                 | "permission-review.js"
                 | "permission-options.js"
                 | "ui-navigation.js"
@@ -1087,6 +1091,8 @@ fn route(app: &Arc<App>, method: &str, p: &[&str], q: &Query, b: &Value) -> R<Re
         ("GET", ["assets", "ui-navigation.js"]) => Reply::Script(NAVIGATION),
         ("GET", ["assets", "charts.js"]) => Reply::Script(CHARTS),
         ("GET", ["assets", "project-data.js"]) => Reply::Script(PROJECT_DATA),
+        ("GET", ["assets", "issues.js"]) => Reply::Script(ISSUES),
+        ("GET", ["assets", "backup-history.js"]) => Reply::Script(BACKUP_HISTORY),
         ("GET", ["assets", "markdown-NOTICES.txt"]) => Reply::Text(MARKDOWN_NOTICES),
         ("GET", ["models"]) => Reply::Text(crate::app::MODELS),
         ("GET", ["guide"]) => Reply::Text(crate::app::GUIDE),
