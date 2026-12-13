@@ -359,17 +359,23 @@ impl Workspace {
     }
 
     fn summary(&self, project: &Project, engine: &App) -> R<Value> {
-        let mut value = engine.project_view(1)?;
-        value["id"] = json!(project.id);
-        value["name"] = json!(project.name);
-        value["path"] = json!(project.path);
-        value["created_at"] = json!(project.created_at);
-        value["source_instance"] = json!(project.source_instance);
-        value["imported_at"] = json!(project.imported_at);
-        if let Some(config) = value["config"].as_i64() {
-            value["config"] = json!(engine.config_key(config)?);
-        }
-        Ok(value)
+        let (config, config_name): (Option<i64>, Option<String>) = engine.lock().db.query_row(
+            "SELECT CASE WHEN p.custom IS NULL THEN p.config END,
+                    CASE WHEN p.custom IS NOT NULL THEN 'Custom'
+                         WHEN p.config=1 THEN 'Default' ELSE c.name END
+             FROM projects p LEFT JOIN global.configs c ON c.id=p.config WHERE p.id=1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        let (counts, unread, _) = engine.dashboard_counts()?;
+        let active = counts["working"].as_i64().unwrap() + counts["idle"].as_i64().unwrap();
+        let config = config.map(|id| engine.config_key(id)).transpose()?;
+        Ok(json!({
+            "id":project.id, "name":project.name, "path":project.path,
+            "created_at":project.created_at, "source_instance":project.source_instance,
+            "imported_at":project.imported_at, "config":config, "config_name":config_name,
+            "agents":counts["agents"], "active":active, "unread":unread
+        }))
     }
 
     pub fn project(&self, id: &str) -> R<Value> {
@@ -1735,6 +1741,63 @@ mod tests {
         assert!(workspace.lookup("../outside").is_err());
         assert!(workspace.remove("not-a-uuid", "user").is_err());
         assert_eq!(workspace.list(10, None).unwrap()["total"], 3);
+        workspace.shutdown().unwrap();
+    }
+
+    #[test]
+    fn workspace_summary_matches_project_counts_after_message_and_config_changes() {
+        let fixture = Fixture::new();
+        let workspace = fixture.open();
+        let added = workspace.add(&fixture.project("sample"), "user").unwrap();
+        let engine = workspace.lookup(id(&added)).unwrap();
+        insert_idle(&engine);
+        let (thread, _) = engine
+            .create_thread(
+                0,
+                Some(1),
+                crate::app::ThreadReq {
+                    title: "updates".into(),
+                    members: vec!["1".into()],
+                    include_user: true,
+                    watch: vec![],
+                    private: false,
+                    joinable: true,
+                },
+            )
+            .unwrap();
+        engine.post(1, thread, "first update").unwrap();
+        let config = workspace
+            .global
+            .add_config("Synthetic", crate::app::Settings::default(), "user")
+            .unwrap();
+        engine
+            .set_project_config(1, Some(config), None, "user")
+            .unwrap();
+
+        let expected = engine.project_view(1).unwrap();
+        let summary = workspace.project(id(&added)).unwrap();
+        for field in ["config", "config_name", "agents", "active", "unread"] {
+            let expected = if field == "config" {
+                json!(
+                    engine
+                        .config_key(expected[field].as_i64().unwrap())
+                        .unwrap()
+                )
+            } else {
+                expected[field].clone()
+            };
+            assert_eq!(summary[field], expected, "{field}");
+        }
+        assert_eq!(summary["unread"], 1);
+        assert_eq!(workspace.list(1, None).unwrap()["items"][0], summary);
+        engine.post(1, thread, "second update").unwrap();
+        assert_eq!(workspace.project(id(&added)).unwrap()["unread"], 2);
+        engine
+            .set_project_config(1, None, Some(crate::app::Settings::default()), "user")
+            .unwrap();
+        let custom = workspace.project(id(&added)).unwrap();
+        assert!(custom["config"].is_null());
+        assert_eq!(custom["config_name"], "Custom");
         workspace.shutdown().unwrap();
     }
 
