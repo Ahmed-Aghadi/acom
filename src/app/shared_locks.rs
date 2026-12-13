@@ -1,7 +1,7 @@
 use super::*;
 
 enum Claim {
-    Held(String),
+    Held(String, i64),
     Queued(i64),
 }
 
@@ -105,7 +105,9 @@ impl St {
     fn shared_row(&self, name: &str) -> R<Value> {
         rows(
             &self.db,
-            &format!("SELECT {FIELDS} FROM global.shared_locks l WHERE {VISIBLE} AND l.name=?2"),
+            &format!(
+                "SELECT {FIELDS},l.run_id FROM global.shared_locks l WHERE {VISIBLE} AND l.name=?2"
+            ),
             params![self.project_key, name],
         )?
         .pop()
@@ -198,7 +200,7 @@ impl St {
                 return Err(conflict("this agent does not hold that global lock"));
             }
             st.db.execute(
-                "UPDATE global.shared_locks SET holder_project=NULL,holder=NULL,acquired_at=NULL,expires_at=NULL
+                "UPDATE global.shared_locks SET run_id=NULL,holder_project=NULL,holder=NULL,acquired_at=NULL,expires_at=NULL
                  WHERE id=?1",
                 [lease["id"].as_i64()],
             )?;
@@ -485,6 +487,11 @@ impl App {
             if st.stopping_agents.contains(&agent) {
                 return Err(conflict("the holder is still stopping"));
             }
+            if row["run_id"].is_string() {
+                return Err(conflict(
+                    "lock run is active; pause the holder before freeing its resource",
+                ));
+            }
             st.release_shared(agent, name, Some("the user freed it"))?;
             st.log(Some(1), by, &format!("freed global lock {name}"))
         })?;
@@ -492,19 +499,34 @@ impl App {
         Ok(())
     }
 
-    pub fn release_shared(&self, agent: i64, name: &str) -> R<()> {
+    pub fn release_shared(&self, agent: i64, name: &str, run_id: Option<&str>) -> R<()> {
         let mut st = self.lock();
         if st.stopping_agents.contains(&agent) {
             return Err(conflict("the holder is still stopping"));
         }
         st.agent(agent)?;
         st.expire_shared()?;
+        if st.shared_row(name)?["run_id"].as_str() != run_id {
+            return Err(conflict("cannot release a different command's lease"));
+        }
         st.release_shared(agent, name, None)?;
         self.cv.notify_all();
         Ok(())
     }
 
+    #[cfg(test)]
     pub fn acquire_shared(&self, agent: i64, name: &str, wait: u64, ttl: Option<u64>) -> R<String> {
+        self.acquire_shared_lease(agent, name, wait, ttl, &LeaseRequest::default())
+            .map(|v| v.0)
+    }
+    pub fn acquire_shared_lease(
+        &self,
+        agent: i64,
+        name: &str,
+        wait: u64,
+        ttl: Option<u64>,
+        request: &LeaseRequest,
+    ) -> R<(String, i64)> {
         let deadline = Instant::now()
             .checked_add(Duration::from_secs(wait))
             .ok_or_else(|| bad("lock wait is too long"))?;
@@ -545,23 +567,22 @@ impl App {
                 let row = st.shared_row(name)?;
                 if row["disabled"] == 1 { return Err(conflict(format!("global lock {name} is disabled"))); }
                 let max = u64::from(st.settings_for(Some(1)).max_lock_ttl_secs).min(row["max_ttl"].as_u64().unwrap());
-                let ttl = ttl.unwrap_or(max);
-                if ttl == 0 || ttl > max {
-                    return Err(bad(format!("global lock TTL must be 1–{max} seconds")));
-                }
+                let ttl=request.ttl(ttl,max)?;
+                if ticket.is_some() && Instant::now()>=deadline{return Err(conflict(format!("the wait for global lock {name} timed out")));}
                 let row = if st.expire_shared()? { st.shared_row(name)? } else { row };
                 let lock = row["id"].as_i64().unwrap();
                 let mine = row["holder_project"].as_str() == st.project_key.as_deref() && row["holder"] == agent;
                 st.db.execute("DELETE FROM global.shared_lock_queue WHERE lock_id=?1 AND deadline<=?2",params![lock,now()])?;
                 let first: Option<i64> = st.db.query_row("SELECT min(id) FROM global.shared_lock_queue WHERE lock_id=?",[lock],|r|r.get(0))?;
+                request.check(mine,row["run_id"].as_str())?;
                 if mine || (row["holder"].is_null() && (first.is_none() || first == ticket)) {
                     let expires = now() + ttl as i64;
                     st.db.execute("UPDATE global.shared_locks SET holder_project=?2,holder=?3,acquired_at=coalesce(acquired_at,?4),
-                        expires_at=?5,generation=generation+?6 WHERE id=?1",params![lock,st.project_key,agent,now(),expires,!mine])?;
+                        expires_at=?5,generation=generation+?6,run_id=?7 WHERE id=?1",params![lock,st.project_key,agent,now(),expires,!mine,request.run_id])?;
                     let (kind,outcome) = if mine { ("lock.renewed","renewed") } else { ("lock.acquired","acquired") };
                     st.shared_event(agent,name,kind,json!({"global":true,"expires_at":expires}))?;
                     if let Some(id) = ticket { st.db.execute("DELETE FROM global.shared_lock_queue WHERE id=?", [id])?; }
-                    return Ok(Claim::Held(format!("{outcome} global lock {name}, expires {}",hhmm(expires))));
+                    return Ok(Claim::Held(format!("{outcome} global lock {name}, expires {}",hhmm(expires)),expires));
                 }
                 if Instant::now() >= deadline {
                     let reason = match (row["holder"].as_i64(),row["holder_project"].as_str()) {
@@ -580,9 +601,9 @@ impl App {
             });
             match outcome {
                 Ok(Claim::Queued(id)) => ticket = Some(id),
-                Ok(Claim::Held(result)) => {
+                Ok(Claim::Held(result, expiry)) => {
                     self.cv.notify_all();
-                    return Ok(result);
+                    return Ok((result, expiry));
                 }
                 Err(error) => {
                     if let Some(id) = ticket {

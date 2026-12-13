@@ -261,7 +261,7 @@ pub(crate) fn prepare_import(
     )?;
     transaction.execute_batch("UPDATE agents SET pid=NULL,session_id=NULL,session_started=0,wake_queued_at=NULL,wake_why=NULL;
         UPDATE agents SET paused_by=NULL,pause_from='working',pause_reason='manual',paused_at=unixepoch(),state='paused',rest='idle',done_req=0,problem='Imported snapshot; native conversation is not resumed automatically' WHERE state IN ('working','idle','paused');
-        UPDATE locks SET holder=NULL,acquired_at=NULL,expires_at=NULL;
+        UPDATE locks SET run_id=NULL,holder=NULL,acquired_at=NULL,expires_at=NULL;
         UPDATE agent_retries SET handled=1,blocked='Imported snapshot; recovery is suspended until an explicit owner action';
         DELETE FROM agent_continuations; DELETE FROM agent_handoffs; DELETE FROM agent_starts;
         DELETE FROM active_recording_origin; DELETE FROM message_chunk_ranges;
@@ -465,7 +465,7 @@ mod tests {
             "INSERT INTO threads VALUES(0,1,'Unreachable',0,0)",
             "INSERT INTO threads VALUES(1,0,'Orphan project',0,0)",
             "INSERT INTO messages VALUES(1,0,0,'Orphan thread',0)",
-            "INSERT INTO locks VALUES(0,'resource','Orphan project',0,NULL,NULL,NULL)",
+            "INSERT INTO locks VALUES(0,'resource','Orphan project',0,NULL,NULL,NULL,NULL)",
             "INSERT INTO notices(agent_id,text,at) VALUES(0,'Not a user delivery',0)",
         ] {
             let root = std::env::temp_dir().join(format!(

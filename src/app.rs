@@ -737,7 +737,7 @@ CREATE TABLE IF NOT EXISTS wait_message_receipts (delivery_id INTEGER NOT NULL, 
 CREATE TABLE IF NOT EXISTS message_chunk_ranges (agent_id INTEGER NOT NULL, resource TEXT NOT NULL, version TEXT NOT NULL, start_byte INTEGER NOT NULL, end_byte INTEGER NOT NULL, PRIMARY KEY(agent_id,resource,version,start_byte));
 CREATE TABLE IF NOT EXISTS marks (agent_id INTEGER NOT NULL, message_id INTEGER NOT NULL, mark TEXT NOT NULL, PRIMARY KEY (agent_id, message_id));
 CREATE TABLE IF NOT EXISTS locks (project INTEGER NOT NULL, name TEXT NOT NULL, about TEXT NOT NULL, created_at INTEGER NOT NULL,
-  holder INTEGER, acquired_at INTEGER, expires_at INTEGER,
+  holder INTEGER, acquired_at INTEGER, expires_at INTEGER, run_id TEXT,
   PRIMARY KEY (project, name));
 CREATE TABLE IF NOT EXISTS lock_controls (project INTEGER NOT NULL, name TEXT NOT NULL,
   disabled INTEGER NOT NULL CHECK(disabled IN (0,1)), generation INTEGER NOT NULL CHECK(generation>0),
@@ -1109,7 +1109,45 @@ pub fn rows(db: &Connection, sql: &str, p: impl rusqlite::Params) -> R<Vec<Value
     Ok(it.collect::<Result<_, _>>()?)
 }
 
+#[derive(Default)]
+pub struct LeaseRequest {
+    pub run_id: Option<String>,
+    pub renewing: bool,
+}
+
+impl LeaseRequest {
+    fn ttl(&self, requested: Option<u64>, max: u64) -> R<u64> {
+        let ttl = requested.unwrap_or(if self.run_id.is_some() {
+            max.min(30)
+        } else {
+            max
+        });
+        if ttl == 0 || ttl > max {
+            return Err(bad(format!(
+                "lock TTL must be 1–{max} seconds; use --ttl within the project's maximum"
+            )));
+        }
+        if self.run_id.is_some() && ttl < 5 {
+            return Err(bad("lock run requires a lease of at least 5 seconds"));
+        }
+        Ok(ttl)
+    }
+
+    fn check(&self, mine: bool, current: Option<&str>) -> R<()> {
+        if self.renewing && (!mine || current != self.run_id.as_deref()) {
+            return Err(conflict("the command's lock lease ended"));
+        }
+        if mine && !self.renewing && (self.run_id.is_some() || current.is_some()) {
+            return Err(conflict(
+                "already held by this agent; lock run requires its own lease",
+            ));
+        }
+        Ok(())
+    }
+}
+
 struct LocalLock {
+    run_id: Option<String>,
     holder: Option<i64>,
     acquired_at: i64,
     disabled: bool,
@@ -1712,7 +1750,7 @@ impl St {
         self.atomic(|st| {
             let lease = App::lock_row(st, project, name)?;
             st.db.execute(
-                "UPDATE locks SET holder=NULL, acquired_at=NULL, expires_at=NULL
+                "UPDATE locks SET run_id=NULL,holder=NULL, acquired_at=NULL, expires_at=NULL
                  WHERE project=?1 AND name=?2",
                 params![project, name],
             )?;
@@ -5264,10 +5302,10 @@ impl App {
     fn lock_row(st: &St, project: i64, name: &str) -> R<LocalLock> {
         st.db
             .query_row(
-                "SELECT l.holder,coalesce(l.acquired_at,0),coalesce(c.disabled,0),coalesce(c.generation,0)
+                "SELECT l.holder,coalesce(l.acquired_at,0),coalesce(c.disabled,0),coalesce(c.generation,0),l.run_id
                  FROM locks l LEFT JOIN lock_controls c USING(project,name) WHERE l.project=?1 AND l.name=?2",
                 params![project, name],
-                |r| Ok(LocalLock {holder:r.get(0)?, acquired_at:r.get(1)?, disabled:r.get(2)?, generation:r.get(3)?}),
+                |r| Ok(LocalLock {holder:r.get(0)?, acquired_at:r.get(1)?, disabled:r.get(2)?, generation:r.get(3)?,run_id:r.get(4)?}),
             )
             .optional()?
             .ok_or_else(|| {
@@ -5295,7 +5333,19 @@ impl App {
 
     /// Take a lock in the agent's project, waiting in a first-come-first-served queue
     /// for up to `wait` seconds.
+    #[cfg(test)]
     pub fn acquire(&self, agent: i64, name: &str, wait: u64, ttl: Option<u64>) -> R<String> {
+        self.acquire_lease(agent, name, wait, ttl, &LeaseRequest::default())
+            .map(|v| v.0)
+    }
+    pub fn acquire_lease(
+        &self,
+        agent: i64,
+        name: &str,
+        wait: u64,
+        ttl: Option<u64>,
+        request: &LeaseRequest,
+    ) -> R<(String, i64)> {
         let deadline = Instant::now()
             .checked_add(Duration::from_secs(wait))
             .ok_or_else(|| bad("lock wait is too long"))?;
@@ -5314,7 +5364,7 @@ impl App {
         };
         let mut queued_generation = None;
         loop {
-            let ready = (|| -> R<Option<String>> {
+            let ready = (|| -> R<Option<(String, i64)>> {
                 let mut lease = Self::lock_row(&st, project, name)?;
                 if queued_generation.is_some_and(|generation| generation != lease.generation) {
                     // Disable removed this queue. A later request by the same agent can
@@ -5344,17 +5394,17 @@ impl App {
                 }
                 // Recheck after each wait: the user may lower the ceiling while queued.
                 let max = st.settings_for(Some(project)).max_lock_ttl_secs;
-                let ttl = ttl.unwrap_or(u64::from(max));
-                if ttl == 0 || ttl > u64::from(max) {
-                    return Err(bad(format!(
-                        "lock TTL must be 1–{max} seconds; use --ttl within the project's maximum"
-                    )));
+                let ttl = request.ttl(ttl, max.into())?;
+                if queued_generation.is_some() && Instant::now() >= deadline {
+                    return Err(conflict(format!("the wait for lock {name} timed out")));
                 }
                 if st.expire_locks()? {
                     lease = Self::lock_row(&st, project, name)?;
                 }
                 let holder = lease.holder;
-                let expires = Some(now() + ttl as i64);
+                request.check(holder == Some(agent), lease.run_id.as_deref())?;
+                let expiry = now() + ttl as i64;
+                let expires = Some(expiry);
                 let until = |e: Option<i64>| {
                     e.map(|e| format!(", expires {}", hhmm(e)))
                         .unwrap_or_default()
@@ -5364,16 +5414,16 @@ impl App {
                         "UPDATE locks SET expires_at=?3 WHERE project=?1 AND name=?2",
                         params![project, name, expires],
                     )?;
-                    return Ok(Some(format!("renewed {name}{}", until(expires))));
+                    return Ok(Some((format!("renewed {name}{}", until(expires)), expiry)));
                 }
                 let first = st.queues.get(&key).and_then(|q| q.first().copied());
                 if holder.is_none() && (first.is_none() || first == Some(agent)) {
                     st.db.execute(
-                        "UPDATE locks SET holder=?3, acquired_at=?4, expires_at=?5
+                        "UPDATE locks SET holder=?3, acquired_at=?4, expires_at=?5, run_id=?6
                          WHERE project=?1 AND name=?2",
-                        params![project, name, agent, now(), expires],
+                        params![project, name, agent, now(), expires, request.run_id],
                     )?;
-                    return Ok(Some(format!("acquired {name}{}", until(expires))));
+                    return Ok(Some((format!("acquired {name}{}", until(expires)), expiry)));
                 }
                 if deadline.saturating_duration_since(Instant::now()).is_zero() {
                     let by = match holder {
@@ -5428,7 +5478,11 @@ impl App {
         }
     }
 
+    #[cfg(test)]
     pub fn release(&self, agent: i64, name: &str) -> R<()> {
+        self.release_lease(agent, name, None)
+    }
+    pub fn release_lease(&self, agent: i64, name: &str, run_id: Option<&str>) -> R<()> {
         let mut st = self.lock();
         if st.stopping_agents.contains(&agent) {
             return Err(conflict(
@@ -5437,8 +5491,11 @@ impl App {
         }
         st.expire_locks()?;
         let project = st.agent(agent)?.project;
-        let holder = Self::lock_row(&st, project, name)?.holder;
-        if holder != Some(agent) {
+        let lock = Self::lock_row(&st, project, name)?;
+        if lock.run_id.as_deref() != run_id {
+            return Err(conflict("cannot release a different command's lease"));
+        }
+        if lock.holder != Some(agent) {
             return Err(conflict(format!("you don't hold {name}")));
         }
         st.release_lock(project, name, None)?;
@@ -5448,8 +5505,13 @@ impl App {
 
     pub fn free(&self, project: i64, name: &str, by: &str) -> R<()> {
         let mut st = self.lock();
-        let holder = Self::lock_row(&st, project, name)?.holder;
-        let Some(holder) = holder else {
+        let lease = Self::lock_row(&st, project, name)?;
+        if lease.run_id.is_some() {
+            return Err(conflict(
+                "lock run is active; pause the holder before freeing its resource",
+            ));
+        }
+        let Some(holder) = lease.holder else {
             return Err(conflict(format!("{name} isn't held")));
         };
         if st.stopping_agents.contains(&holder) {

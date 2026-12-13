@@ -703,7 +703,7 @@ mod tests {
             INSERT INTO threads VALUES(1,1,'Notes',0,1);
             INSERT INTO members(thread_id,agent_id) VALUES(1,0);
             INSERT INTO messages VALUES(1,1,1,'Synthetic message',1);
-            INSERT INTO locks VALUES(1,'resource','Synthetic lock',1,1,1,9999999999);
+            INSERT INTO locks VALUES(1,'resource','Synthetic lock',1,1,1,9999999999,NULL);
             INSERT INTO agent_continuations VALUES(1,'Old continuation',NULL,0);").unwrap();
         let configured = engine.prompt_rules(1).unwrap();
         let prompt_rules = json!([{"occasion":"wake","text":"Archived instruction","audience":{"type":"agents","ids":[1]}}]);

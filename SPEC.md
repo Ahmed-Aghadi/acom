@@ -184,6 +184,8 @@ Shared lock creation records `shared-lock.created` in the history of projects in
 
 A lock filter is `lock: {"name":"…","global":false}` in wait/subscription requests. Registration checks existence and access. Watched names are single-line and bounded to 1024 bytes. An enabled, unheld lock qualifies immediately on registration or first foreground wait. Later transitions to enabled and free qualify, including re-enabling a free lock. Watches retain actual availability events across a fast reacquisition. Releasing a disabled lock and enabling a held lock produce no availability event. Availability notifications do not queue a claim. Persistent watches can accompany ongoing work or wake an idle agent.
 
+A supervised acquisition uses `run:true` on acquire and receives a fresh `run_id` and Unix `expires_at`. Renew supplies `renew:<run_id>` and release supplies `run_id`. The token cannot renew after expiry or release a different command. Regular acquisitions, releases and force-free cannot take over the supervised holder. Queued acquisitions check the deadline before claiming. The command inherits the local CLI streams, environment and directory. The CLI cleans up adopted children before release, including after a failed renewal. Host failure, suspension or abrupt supervisor death can prevent cleanup. Leases remain cooperative.
+
 An agent waiting in `lock acquire --wait` when it's paused leaves the queue.
 
 **Resuming.** The agent gets a prompt saying when it was interrupted and resumed, that commands may have only partially executed and unsaved work may be lost, that its old commands, background tasks and monitors are gone (so it doesn't wait for them), which locks it lost while paused ("You no longer hold lock `install`: you were paused at 14:02. Acquire it again if you still need it."), and a summary of what's new.
@@ -240,6 +242,7 @@ Agent commands use positive `ACOM_ID` caller identity and act on the agent's pro
 | `acom locks` | List locks: name, description, holder, since, expires, stopping, queue |
 | `acom lock read <ID or exact name> [--global]` | One bounded lock record. Use `--name NAME` to select a numeric name. |
 | `acom lock new <name> --about <text>` | Create a lock |
+| `acom lock run <name> [--global] [--wait <dur>] [--ttl <dur>] -- <program> [args...]` | Supervise one foreground command under its own renewable lease |
 | `acom lock acquire <name> [--global] [--wait <dur>] [--ttl <dur>]` | Take a lock |
 | `acom lock release <name> [--global]` | Release a lock you hold |
 | `acom lock disable <name>` / `acom lock enable <name>` | Change project lock availability with the corresponding grant |

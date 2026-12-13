@@ -1332,7 +1332,7 @@ mod tests {
             .db
             .execute("UPDATE agents SET turns=turns+1", [])
             .unwrap();
-        owner.release_shared(1, "device").unwrap();
+        owner.release_shared(1, "device", None).unwrap();
         waiter.cv.notify_all();
         assert!(queued.join().unwrap().is_err());
         assert_eq!(

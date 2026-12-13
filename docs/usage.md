@@ -243,6 +243,8 @@ Settings → Locks & behavior → Locks requires a maximum lock TTL in seconds (
 
 Claude's five-hour, weekly and weekly Fable limits are separate, with all readings visible in the top bar. The general windows can pause any Claude agent; Fable's window only pauses Fable models. Unknown isn't zero: an omitted optional Fable or Codex window keeps its last confirmed reading and timestamp.
 
+For a single foreground command, agents can use `acom lock run build --wait 1m -- cargo build`. Add `--global` for a shared resource. The program starts only after acquisition, streams its own output and returns its exit code on normal completion. A separate renewable lease defaults to the lower of 30 seconds and the configured ceiling. `--ttl` must be at least five seconds. The supervisor stops the job if renewal fails and cleans up descendants before releasing. Use manual acquisition for a series of commands. Avoid detached jobs. Pause the holder to stop an active guarded command. Check for partial effects after interruption.
+
 ### Share a resource across projects
 
 In Overview, choose **Create shared lock** in the **Global locks** panel. The default includes **all current and future projects**. To restrict access, select specific projects in the form or pass their IDs on the command line.

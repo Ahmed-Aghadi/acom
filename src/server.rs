@@ -664,8 +664,8 @@ fn validate_request(method: &str, p: &[&str], q: &Query, b: &Value) -> R<()> {
         ("POST", ["messages"]) => ("agent thread text", "", ""),
         ("POST", ["marks"]) => ("agent ids mark", "", ""),
         ("POST", ["locks"]) => ("agent project name about", "", ""),
-        ("POST", ["locks", "acquire"]) => ("agent name wait ttl global", "", ""),
-        ("POST", ["locks", "release"]) => ("agent name global", "", ""),
+        ("POST", ["locks", "acquire"]) => ("agent name wait ttl global run renew", "", ""),
+        ("POST", ["locks", "release"]) => ("agent name global run_id", "", ""),
         ("POST", ["locks", "enable" | "disable"]) => ("project name global", "", ""),
         ("POST", ["agents", _, "locks", "enable" | "disable"]) => ("name", "", ""),
         ("POST", ["locks", "free"]) => ("project name via", "", ""),
@@ -775,7 +775,10 @@ fn validate_body_value(method: &str, p: &[&str], key: &str, value: &Value) -> R<
             value.as_i64().is_some_and(|n| n > 0)
         }
         "lock" if matches!(p, ["wait", _] | ["subscriptions"]) => value.is_object(),
-        "global" => value.is_boolean(),
+        "global" | "run" => value.is_boolean(),
+        "renew" | "run_id" => value
+            .as_str()
+            .is_some_and(|s| crate::workspace::validate_uuid(s).is_ok()),
         "timeout" | "wait" => value.as_u64().is_some(),
         "ttl" => value.as_u64().is_some_and(|n| n > 0),
         "force" | "done" | "ack_crashes" | "private" | "joinable" | "include_user" | "joined"
@@ -1513,18 +1516,33 @@ fn route(app: &Arc<App>, method: &str, p: &[&str], q: &Query, b: &Value) -> R<Re
                 .unwrap_or(0);
             let agent = int(b, "agent")?;
             let name = text(b, "name")?;
-            let result = if boolean(b, "global", false)? {
-                app.acquire_shared(agent, &name, wait, ttl)?
+            let run = boolean(b, "run", false)?;
+            let renewing = b.get("renew").is_some();
+            if renewing && (run || wait != 0) {
+                return Err(bad("renew cannot start or wait for a lease"));
+            }
+            let run_id = if run {
+                Some(crate::harness::try_new_uuid().map_err(|e| bad(e.to_string()))?)
             } else {
-                app.acquire(agent, &name, wait, ttl)?
+                opt_text(b, "renew")
             };
-            J(json!({"result":result}))
+            let lease = crate::app::LeaseRequest { run_id, renewing };
+            let (result, expires) = if boolean(b, "global", false)? {
+                app.acquire_shared_lease(agent, &name, wait, ttl, &lease)?
+            } else {
+                app.acquire_lease(agent, &name, wait, ttl, &lease)?
+            };
+            let mut reply = json!({"result":result,"expires_at":expires});
+            if let Some(id) = lease.run_id {
+                reply["run_id"] = json!(id);
+            }
+            J(reply)
         }
         ("POST", ["locks", "release"]) => {
             if boolean(b, "global", false)? {
-                app.release_shared(int(b, "agent")?, &text(b, "name")?)?;
+                app.release_shared(int(b, "agent")?, &text(b, "name")?, b["run_id"].as_str())?;
             } else {
-                app.release(int(b, "agent")?, &text(b, "name")?)?;
+                app.release_lease(int(b, "agent")?, &text(b, "name")?, b["run_id"].as_str())?;
             }
             J(json!({}))
         }

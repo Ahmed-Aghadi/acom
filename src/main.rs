@@ -3,6 +3,7 @@ mod app;
 mod archive;
 mod compression;
 mod harness;
+mod lock_run;
 mod metrics;
 mod native_backup;
 mod owner_cli;
@@ -171,6 +172,7 @@ Agent commands (your ID comes from ACOM_ID; they act on your project):
   locks [--global]                        List project or shared global locks
   lock read <ID|NAME> [--global]          One lock's details (--name NAME for numeric names)
   lock new <name> --about <text>          Create a lock
+  lock run <name> [--global] [--wait <dur>] [--ttl <dur>] -- <program> [args...]
   lock acquire <name> [--global] [--wait <dur>] [--ttl <dur>]
                                           TTL defaults to the applicable maximum; larger TTLs fail
   lock release <name> [--global]
@@ -1997,6 +1999,18 @@ enum LockCmd {
         name: String,
         #[arg(long)]
         about: String,
+    },
+    /// Acquire a separate renewable lease for a foreground command.
+    Run {
+        name: String,
+        #[arg(long)]
+        global: bool,
+        #[arg(long)]
+        wait: Option<String>,
+        #[arg(long)]
+        ttl: Option<String>,
+        #[arg(last = true, required = true)]
+        command: Vec<std::ffi::OsString>,
     },
     Acquire {
         #[arg(long)]
@@ -4144,6 +4158,26 @@ fn main() {
                     return;
                 }
                 println!("created lock {}", short_label(&name));
+            }
+            LockCmd::Run {
+                name,
+                global,
+                wait,
+                ttl,
+                command,
+            } => {
+                if cli_options().json {
+                    die("lock run streams command output and does not accept --json");
+                }
+                let result = lock_run::execute(
+                    me(),
+                    &name,
+                    global,
+                    wait.as_deref().map(duration).unwrap_or(0),
+                    ttl.as_deref().map(duration),
+                    &command,
+                );
+                exit(result.unwrap_or_else(|e| die(&e)))
             }
             LockCmd::Acquire {
                 name,

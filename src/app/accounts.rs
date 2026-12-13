@@ -26,7 +26,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS global.shared_lock_canceled_tickets ON account
 CREATE TABLE IF NOT EXISTS global.command_receipts(id INTEGER PRIMARY KEY AUTOINCREMENT,at INTEGER NOT NULL,response TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS global.shared_locks (
  id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, about TEXT NOT NULL, projects TEXT,
- max_ttl INTEGER NOT NULL, generation INTEGER NOT NULL DEFAULT 0, holder_project TEXT, holder INTEGER, acquired_at INTEGER, expires_at INTEGER);
+ max_ttl INTEGER NOT NULL, generation INTEGER NOT NULL DEFAULT 0, holder_project TEXT, holder INTEGER, acquired_at INTEGER, expires_at INTEGER, run_id TEXT);
 CREATE INDEX IF NOT EXISTS global.shared_lock_holders ON shared_locks(holder_project,holder);
 CREATE TABLE IF NOT EXISTS global.disabled_shared_locks (lock_id INTEGER PRIMARY KEY);
 CREATE TRIGGER IF NOT EXISTS global.remove_shared_lock_policy AFTER DELETE ON shared_locks BEGIN
@@ -38,7 +38,7 @@ CREATE INDEX IF NOT EXISTS global.shared_queue_order ON shared_lock_queue(lock_i
 CREATE TABLE IF NOT EXISTS global.config_uses(project TEXT PRIMARY KEY, config INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS global.view_revisions(name TEXT PRIMARY KEY,value INTEGER NOT NULL);
 PRAGMA global.application_id=1094929735;
-PRAGMA global.user_version=1;
+PRAGMA global.user_version=2;
 ";
 
 pub(super) const TABLES: &[&str] = &[
@@ -75,7 +75,7 @@ pub(super) fn initialize(db: &Connection, path: Option<&Path>) -> R<()> {
         |r| r.get(0),
     )?;
     if (populated || version != 0 || application != 0)
-        && (version != 1 || application != 1094929735)
+        && (version != 2 || application != 1094929735)
     {
         return Err(conflict(
             "unsupported shared data format; keep a backup and use a fresh ACOM_HOME",

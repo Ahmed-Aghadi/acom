@@ -1325,7 +1325,7 @@ mod tests {
                 .1
                 .contains("access was removed")
         );
-        holder.release_shared(1, "device").unwrap();
+        holder.release_shared(1, "device", None).unwrap();
         assert!(kept_wait.join().unwrap().unwrap().contains("acquired"));
         revoked.sync_accounts().unwrap();
         assert_eq!(revoked.lock().db.query_row("SELECT count(*) FROM events WHERE kind='shared-lock.access-revoked' AND lock='device'",[],|r|r.get::<_,i64>(0)).unwrap(),1);
@@ -1541,7 +1541,7 @@ mod tests {
         assert!(join.join().unwrap().unwrap_err().1.contains("disabled"));
 
         assert!(switch(false).unwrap());
-        owner.release_shared(1, "device").unwrap();
+        owner.release_shared(1, "device", None).unwrap();
         assert!(
             waiting
                 .acquire_shared(1, "device", 0, None)

@@ -791,6 +791,7 @@ test('message receipts distinguish summary delivery, complete fetch and independ
     const preview = await api('GET', '/inbox/1?limit=1&max_bytes=512');
     assert.equal(preview.items[0].truncated, true);
     assert.equal((await detail(large))[0].fetched_at, null);
+    db(c=>c.prepare('UPDATE threads SET title=? WHERE id=?').run('large metadata '.repeat(60),thread));
     const small = await post('nested thread record');
     const nestedRoute = `/threads/${thread}?agent=1&after=${large}&limit=1&max_bytes=650`;
     const nested = await api('GET', nestedRoute);
@@ -814,5 +815,56 @@ test('message receipts distinguish summary delivery, complete fetch and independ
     await api('POST', `/threads/${thread}/members/remove`, { agent: 0, members: ['2'] });
     assert.equal((await detail(first))[1].id, 2);
     assert.equal((await detail(first))[0].fetched_at, fetched.fetched_at);
+  });
+});
+
+test('lock run protects a foreground command and cannot steal another lease', async () => {
+  await isolated(async ({cli, db, project, api, root}) => {
+    db(c=>c.exec("UPDATE agents SET state='working'"));
+    const output=path.join(root,'proof');
+    const run=(cmd,...flags)=>cli(['lock','run','job',...flags,'--','/bin/sh','-c',cmd,'sh',output],1);
+    await api('POST','/locks',{project:project.id,name:'job',about:'fixture'});
+    assert.equal(cli(['lock','acquire','job'],1).status,0);
+    assert.notEqual(run('touch "$1"').status,0);
+    assert.equal(cli(['lock','release','job'],1).status,0);
+    assert.equal(cli(['lock','acquire','job'],2).status,0);
+    assert.notEqual(run('echo wrong > "$1"','--wait','1s').status,0);
+    assert.equal(fs.existsSync(output),false);
+    assert.equal(cli(['lock','release','job'],2).status,0);
+    const result=run('echo ok > "$1"; echo output; exit 17');
+    assert.equal(result.status,17,result.stderr);
+    assert.equal(result.stdout,'output\n');
+    assert.equal(fs.readFileSync(output,'utf8'),'ok\n');
+    assert.equal(cli(['lock','acquire','job'],2).status,0);
+    assert.equal(cli(['lock','release','job'],2).status,0);
+    assert.notEqual(cli(['lock','run','job','--','/nonexistent-command'],1).status,0);
+    assert.equal(cli(['lock','acquire','job'],2).status,0);
+  });
+});
+
+test('supervised leases reject stale renewal, release and manual takeover',async()=>{
+  await isolated(async({api,denied,db,project,cli})=>{
+    db(c=>c.exec("UPDATE agents SET state='working'"));
+    for(const global of [false,true]){
+      const name='guarded';
+      const base={agent:1,name,global};
+      await api('POST','/locks',{project:project.id,name,about:'test',...(global?{global,projects:'all'}:{})});
+      const acquire=extra=>api('POST','/locks/acquire',{...base,...extra});
+      const first=await acquire({run:true});
+      assert.ok(first.run_id);
+      await denied('POST','/locks/acquire',base);
+      await denied('POST','/locks/release',base);
+      await denied('POST','/locks/free',{project:project.id,global,name});
+      await api('POST','/locks/release',{...base,run_id:first.run_id});
+      const current=await acquire({run:true});
+      await denied('POST','/locks/acquire',{...base,renew:first.run_id});
+      await denied('POST','/locks/release',{...base,run_id:first.run_id});
+      assert.equal((await acquire({renew:current.run_id})).run_id,current.run_id);
+      await api('POST','/locks/release',{...base,run_id:current.run_id});
+      if(global){
+        const result=cli(['lock','run',name,'--global','--ttl','5s','--','/bin/sleep','6'],1);
+        assert.equal(result.status,0,result.stderr);
+      }
+    }
   });
 });
