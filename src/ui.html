@@ -101,6 +101,27 @@
     .top .icon-button:hover { background:var(--surface); }
     .top .primary, .directory-add { font-weight:600; }
     .top .actions { flex:none; }
+    #jump-open { display:flex; align-items:center; gap:10px; margin-left:auto; width:clamp(240px,24vw,376px); min-height:36px; font-size:13px; font-weight:400; background:var(--bg); color:var(--muted); }
+    #jump-open kbd { margin-left:auto; padding:1px 6px; border-radius:4px; background:var(--panel); border:1px solid var(--line); font:inherit; font-size:12px; }
+    #jump-open .icon { width:17px; height:17px; }
+    #jump-dialog { width:min(540px,94vw); }
+    .jump-body { padding:24px; }
+    #jump-query { margin-bottom:12px; }
+    #jump-results { max-height:min(380px,47dvh); overflow:auto; overscroll-behavior:contain; }
+    #jump-results [role=option] { display:flex; align-items:center; justify-content:space-between; cursor:pointer; gap:12px; border-radius:8px; padding:11px 12px; }
+    #jump-results [aria-selected=true] { color:var(--accent); background:var(--accent-soft); }
+    #jump-results [role=option]:hover { color:var(--ink); background:var(--surface); }
+    #jump-results .meta { font-size:12px; margin:0; white-space:normal; text-align:right; }
+    @media(max-width:1200px) {
+      #jump-open { width:36px; height:36px; justify-content:center; background:none; border:0; padding:0; flex:none; }
+      #jump-open span, #jump-open kbd { display:none; }
+      .top #jump-open + .actions { margin-left:0; }
+    }
+    @media(max-width:560px) {
+      .jump-body { padding:20px; }
+      #jump-results [role=option] { flex-direction:column; align-items:start; gap:2px; }
+      .top #live-text { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
+    }
     .live .dot { width:7px; height:7px; }
     .live { text-transform:capitalize; display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 12px; }
     .dot { width: 6px; height: 6px; flex: none; border-radius: 50%; background: var(--success); }
@@ -539,6 +560,14 @@
     .message.failed .message-delivery, .message.unconfirmed .message-delivery { color: var(--warn); }
     .message-head { --float-inset: max(0px,calc(min(50%,calc(var(--message-half-height,0px) - var(--messages-padding))) - var(--head-half-height,0px))); grid-column: 2; grid-row: 1; position: sticky; top: var(--float-inset); bottom: var(--float-inset); align-self: center; display: grid; grid-template-columns:minmax(0,1fr); gap:2px; color:var(--muted); font-size:12px; overflow-wrap:anywhere; }
     .message.user .message-head { grid-column: 1; }
+    @media(min-width:1201px) {
+      .message { grid-template-columns:minmax(0,1fr) 168px; max-width:min(100%,944px); }
+      .message.user { grid-template-columns:168px minmax(0,1fr); }
+      [data-message-layout=side] .message-head { display:flex; align-items:center; flex-wrap:wrap; gap:0 8px; }
+      [data-message-layout=side] .message-head > :is(span:first-child,time) { flex-basis:100%; }
+      [data-message-layout=side] .message.user .message-head { justify-content:flex-end; text-align:right; }
+    }
+    .message-head time { text-wrap:balance; font-variant-numeric:tabular-nums; }
     .message-head > .receipt-button { grid-row: auto; grid-column: 1/-1; justify-self: start; text-align: left; padding: 2px 0; min-height: 24px; font-size: 12px; line-height: 1.35; color: var(--muted); background: transparent; border: 0; }
     .receipt-button:hover { text-decoration: underline; }
     .message-details-button { display: none; }
@@ -1003,6 +1032,7 @@
       <header class="top">
         <button class="icon-button" id="sidebar-toggle" data-sidebar-toggle aria-controls="workspace-sidebar" aria-expanded="true" aria-label="Hide sidebar" title="Hide sidebar"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg></button>
         <div class="breadcrumb"><span id="workspace-project">Workspace</span><span aria-hidden="true">/</span><strong id="current-view">Overview</strong></div>
+        <button type="button" id="jump-open" aria-label="Jump to a view or setting" aria-keyshortcuts="Control+k Meta+k" title="Jump to a view or setting (Ctrl or ⌘ K)" aria-haspopup="dialog"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/></svg><span>Jump to…</span><kbd>Ctrl K</kbd></button>
         <div class="actions"><div class="live" role="status"><span class="dot" id="live-dot"></span><span id="live-text">connecting</span></div>
         <button class="icon-button" id="theme-toggle" aria-label="Switch to dark theme" title="Switch to dark theme"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.9 13a9 9 0 1 1-9.9-9.9A7 7 0 0 0 20.9 13z"/></svg></button><button class="primary" data-open="launch-dialog" disabled><span aria-hidden="true">＋ </span>Launch</button></div>
       </header>
@@ -1366,6 +1396,12 @@
       </details>
     </div>
   </dialog>
+  <dialog id="jump-dialog" aria-labelledby="jump-title"><div class="jump-body">
+    <h2 id="jump-title">Jump to</h2>
+    <input type="text" id="jump-query" aria-label="Find a view or setting" role="combobox" aria-expanded="true" aria-controls="jump-results" aria-autocomplete="list" autocomplete="off" placeholder="Find a view or setting…" autofocus>
+    <div id="jump-results" role="listbox" aria-label="Destinations"></div>
+    <p class="meta" role="status" hidden>No matching views or settings.</p>
+  </div></dialog>
   <dialog id="permission-review" aria-labelledby="permission-review-title"><form method="dialog">
     <h2 id="permission-review-title">Review changes</h2>
     <p class="meta">Removing authority can affect helpers. Keep any grant directly under your control. Keeping an authority also preserves the grants below it.</p>
@@ -7082,6 +7118,54 @@
       const panel=control.closest('[role=tabpanel]');
       if(panel)agentTabs.select(panel.id.replace('agent-section-',''));
     });
+
+    function jumpDestinations(){
+      const destinations=[];
+      const add=(section,title,keywords,go)=>destinations.push({section,title,keywords,go});
+      function show(page,focus){
+        clearEntryHash();
+        $('[data-page="'+page+'"]').click();
+        const target=focus && $(focus);
+        if(target) {
+          if(!target.matches('input,button,[tabindex]'))target.tabIndex=-1;
+          target.focus({preventScroll:true});
+          target.scrollIntoView({block:'center'});
+        }
+      }
+      function settings(tab,open){
+        show('settings');
+        const button=$('#settings-jump-'+tab);
+        if(!button){toast('Project settings are still loading.',true);return;}
+        button.click();button.focus();
+        if(open)$(open)?.click();
+      }
+      if(!installationRoute) {
+        add('Overview','Find agents','search filters roster',()=>{
+          if($('#agent-panel-body').hidden)$('#toggle-agents').click();
+          show('overview','#agent-search');
+        });
+        add('Threads','Conversations','thread messages inbox',()=>show('threads'));
+        add('Threads','Search messages','find history',()=>{show('threads');$('#open-message-search').click();});
+        add('Project','Launch agent','helper schedule',()=>$('[data-open="launch-dialog"]').click());
+        add('Overview','Project locks','resource lease',()=>show('overview','#locks'));
+        add('Overview','Global locks','resource shared access',()=>show('overview','#global-lock-panel'));
+        add('Overview','Recent activity','events history',()=>show('overview','#activity'));
+        add('Project settings','Models & providers','effort harness codex claude',()=>settings('models'));
+        add('Project settings','Limits','thresholds safeguards creation budget quota',()=>settings('limits'));
+        add('Project settings','Locks & behavior','ttl close done pause',()=>settings('behavior'));
+        add('Project settings','Project permissions','bulk grants delegate controls rules',()=>settings('behavior','#permission-bulk-open'));
+        add('Project settings','Recovery','retries crash resume',()=>settings('recovery'));
+        add('Project settings','Prompt guidance','instructions preferences byte limits compaction wakes',()=>settings('prompts'));
+        add('Project','Usage history','tokens metrics charts',()=>show('usage','#usage-page-title'));
+        add('Usage history','Turn accounting','tokens cost weights model notes',()=>{show('usage');$('#cost-open').click();});
+      }
+      add('Workspace','All projects','directory dashboard',()=>$('#all-projects-link').click());
+      add('Installation','Application settings','browser theme server polling',()=>show('application','#application-title'));
+      add('Installation','Storage & archives','disk cleanup logs backups export import',()=>show('storage','#storage-page-title'));
+      return destinations;
+    }
+    if(/Mac|iPhone|iPad/.test(navigator.platform))$('#jump-open kbd').textContent='⌘ K';
+    window.acomNavigation.jumpMenu($('#jump-open'),$('#jump-dialog'),openDialog,jumpDestinations());
 
     $('#all-projects-link').addEventListener('click', event => {
       if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;

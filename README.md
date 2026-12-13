@@ -38,6 +38,8 @@ Agents receive their identity, task, limits and the built-in [agent guide](src/g
 
 ![Installation dashboard with project activity, account usage and global locks](docs/images/dashboard.png)
 
+Use **Jump to** in the header or press Ctrl+K (⌘K on Mac) outside text fields. Search for a destination such as recovery, permissions or archives. Use the arrow keys and Enter to open it.
+
 **Settings** edits the selected project's configuration, with sections for models, limits, locks and behavior, recovery, and prompt guidance. **Application settings** holds installation-wide check intervals and browser preferences. Theme, message layout, and action confirmations save automatically in this browser. Phones default to a sticky message header and larger screens show details beside each message. Changes to server intervals, including **Use defaults**, apply when you choose **Save server settings**. **Storage & archives** handles disk usage and project snapshots. Captured-file cleanup previews the batch and asks for confirmation before moving it to trash or permanently deleting it.
 
 In **Settings → Prompt guidance**, read the built-in agent guide or preview saved instructions for an agent. Leave the additional guidance empty unless your project has its own instructions. A group or selected-agent rule stays with the project across configuration switches. Selected-agent instructions follow that agent’s permanent replacements.

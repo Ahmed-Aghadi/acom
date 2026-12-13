@@ -53,5 +53,73 @@
       reveal(event.target);
     },true);
   }
-  window.acomNavigation=Object.freeze({tabs,revealInvalid});
+  // A fixed list of destinations. Filtering it never starts a server search or
+  // invokes a control, and navigation reuses the same paths as the sidebar.
+  function jumpMenu(button, dialog, open, destinations) {
+    const input=dialog.querySelector('[role=combobox]');
+    const list=dialog.querySelector('[role=listbox]');
+    const empty=dialog.querySelector('[role=status]');
+    let matches=[], selected=0;
+
+    function highlight(index) {
+      if (!matches.length) {input.removeAttribute('aria-activedescendant');return;}
+      selected=(index+matches.length)%matches.length;
+      [...list.children].forEach((node,i)=>node.setAttribute('aria-selected',String(i===selected)));
+      const active=list.children[selected];
+      input.setAttribute('aria-activedescendant',active.id);
+      active.scrollIntoView({block:'nearest'});
+    }
+    function choose(index) {
+      if (!matches[index]) return;
+      dialog.close();
+      matches[index].go();
+    }
+    function filter() {
+      const terms=input.value.trim().toLowerCase().split(/\s+/);
+      matches=destinations.filter(({title,section,keywords})=>{
+        const text=[title,section,keywords].join(' ').toLowerCase();
+        return terms.every(term=>text.includes(term));
+      });
+      const titleMatch=entry=>terms.every(term=>entry.title.toLowerCase().includes(term));
+      matches.sort((a,b)=>Number(titleMatch(b))-Number(titleMatch(a)));
+      list.replaceChildren(...matches.map(({title,section},i)=>{
+        const item=document.createElement('div');
+        item.setAttribute('role','option');
+        item.id='jump-option-'+i;
+        const label=document.createElement('span'), meta=document.createElement('span');
+        label.textContent=title;meta.textContent=section;meta.className='meta';
+        item.append(label,meta);
+        item.onclick=()=>choose(i);
+        return item;
+      }));
+      empty.hidden=!!matches.length;
+      highlight(0);
+    }
+    function show(){
+      input.value='';
+      open(dialog);
+      filter();
+      input.focus({preventScroll:true});
+    }
+    button.addEventListener('click',show);
+    input.addEventListener('input',filter);
+    input.addEventListener('keydown',event=>{
+      if(event.isComposing)return;
+      if(event.key==='ArrowDown'||event.key==='ArrowUp'){
+        event.preventDefault();
+        highlight(selected+(event.key==='ArrowUp'?-1:1));
+      }else if(event.key==='Enter'){
+        event.preventDefault();
+        if(!event.repeat)choose(selected);
+      }
+    });
+    document.addEventListener('keydown',event=>{
+      if(event.key.toLowerCase()!=='k'||!(event.ctrlKey||event.metaKey)||event.shiftKey||event.altKey
+        ||event.repeat||event.isComposing||event.defaultPrevented||document.querySelector('dialog[open]')
+        ||event.target.closest?.('input,textarea,select,[contenteditable]'))return;
+      event.preventDefault();
+      show();
+    });
+  }
+  window.acomNavigation=Object.freeze({tabs,revealInvalid,jumpMenu});
 })();

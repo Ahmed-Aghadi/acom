@@ -9879,3 +9879,71 @@ test('only edited permission drafts survive inspecting different agents',async()
   await open(0);await close();await open(1);
   assert.equal(await own.isChecked(),true);
 }));
+
+test('Jump to finds nested settings, honors the active draft and leaves edits alone',async()=>fixture(async(page,data)=>{
+  await manualPolling(page);await reloadPage(page);
+  const dialog=page.locator('#jump-dialog'),query=dialog.getByRole('combobox');
+  await page.keyboard.press('Control+k');await query.waitFor();
+  assert.equal(await query.evaluate(el=>el===document.activeElement),true);
+  await query.fill('guidance');await query.press('Enter');
+  const field=page.locator('[name=guidance_bytes]');await field.waitFor();await field.fill('3500');
+  await page.keyboard.press('Control+k');
+  assert.equal(await dialog.isVisible(),false,'a shortcut cannot take over an editor');
+  await page.locator('#jump-open').click();await query.fill('limits');await query.press('Enter');
+  assert.equal(await page.locator('#settings-jump-limits').getAttribute('aria-selected'),'true');
+  await page.locator('#jump-open').click();await query.fill('prompt');await query.press('Enter');
+  assert.equal(await field.inputValue(),'3500');
+  await page.locator('#jump-open').click();await query.fill('project permissions');await query.press('Enter');
+  await page.locator('#permission-bulk-dialog').waitFor();
+  assert.equal(await dialog.isVisible(),false);
+  await page.keyboard.press('Escape');
+  assert.deepEqual(data.requests,[],'navigation never submits or applies a setting');
+}));
+
+test('Jump to handles keyboard selection, empty results and a narrow viewport',async()=>fixture(async(page)=>{
+  await page.setViewportSize({width:320,height:650});
+  const open=page.locator('#jump-open'),dialog=page.locator('#jump-dialog'),query=dialog.getByRole('combobox');
+  assert.ok(await page.locator('.top').evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+  await open.click();await query.fill('not-a-real-view');
+  assert.equal(await dialog.getByRole('option').count(),0);
+  await query.press('Enter');assert.ok(await dialog.isVisible());
+  await query.fill('settings');
+  const selected=()=>query.evaluate(el=>document.getElementById(el.getAttribute('aria-activedescendant'))?.textContent);
+  const initial=await selected();await query.press('ArrowDown');assert.notEqual(await selected(),initial);
+  await query.press('ArrowUp');assert.equal(await selected(),initial);
+  assert.ok(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+  await query.press('Escape');assert.equal(await dialog.isVisible(),false);
+  assert.ok(await open.evaluate(button=>document.activeElement===button));
+  await open.click();assert.equal(await query.inputValue(),'');
+  await query.fill('archives');await query.press('Enter');
+  assert.ok(await page.locator('#page-storage').isVisible());
+  assert.equal(await page.locator('#storage-status').textContent(),'Not calculated yet.');
+}));
+
+test('wide conversations keep short-message actions together without wrapping the time suffix onto its own line',async()=>fixture(async(page,data)=>{
+  const at=Date.UTC(2025,11,30,21,48,45)/1000;
+  data.threads=[conversation([{...incoming(1,'Reviewed.'),at},{id:2,sender:0,at,text:'Thanks!'}])];
+  await manualPolling(page);await page.setViewportSize({width:1600,height:820});await reloadPage(page);
+  await page.locator('[data-page=threads]').click();await page.locator('[data-thread="1"]').click();
+  for(const id of [1,2]){
+    const head=page.locator('[data-message="'+id+'"] .message-head');await head.waitFor();
+    const layout=await head.evaluate(el=>{
+      const tools=el.querySelector('.message-tools').getBoundingClientRect();
+      const receipts=el.querySelector('.receipt-button').getBoundingClientRect();
+      const time=el.querySelector('time'),range=new Range();range.selectNodeContents(time);
+      return {together:Math.max(tools.top,receipts.top)<Math.min(tools.bottom,receipts.bottom),
+        visible:el.scrollWidth<=el.clientWidth+1,lastLine:[...range.getClientRects()].at(-1).width};
+    });
+    assert.ok(layout.together&&layout.visible&&layout.lastLine>28,JSON.stringify(layout));
+  }
+}));
+
+test('Jump to shows only installation views outside a project',async()=>fixture(async(page,data)=>{
+  data.projects=[];await manualPolling(page);await page.goto(new URL('/',page.url()).href);
+  await page.locator('#jump-open').click();
+  const dialog=page.locator('#jump-dialog');
+  assert.deepEqual(await dialog.locator('[role=option] > span:first-child').allTextContents(),['All projects','Application settings','Storage & archives']);
+  await dialog.getByRole('option',{name:/Application settings/}).click();
+  await page.locator('#page-application').waitFor();
+  assert.equal(await dialog.isVisible(),false);
+}));
