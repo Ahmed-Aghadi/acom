@@ -11,7 +11,7 @@ test('dashboard keeps a stable visible page as counts, queries and layouts chang
   const page = await browser.newPage({viewport: {width: 1200, height: 800}});
   const html = fs.readFileSync(path.join(__dirname, '../src/ui.html'), 'utf8');
   const source = html.match(/<section\b[^>]*\bid="page-dashboard"[\s\S]*?<\/section>/)[0];
-  await page.setContent(html.match(/<style>[\s\S]*?<\/style>/)[0] + '<main>' + source + '</main>');
+  await page.setContent(require('./fixture-ui.cjs').styles + '<main>' + source + '</main>');
   await page.addScriptTag({path: path.join(__dirname, '../src/dashboard.js')});
   await page.evaluate(async () => {
     document.querySelector('#page-dashboard').classList.add('active');

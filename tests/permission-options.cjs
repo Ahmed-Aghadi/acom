@@ -47,8 +47,7 @@ async function fixture(run, {
     const page = await browser.newPage({ viewport: { width, height }, deviceScaleFactor: 1, colorScheme: theme });
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
-    const ui = fs.readFileSync(path.resolve(__dirname, '../src/ui.html'), 'utf8');
-    const styles = ui.match(/<style>[\s\S]*?<\/style>/g).join('\n');
+    const {styles}=require('./fixture-ui.cjs');
     await page.setContent(`<!doctype html><html data-theme="${theme}"><head>${styles}</head><body>
       <dialog id="fixture-dialog">
         <form>

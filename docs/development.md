@@ -120,6 +120,8 @@ ACOM_BROWSER_TEST=1 ACOM_BROWSER_TEST_ONLY=1 node --test --test-name-pattern='si
 
 Set `ACOM_SCREENSHOT_DIR` on that command to capture empty and populated dashboard views at desktop and phone widths.
 
+The browser shell is [ui.html](../src/ui.html). Its stylesheet and numbered JavaScript sections are in [src/ui](../src/ui/). [The asset registry](../src/server/assets.rs) compiles those sections into a single classic script in source order. They share one lexical scope. Keep independently mounted features in their own scripts. No runtime files or JavaScript build tools are needed. The HTTP fixture checks the served bytes against the browser test sources, including section order.
+
 Use the shared tab component in `src/ui-navigation.js` for section navigation; preserve panel DOM and drafts, reveal invalid hidden fields and scope asynchronous reads to the visible subject. Keep UI surfaces, text and controls on the shared theme tokens in `src/ui.html`, including the chart and archive modules. Check both themes, empty/populated views and narrow layouts; metadata must stay readable and live updates must preserve selection and reading position. Design review follows [Unslop](https://github.com/heydamir/unslop/blob/main/skills/unslop/SKILL.md) by Damir Sokolovsky, licensed under CC BY 4.0; no external UI code, fonts or assets are bundled from it.
 
 `tests/docs.cjs` checks local Markdown links, heading anchors and README images offline using the existing bundled parser. It requires neither a built binary nor Playwright; external URLs are not fetched.

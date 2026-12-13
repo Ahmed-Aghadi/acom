@@ -11,8 +11,7 @@ async function browser(run) {
   const instance=await chromium.launch(launch);
   try {
     const page=await instance.newPage({viewport:{width:960,height:800}});
-    const shell=fs.readFileSync(path.join(__dirname,'../src/ui.html'),'utf8');
-    const css=shell.match(/<style>[\s\S]*?<\/style>/)[0];
+    const css=require('./fixture-ui.cjs').styles;
     await page.setContent('<meta name="viewport" content="width=device-width,initial-scale=1">'+css+'<main><div id="history"></div></main>');
     await page.addScriptTag({path:path.join(__dirname,'../src/backup-history.js')});
     await run(page);

@@ -279,6 +279,11 @@ async function fixture(run) {
       res.setHeader('Content-Type', 'text/html');
       return res.end(fs.readFileSync(path.join(__dirname, '../src/ui.html')));
     }
+    if (req.method === 'GET' && ['/assets/workspace.js','/assets/workspace.css'].includes(pathname)) {
+      res.setHeader('Content-Type',pathname.endsWith('.css')?'text/css; charset=utf-8':'text/javascript; charset=utf-8');
+      res.setHeader('X-Content-Type-Options','nosniff');
+      return res.end(require('./fixture-ui.cjs').asset(path.basename(pathname)));
+    }
     if (req.method === 'GET' && pathname === markdownAsset) {
       const asset = path.join(__dirname, '../src/vendor/markdown-it-15.0.3.min.js');
       if (!fs.existsSync(asset)) return send({status:404,error:'Markdown asset is unavailable'});

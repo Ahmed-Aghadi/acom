@@ -17,16 +17,7 @@ use std::thread;
 use std::time::Duration;
 
 const UI: &str = include_str!("ui.html");
-const MARKDOWN: &str = include_str!("vendor/markdown-it-15.0.3.min.js");
-const DASHBOARD_SCRIPT: &str = include_str!("dashboard.js");
-const PERMISSION_REVIEW: &str = include_str!("permission-review.js");
-const PERMISSION_OPTIONS: &str = include_str!("permission-options.js");
-const NAVIGATION: &str = include_str!("ui-navigation.js");
-const CHARTS: &str = include_str!("charts.js");
-const PROJECT_DATA: &str = include_str!("project-data.js");
-const ISSUES: &str = include_str!("issues.js");
-const BACKUP_HISTORY: &str = include_str!("backup-history.js");
-const MARKDOWN_NOTICES: &str = include_str!("vendor/NOTICES.txt");
+mod assets;
 pub(crate) const MAX_REQUEST_BYTES: usize = 16 * 1024 * 1024;
 mod metrics_api;
 mod workspace_api;
@@ -160,6 +151,7 @@ fn handle(app: &Arc<Workspace>, mut req: tiny_http::Request) {
         }
         Ok(Reply::Html(h)) => (200, h.to_string(), "text/html; charset=utf-8"),
         Ok(Reply::Text(t)) => (200, t.to_string(), "text/plain; charset=utf-8"),
+        Ok(Reply::Style(s)) => (200, s.to_string(), "text/css; charset=utf-8"),
         Ok(Reply::Script(s)) => (200, s.to_string(), "text/javascript; charset=utf-8"),
         Ok(Reply::Json(v)) => (200, v.to_string(), "application/json"),
         Err(Fail(code, msg)) => {
@@ -395,6 +387,7 @@ enum Reply {
     Html(&'static str),
     Text(&'static str),
     Script(&'static str),
+    Style(&'static str),
 }
 
 struct Query<'a>(&'a str);
@@ -593,22 +586,7 @@ fn validate_request(method: &str, p: &[&str], q: &Query, b: &Value) -> R<()> {
     const LAUNCH: &str = "task harness model effort name group force done ack_crashes";
     let (body, query, extra) = match (method, p) {
         ("GET", []) => ("", "project thread message", ""),
-        (
-            "GET",
-            [
-                "assets",
-                "markdown-it-15.0.3.min.js"
-                | "markdown-NOTICES.txt"
-                | "charts.js"
-                | "project-data.js"
-                | "issues.js"
-                | "backup-history.js"
-                | "permission-review.js"
-                | "permission-options.js"
-                | "ui-navigation.js"
-                | "dashboard.js",
-            ],
-        ) => ("", "", ""),
+        ("GET", ["assets", name]) if assets::get(name).is_some() => ("", "", ""),
         ("GET", ["guide"] | ["models"] | ["catalog"] | ["agents", _, "project"]) => ("", "", ""),
         ("GET", ["hook", _, "compact"]) => ("", "", ""),
         ("GET", ["overview"]) => ("", "project since", RECORD),
@@ -1107,16 +1085,7 @@ fn route(app: &Arc<App>, method: &str, p: &[&str], q: &Query, b: &Value) -> R<Re
     }
     let reply = match (method, p) {
         ("GET", []) => Reply::Html(UI),
-        ("GET", ["assets", "markdown-it-15.0.3.min.js"]) => Reply::Script(MARKDOWN),
-        ("GET", ["assets", "dashboard.js"]) => Reply::Script(DASHBOARD_SCRIPT),
-        ("GET", ["assets", "permission-review.js"]) => Reply::Script(PERMISSION_REVIEW),
-        ("GET", ["assets", "permission-options.js"]) => Reply::Script(PERMISSION_OPTIONS),
-        ("GET", ["assets", "ui-navigation.js"]) => Reply::Script(NAVIGATION),
-        ("GET", ["assets", "charts.js"]) => Reply::Script(CHARTS),
-        ("GET", ["assets", "project-data.js"]) => Reply::Script(PROJECT_DATA),
-        ("GET", ["assets", "issues.js"]) => Reply::Script(ISSUES),
-        ("GET", ["assets", "backup-history.js"]) => Reply::Script(BACKUP_HISTORY),
-        ("GET", ["assets", "markdown-NOTICES.txt"]) => Reply::Text(MARKDOWN_NOTICES),
+        ("GET", ["assets", name]) => assets::get(name).ok_or_else(|| not_found("unknown asset"))?,
         ("GET", ["models"]) => Reply::Text(crate::app::MODELS),
         ("GET", ["guide"]) => Reply::Text(crate::app::GUIDE),
         ("GET", ["prompt-rules"]) => J(record(app, app.prompt_rules(1)?, q)?),

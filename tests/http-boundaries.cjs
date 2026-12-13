@@ -181,3 +181,19 @@ test('HTTP persistent static connections never starve new connections or subsequ
     t.diagnostic(`64 initial + 64 additional held-open sockets + 64 reused requests completed in ${Math.round(performance.now()-started)} ms (first burst ${firstMs} ms)`);
   } finally {for(const agent of agents)agent.destroy();}
 }));
+
+test('the embedded workspace serves only the declared assets with matching source and MIME types', async()=>fixture(async({base})=>{
+  const html=await (await fetch(base)).text();
+  for (const [name, mime] of [['workspace.css','text/css'],['workspace.js','text/javascript']]) {
+    const url='/assets/'+name;
+    assert.ok(html.includes('"'+url+'"'),url);
+    const response=await fetch(base+url);
+    assert.equal(response.status,200);
+    assert.equal(response.headers.get('content-type').split(';')[0],mime);
+    assert.equal(response.headers.get('x-content-type-options'),'nosniff');
+    assert.equal(await response.text(),require('./fixture-ui.cjs').asset(name));
+    assert.equal((await fetch(base+url+'?unknown=1')).status,400);
+  }
+  assert.equal((await fetch(base+'/assets/01-runtime.js')).status,404);
+  assert.equal((await fetch(base+'/assets/missing.css')).status,404);
+}));
