@@ -249,7 +249,17 @@
       if(event.target.closest('#message-search-more')){await searchMessages('more');return;}
       if(event.target.closest('#message-search-previous')){await searchMessages('previous');return;}
       if(event.target.closest('#message-search-all')){const form=$('#message-search-form');form.elements.scope.value='all';form.elements.threads.value='';syncMessageSearchScope();await searchMessages();return;}
-      if(event.target.closest('#message-search-clear-filters')){const form=$('#message-search-form');for(const key of ['tag','sender','threads','from','to'])form.elements[key].value='';form.dispatchEvent(new Event('input',{bubbles:true}));return;}
+      if(event.target.closest('#message-search-clear-filters')){
+        const form=$('#message-search-form');
+        for(const key of ['tag','sender','threads','from','to']){
+          const input=form.elements[key];
+          input.value='';
+          // WebKit can retain an invalid datetime-local state after a programmatic clear.
+          input.setCustomValidity('');
+        }
+        form.dispatchEvent(new Event('input',{bubbles:true}));
+        return;
+      }
       const searchResult=event.target.closest('[data-message-result]');
       if(searchResult){$('#message-search-dialog').close();await openThreadReference(Number(searchResult.dataset.resultThread),{message:Number(searchResult.dataset.messageResult)});return;}
       const reference=event.target.closest('[data-copy-message-reference], [data-copy-message-link], #receipt-reference, #receipt-link');

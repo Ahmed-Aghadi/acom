@@ -10,6 +10,8 @@ const { createHash } = require('node:crypto');
 const playwright = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const browserName = process.env.ACOM_UI_BROWSER || 'chromium';
 if (!['chromium','webkit'].includes(browserName)) throw new Error('ACOM_UI_BROWSER must be chromium or webkit');
+// WebKit permits writes from a click and only exposes the read grant.
+const clipboardPermissions = browserName === 'webkit' ? ['clipboard-read'] : ['clipboard-read', 'clipboard-write'];
 const markdownAsset = '/assets/markdown-it-15.0.3.min.js';
 const projectId = id => `10000000-0000-4000-8000-${String(id).padStart(12,'0')}`;
 const configId = id => Number(id)===1 ? 'default' : `20000000-0000-4000-8000-${String(id).padStart(12,'0')}`;
@@ -2949,6 +2951,7 @@ test('message search filters sender, dates and selected threads and renders untr
   assert.equal(Number(query.get('to')),Math.floor(new Date('2026-01-02T23:59').getTime()/1000));
   assert.match(await page.locator('#message-search-form details > summary').textContent(),/4 set/);
   await page.locator('#message-search-clear-filters').click();
+  assert.ok(await page.locator('#message-search-form').evaluate(form=>form.checkValidity()),'cleared optional dates permit resubmission');
   for(const name of ['sender','from','to','threads'])assert.equal(await page.locator(`#message-search-form [name=${name}]`).inputValue(),'');
   assert.equal(await page.locator('#message-search-form [name=query]').inputValue(),'needle');
   assert.equal(await page.locator('#message-search-results [data-message-result]').count(),0,'clearing filters invalidates previous results rather than relabeling them');
@@ -2976,8 +2979,11 @@ test('stale message search responses cannot overwrite a newer query or another p
   await manualPolling(page);await reloadPage(page);await page.locator('[data-page=threads]').click();await page.locator('#open-message-search').click();
   const held=await holdRequest(page,url=>url.pathname==='/messages/search'&&url.searchParams.get('text')==='First','GET');
   await (await visibleControl(page,'#message-search-form [name=query]')).fill('First');await page.locator('#message-search-form').evaluate(form=>form.requestSubmit());await held.started;
-  await (await visibleControl(page,'#message-search-form [name=query]')).fill('Second');await page.locator('#message-search-form').evaluate(form=>form.requestSubmit());
+  await (await visibleControl(page,'#message-search-form [name=query]')).fill('Second');
+  const busyAfterEdit=await page.locator('#message-search-results').getAttribute('aria-busy');
+  await page.locator('#message-search-form').evaluate(form=>form.requestSubmit());
   await page.locator('[data-message-result="2"]').waitFor();held.release();await held.remove();
+  assert.equal(busyAfterEdit,'false','editing a pending search clears the previous busy state');
   assert.equal(await page.locator('[data-message-result="1"]').count(),0);assert.equal(await page.locator('#message-search-form [name=query]').inputValue(),'Second');
   const another=await holdRequest(page,url=>url.pathname==='/messages/search'&&url.searchParams.get('text')==='needle','GET');
   await (await visibleControl(page,'#message-search-form [name=query]')).fill('needle');await page.locator('#message-search-form').evaluate(form=>form.requestSubmit());await another.started;
@@ -3015,7 +3021,7 @@ test('opening a search result loads exact surrounding history without gaps, dupl
 test('an oversized exact search target hydrates losslessly before copying without acknowledging the historical window',async()=>fixture(async(page,data)=>{
   const text='Long Unicode history 🙂 é\n'.repeat(4500);
   data.threads=[conversation([incoming(1),incoming(2,text),incoming(3)])];
-  await manualPolling(page);await reloadPage(page);await page.context().grantPermissions(['clipboard-read','clipboard-write']);
+  await manualPolling(page);await reloadPage(page);await page.context().grantPermissions(clipboardPermissions);
   await page.locator('[data-page=threads]').click();await page.locator('#open-message-search').click();await submitMessageSearch(page,{query:'2',mode:'id'});
   await page.locator('[data-message-result="2"]').click();await page.locator('#messages [data-message="2"].message-target').waitFor();
   assert.equal(await page.locator('[data-message="2"] .message-text').textContent(),text);
@@ -3028,7 +3034,7 @@ test('persisted message IDs, copy references and deep links remain distinct from
   const source='**Original markdown**\nExact trailing spaces.  ';
   data.threads=[conversation([incoming(1,source)])];data.reads[1]=1;
   await manualPolling(page);await reloadPage(page);
-  await page.context().grantPermissions(browserName==='webkit'?['clipboard-read']:['clipboard-read','clipboard-write']);
+  await page.context().grantPermissions(clipboardPermissions);
   await page.locator('[data-page=threads]').click();await page.locator('[data-thread="1"]').click();
   assert.match(await page.locator('[data-message="1"] [data-message-id]').textContent(),/#1/);
   await page.locator('[data-copy-message="1"]').click();
@@ -4056,7 +4062,7 @@ test('details distinguish the actual running configuration from next-turn choice
   await page.evaluate(() => refresh());
   assert.equal(await current.textContent(), 'codex / gpt-6.1-sol / effort ultra');
   assert.equal(await details.locator('dt[data-key=model] + dd').textContent(), 'gpt-6-sol');
-  assert.equal(await page.evaluate(() => getSelection().toString()), 'codex / gpt-6.1-sol / effort ultra');
+  assert.equal(await page.evaluate(() => getSelection().getRangeAt(0).toString()), 'codex / gpt-6.1-sol / effort ultra');
   data.agents[0].running_configuration = null;
   data.agents[0].state = 'idle';
   await page.evaluate(() => refresh());
@@ -4282,7 +4288,7 @@ test('details polling preserves selected task text and defers selected log updat
   await page.evaluate(() => refresh());
   await page.waitForFunction(() => document.querySelector('dt[data-key=fresh_in]').nextElementSibling.textContent === '2');
   assert.equal(await page.evaluate(() => document.querySelector('dt[data-key=task]').nextElementSibling === window.selectedTaskNode), true);
-  assert.equal(await page.evaluate(() => getSelection().toString()), task);
+  assert.equal(await page.evaluate(() => getSelection().getRangeAt(0).toString()), task);
   assert.equal(await page.locator('#agent-config [name=agent_model]').inputValue(), 'gpt-6-luna');
   assert.equal(await page.locator('#agent-config [name=agent_effort]').inputValue(), 'max');
   await page.evaluate(()=>getSelection().removeAllRanges());await page.locator('#agent-tabs-activity').click();await page.waitForFunction(()=>agentLog&&!agentLoading);
@@ -4481,7 +4487,7 @@ test('copy controls preserve exact project paths and agent detail values across 
   const task = 'Review "quoted" paths & <tags>\nKeep this second line.';
   data.projects[0].path = '/projects/example with "quotes" & spaces';
   data.agents = [{id:1,project:projectId(1),name:'Reviewer',state:'paused',pause_reason:'limit',task,status:'Waiting for usage',history_path:'/sessions/a "review".jsonl'}];
-  await reloadPage(page); await page.context().grantPermissions(['clipboard-read','clipboard-write']);
+  await reloadPage(page); await page.context().grantPermissions(clipboardPermissions);
   await openProjectManagement(page);
   assert.equal(await page.locator('[data-copy-target="project-path"]').count(),1);
   await page.locator('[data-copy-target="project-path"]').click();
@@ -4524,7 +4530,7 @@ test('agent previews label descriptive status separately from launch tasks and l
 
 test('thread identifiers are visible and copyable for references in another conversation', async () => fixture(async (page, data) => {
   data.threads = [conversation([]),conversation([], {id:2,title:'Follow-up'})];
-  await reloadPage(page); await page.context().grantPermissions(['clipboard-read','clipboard-write']);
+  await reloadPage(page); await page.context().grantPermissions(clipboardPermissions);
   await page.locator('[data-page=threads]').click();
   assert.match(await page.locator('[data-thread="1"] [data-part=summary]').textContent(), /Thread #1/);
   await page.locator('[data-thread="1"]').click();
@@ -5452,7 +5458,7 @@ test('chunked oversized outside-membership messages keep their context and do no
   await page.evaluate(()=>refresh());
   assert.equal(await page.locator('[data-message="2"] .message-text').textContent(),text.trimEnd(),'Markdown normalizes presentation whitespace, not the stored source');
   assert.equal(await page.evaluate(()=>state.thread.messages.find(message=>message.id===2).text),text);
-  await page.context().grantPermissions(['clipboard-read','clipboard-write']); await page.locator('[data-copy-message="2"]').click();
+  await page.context().grantPermissions(clipboardPermissions); await page.locator('[data-copy-message="2"]').click();
   await page.waitForFunction(()=>document.querySelector('#toast').textContent==='Message copied');
   assert.equal(await page.evaluate(()=>navigator.clipboard.readText()),text,'copy retains even the trailing source whitespace');
   assert.match(await page.locator('[data-message="2"] .message-head').textContent(),/Outside your membership/);
@@ -8131,7 +8137,7 @@ test('chat Markdown formats basic blocks and inline text while copying exact sou
   assert.deepEqual(await message.locator('tbody td').allTextContents(),['owner','alice']);
   assert.equal(await message.getByRole('link',{name:'Docs',exact:true}).getAttribute('href'),'https://example.com/review');
   assert.equal(await message.getByRole('link',{name:'Email',exact:true}).getAttribute('href'),'mailto:review@example.com');
-  await page.context().grantPermissions(['clipboard-read','clipboard-write']);
+  await page.context().grantPermissions(clipboardPermissions);
   await page.locator('[data-copy-message="1"]').click();
   await page.waitForFunction(()=>document.querySelector('#toast').textContent==='Message copied');
   assert.equal(await page.evaluate(()=>navigator.clipboard.readText()),source);
@@ -8226,7 +8232,7 @@ test('chat Markdown large source falls back losslessly and copies without trunca
   await message.waitFor();
   assert.equal(await message.locator('.message-plain').count(),1);
   assert.equal(await message.textContent(),source);
-  await page.context().grantPermissions(['clipboard-read','clipboard-write']);
+  await page.context().grantPermissions(clipboardPermissions);
   await page.locator('[data-copy-message="1"]').click();
   await page.waitForFunction(()=>document.querySelector('#toast').textContent==='Message copied');
   assert.equal(await page.evaluate(()=>navigator.clipboard.readText()),source);
@@ -8254,7 +8260,7 @@ test('chat Markdown pending receipt and polling reuse selected rendered content 
   await page.locator('#message-form textarea').fill(source); await page.locator('#message-form button').click(); await receipt.started;
   assert.equal(await page.locator('.message.sending strong').textContent(),'Review update');
   assert.equal(await page.locator('.message.sending code').textContent(),'x < y');
-  await page.context().grantPermissions(['clipboard-read','clipboard-write']);
+  await page.context().grantPermissions(clipboardPermissions);
   await page.locator('.message.sending [data-copy-message]').click();
   assert.equal(await page.evaluate(()=>navigator.clipboard.readText()),source);
   const selected=await selectText(page,'.message.sending .message-text');
@@ -8324,7 +8330,7 @@ test('sending messages appear immediately, remain copyable, and confirm without 
   assert.equal(await page.locator('.message.sending').evaluate(node=>getComputedStyle(node).opacity),'1');
   assert.equal(await page.locator('.message.sending .message-text').evaluate(node=>getComputedStyle(node).opacity),'0.75');
   assert.equal(await page.locator('#messages .empty').count(),0);
-  await page.context().grantPermissions(['clipboard-read','clipboard-write']);
+  await page.context().grantPermissions(clipboardPermissions);
   await page.locator('.message.sending [data-copy-message]').click();
   assert.equal(await page.evaluate(()=>navigator.clipboard.readText()),text);
   await page.route(/\/threads\/1\/messages(?:\?|$)/,route=>route.fulfill({status:503,contentType:'application/json',body:JSON.stringify({error:'Refresh unavailable'})}));
@@ -8595,7 +8601,7 @@ for(const viewport of [{width:1280,height:900},{width:375,height:760}])test(`mes
   data.threads=[conversation([incoming(1,source),{id:2,sender:0,at:2,text:source},incoming(3,'Short agent reply'),{id:4,sender:0,at:4,text:'Short user reply'},incoming(5,medium),{id:6,sender:0,at:6,text:medium},incoming(7,'Keep space after the medium replies.\n'.repeat(30))])]; data.reads[1]=7;
   await manualPolling(page); await page.setViewportSize(viewport); await reloadPage(page);
   if (viewport.width===375) await (await visibleControl(page,'#message-layout-preference')).selectOption('side');
-  await page.context().grantPermissions(['clipboard-read','clipboard-write']);
+  await page.context().grantPermissions(clipboardPermissions);
   await openSidebar(page); await page.locator('[data-page=threads]').click(); await page.locator('[data-thread="1"]').click();
   for(const id of [1,2,3,4,5,6]) {
     for(const progress of id<=2?[.25,.5,.75]:[.5]) {
@@ -9526,7 +9532,7 @@ test('project summary exposes exact ratios and selectable details across live up
   assert.equal(await active.locator('.stat-value').textContent(),'2/20');
   assert.match(await page.evaluate(()=>getSelection().toString()),/20 agents/);
   if (browserName==='chromium') {
-    await page.context().grantPermissions(['clipboard-read','clipboard-write']);
+    await page.context().grantPermissions(clipboardPermissions);
     await page.keyboard.press('Control+c');
     assert.equal(await page.evaluate(()=>navigator.clipboard.readText()),await note.textContent());
   }

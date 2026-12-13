@@ -191,7 +191,16 @@
     });
     $('#message-search-form').addEventListener('submit',event=>{event.preventDefault();void searchMessages();});
     $('#message-search-form > details').insertAdjacentHTML('beforeend','<button type="button" class="small" id="message-search-clear-filters" style="margin-top:10px">Clear search filters</button>');
-    $('#message-search-form').addEventListener('input',()=>{messageSearch.sequence++;messageSearch.pending=false;messageSearch.page=null;clearContent($('#message-search-results'));$('#message-search-more').hidden=true;$('#message-search-previous').hidden=true;setText($('#message-search-status'),'Search changed. Select Search to update results.');syncMessageSearchScope();});
+    $('#message-search-form').addEventListener('input',()=>{
+      messageSearch.sequence++;
+      messageSearch.pending=false;messageSearch.page=null;
+      const results=$('#message-search-results');
+      clearContent(results);
+      results.setAttribute('aria-busy','false');
+      $('#message-search-more').hidden=true;$('#message-search-previous').hidden=true;
+      setText($('#message-search-status'),'Search changed. Select Search to update results.');
+      syncMessageSearchScope();
+    });
     $('#message-search-dialog').addEventListener('close',()=>{messageSearch.sequence++;messageSearch.pending=false;$('#message-search-results').setAttribute('aria-busy','false');});
     $('#message-search-dialog').addEventListener('keydown',event=>{if(event.key==='Escape'&&!event.isComposing){event.preventDefault();$('#message-search-dialog').close('cancel');}});
     $('#agent-subscriptions').insertAdjacentHTML('beforebegin','<details id="agent-threads"><summary>Threads <span id="agent-threads-count"></span></summary><div id="agent-threads-items" role="region" aria-label="Agent thread memberships" tabindex="0"></div><p class="inline-error" id="agent-threads-error" hidden role="status"></p><div class="actions"><button type="button" class="small" id="agent-threads-more" hidden>More threads</button><button type="button" class="small" id="agent-threads-view-all">View all in Threads</button></div></details>');
