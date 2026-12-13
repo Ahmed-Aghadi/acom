@@ -100,6 +100,8 @@ What agents are told, and when:
 - **At each continued turn**, pending updates and wake or resume guidance, followed by fresh limits, usage and finishing rules. Interrupted work also gets a warning about partial commands and stopped background tasks. This includes explicit Reopen and crash recovery, even if the agent missed rule-change notices.
 - **Any time**, `acom me` shows its full picture and `acom limits` shows all limits and usage.
 
+Agent Details and individual agent responses include `launch_count` for direct launches and `predecessor` for a permanent replacement. The links use the same `launched_by:ID` search as the CLI. Retrying the same identity starts another turn without increasing this count.
+
 If a session never really started (say the first turn crashed at once), the next turn is a fresh session and gets the full briefing again.
 
 ## Launching

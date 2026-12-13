@@ -781,6 +781,7 @@ CREATE TABLE IF NOT EXISTS agents (
   context_warned INTEGER NOT NULL DEFAULT 0,
   turns INTEGER NOT NULL DEFAULT 0, ended_at INTEGER, wake_queued_at INTEGER, wake_why TEXT,
   session_started INTEGER NOT NULL DEFAULT 0, seen_model TEXT, problem TEXT, paused_by TEXT);
+CREATE INDEX IF NOT EXISTS agents_launcher ON agents(launched_by);
 CREATE TABLE IF NOT EXISTS threads (id INTEGER PRIMARY KEY, project INTEGER NOT NULL, title TEXT NOT NULL, created_by INTEGER NOT NULL, created_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS thread_access (thread_id INTEGER PRIMARY KEY, private INTEGER NOT NULL CHECK(private IN (0,1)), joinable INTEGER NOT NULL CHECK(joinable IN (0,1)));
 CREATE TABLE IF NOT EXISTS closed_threads (thread_id INTEGER PRIMARY KEY);
@@ -7941,6 +7942,15 @@ impl App {
         let mut a = rows(&st.db,"SELECT id,project,name,grp \"group\",task,harness,model,effort,state,status_text status,
             session_id session,launched_by,launched_at,pause_reason,paused_by,paused_at,done_req,
             turns,ended_at,wake_queued_at,wake_why wake_reason,problem FROM agents WHERE id=?1",[id])?.remove(0);
+        let (launch_count, predecessor): (i64, Option<i64>) = st.db.query_row(
+            "SELECT (SELECT count(*) FROM agents WHERE launched_by=?1),
+                    (SELECT json_extract(details,'$.predecessor') FROM events
+                     WHERE agent=?1 AND kind='agent.replacement' ORDER BY id DESC LIMIT 1)",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        a["launch_count"] = json!(launch_count);
+        a["predecessor"] = json!(predecessor);
         tokens::attach(&st, &mut a)?;
         a["failure"] = if a["state"] == "crashed" || a["state"] == "replaced" {
             st.failure_details(id)?
@@ -14278,6 +14288,8 @@ mod tests {
         assert!(view["retry"].is_null());
         let successor = app.agent_view(new).unwrap();
         assert_eq!(successor["state"], "crashed");
+        assert_eq!(view["launch_count"], 1);
+        assert_eq!(successor["predecessor"], 1);
         assert_eq!(successor["retry"]["source"], "gpt-6-sol");
         assert_eq!(successor["retry"]["effort"], "high");
         assert_eq!(successor["retry"]["handled"], 0);

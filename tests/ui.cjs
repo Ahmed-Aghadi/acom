@@ -7623,6 +7623,33 @@ for (const width of [1280,375]) test(`full-date history entries do not overlap a
   assert.ok(boxes.right<=boxes.entry+1,'history remains inside its scroll region');
 }));
 
+test('Agent details link back to a launcher and filter its direct launches', async()=>fixture(async(page,data)=>{
+  data.agents=[
+    {id:1,project:projectId(1),name:'Coordinator',state:'idle',task:'Coordinate work',launched_by:0,launch_count:2},
+    {id:2,project:projectId(1),name:'Worker',state:'idle',task:'Check output',launched_by:1},
+    {id:3,project:projectId(1),name:'Worker',state:'working',task:'Review updates',launched_by:1,predecessor:1},
+  ];
+  await manualPolling(page);await reloadPage(page);
+  for(const width of [1280,375]){
+    await page.setViewportSize({width,height:780});
+    await page.locator('#agents [data-action=details][data-id="3"]').click();
+    const launcher=page.locator('#agent-field-launched_by button');
+    assert.match(await launcher.innerText({timeout:3000}),/Agent #1/);
+    assert.equal(await page.locator('#agent-details dt[data-key=launched_by]').innerText(),'Replaces');
+    await launcher.click();
+    const launches=page.locator('#view-agent-launches');
+    await launches.waitFor({timeout:3000});
+    assert.match(await launches.innerText(),/2/);
+    if(process.env.ACOM_UI_SCREENSHOT_DIR)await page.screenshot({path:path.join(process.env.ACOM_UI_SCREENSHOT_DIR,'launches-'+width+'.png')});
+    await launches.click();
+    await page.waitForFunction(()=>state.agentSearch==='launched_by:1' && state.agentBrowser.length===2);
+    assert.deepEqual(await page.evaluate(()=>state.agentBrowser.map(a=>a.id)),[3,2]);
+    await page.locator('#agents [data-action=details][data-id="2"]').click();
+    assert.match(await launcher.innerText(),/1/);
+    await page.locator('#agent-dialog .dialog-close').click();
+  }
+}));
+
 test('field-specific identity and task filters share visual and typed semantics without broad name matches',async()=>fixture(async(page,data)=>{
   data.agents=[
     {id:1,project:projectId(1),name:'Coordinator',state:'idle',task:'Review general work',launched_by:0,status:'Waiting for review'},

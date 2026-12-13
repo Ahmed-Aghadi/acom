@@ -695,6 +695,8 @@
     #page-application, #page-storage { max-width:1200px; }
     #page-application .panel + .panel, #page-storage .panel + .panel { margin-top:24px; }
     #page-usage .acom-chart-history { padding:20px; border:1px solid var(--line); border-radius:12px; background:var(--panel); }
+    #agent-section-overview > .actions { align-items:center; justify-content:space-between; margin-bottom:8px; }
+    #agent-section-overview h3 { margin:0; }
     #agent-dialog { width:min(1120px,calc(100% - 32px)); height:min(900px,92dvh); max-height:92dvh; overflow:hidden; }
     #agent-dialog > form { height:100%; display:flex; flex-direction:column; padding:0; }
     #agent-dialog .dialog-header { position:static; flex:none; margin:0; padding:16px 24px 8px; border:0; }
@@ -1084,7 +1086,7 @@
     <h2 id="agent-title">Agent</h2><p id="agent-identity" class="meta"></p><p class="meta" id="agent-detail-status" role="status"></p>
     <div id="agent-tabs" aria-label="Agent sections"></div>
     <div id="agent-details" class="agent-sections">
-      <section id="agent-section-overview"><h3>Overview</h3><dl class="details" data-agent-fields="overview"></dl><div class="coordination-warning" id="agent-coordination-warning" hidden></div></section>
+      <section id="agent-section-overview"><div class="actions"><h3>Overview</h3><button type="button" class="small" id="view-agent-launches" hidden></button></div><dl class="details" data-agent-fields="overview"></dl><div class="coordination-warning" id="agent-coordination-warning" hidden></div></section>
       <section id="agent-section-activity" hidden><h3>Recent activity</h3><p class="meta" id="log-summary" hidden></p><details id="log-tasks" hidden><summary>Background task details</summary><ul id="log-task-list"></ul></details><div class="agent-log" id="agent-log" role="region" aria-label="Agent activity timeline" tabindex="0"><button type="button" class="small" id="log-older" hidden>Load older activity</button><p class="meta" id="log-state" role="status">Loading activity…</p><p class="inline-error" id="log-error" role="status" hidden></p><div id="log-rows"></div></div><details id="agent-lifecycle"><summary>Lifecycle changes</summary><div id="agent-lifecycle-items" class="activity"></div><p class="inline-error" id="agent-lifecycle-error" role="status" hidden></p><button type="button" class="small" id="lifecycle-older" hidden>Load older changes</button></details></section>
       <section id="agent-section-usage" hidden><h3>Token usage</h3><button type="button" id="agent-cost-open">Turn accounting</button><dl class="details" data-agent-fields="usage"></dl><div id="agent-history-host"></div></section>
       <section id="agent-section-coordination" hidden><h3>Coordination</h3><dl class="details" data-agent-fields="coordination"></dl><details id="agent-subscriptions"><summary>Subscriptions &amp; deferred waits <span class="meta" id="agent-subscription-count"></span></summary><div id="agent-subscription-items" class="activity"></div><p class="inline-error" id="agent-subscriptions-error" role="status" hidden></p><button type="button" class="small" id="subscriptions-more" hidden>Load more subscriptions</button></details><details id="agent-diagnostics"><summary>Coordination warnings</summary><div id="agent-diagnostics-items" class="activity"></div><p class="inline-error" id="agent-diagnostics-error" role="status" hidden></p><button type="button" class="small" id="diagnostics-older" hidden>Load older warnings</button></details></section>
@@ -3566,6 +3568,13 @@
         };
         const fieldOrder=['task','state','status','status_text','group','harness','problem','subscription_start_error','failure_kind','pause_reason','paused_by','launched_by','launched_at','paused_at','ended_at','wake_queued_at','wake_reason','last_output_at','turns','context','context_tokens','context_updated_at','model','effort','limits','id','name','project','project_name','project_path','session','session_id','pid','conversation_history','activity_command'];
         const fields = Object.entries(a).filter(([k,v]) => fieldOrder.includes(k) && (!['problem','subscription_start_error','failure_kind','pause_reason','paused_by','paused_at','ended_at','wake_queued_at','wake_reason'].includes(k) || v!=null&&v!=='') && !Array.isArray(v) && (v == null || typeof v !== 'object')).sort(([a],[b])=>fieldOrder.indexOf(a)-fieldOrder.indexOf(b)).map(([key,value]) => ({key,label:['model','effort'].includes(key) ? `next-turn ${key}` : key.replaceAll('_',' '),content:esc(display(key, value))}));
+        const launcher = fields.find(field=>field.key==='launched_by');
+        if (launcher && a.launched_by>0) {
+          if (a.predecessor===a.launched_by) launcher.label='Replaces';
+          launcher.content = `<button type="button" class="small" data-action="details" data-id="${esc(a.launched_by)}">Agent #${esc(a.launched_by)}</button>`;
+        }
+        $('#view-agent-launches').hidden = !(a.launch_count>0);
+        if (a.launch_count>0) setText($('#view-agent-launches'),`View launches (${fmt(a.launch_count)})`);
         fields.push({key:'token_usage',label:'Token usage',content:tokenUsageState(a)}, {key:'total_tokens',label:'Total tokens',content:tokenTotal(a)}, ...[['fresh_in','Fresh input'],['cache_write','Cache writes'],['cache_read','Cache reads'],['output','Output']].map(([key,label]) => ({key,label,content:tokenField(a,key,label)})));
         if (a.waiting) fields.push({key:'waiting',label:'waiting',content:waitingDescription(a)});
         const subscriptions = a.subscriptions || {active:0,pending:0};
@@ -5348,6 +5357,15 @@
       if(event.target.closest('#copy-thread-link')){await copyText(referenceLink(state.selectedThread),'Thread link',true);return;}
       if(event.target.closest('#thread-filter-members-more')){await loadThreadMemberPicker(true);return;}
       if(event.target.closest('#thread-filters-clear')){$('#thread-search').value='';$('#thread-search-id').value='';$('#thread-member-filter').value='';$('#thread-member-match').value='all';renderThreadMemberPicker();await applyThreadFilters();return;}
+      if(event.target.closest('#view-agent-launches') && selectedAgent) {
+        const id=selectedAgent;
+        $('#agent-dialog').close();closeThreadDialogs();clearEntryHash();
+        state.agentFilter='all'; setAgentsCollapsed(false);
+        if(!$('#page-overview').classList.contains('active')) $('[data-page=overview]').click();
+        await setAgentSearch('launched_by:'+id);
+        $('#agent-search').focus();
+        return;
+      }
       if(event.target.closest('#agent-threads-more')){await loadAgentThreads(true);return;}
       const agentThread=event.target.closest('[data-agent-thread]');
       if(agentThread){$('#agent-dialog').close();await openThreadReference(Number(agentThread.dataset.agentThread),{focusPane:true});return;}
@@ -5659,7 +5677,7 @@
           if([...$('#launch-harness').options].some(o=>o.value===agent.harness)) {$('#launch-harness').value=agent.harness;setLaunchChoices();}
           $('#launch-form [name=task]').value=agent.task || '';
         } else if (action.dataset.action === 'details') {
-          selectedAgent = id; agentRequest++;
+          selectedAgent = id; agentRequest++; $('#view-agent-launches').hidden=true;
           agentThreads=null;$('#agent-threads').open=false;clearContent($('#agent-threads-items'));$('#agent-threads-count').textContent='';$('#agent-threads-more').hidden=true;$('#agent-threads-error').hidden=true;
           resetAgentLog();
           backups=null; $('#agent-backups').open=false; $('#backup-help').hidden=true; clearContent($('#backup-items')); setText($('#backup-status'),''); $('#backups-more').hidden=true;

@@ -2866,6 +2866,14 @@ fn print_agent(a: &Value) {
         sender(&a["launched_by"]),
         t(&a["launched_at"])
     );
+    if let Some(id) = a["predecessor"].as_i64() {
+        println!("Replaces agent {id}");
+    }
+    if let (Some(id), Some(count)) = (a["id"].as_i64(), a["launch_count"].as_u64())
+        && count > 0
+    {
+        println!("Direct launches ({count}): acom agents --search launched_by:{id}");
+    }
     let count = |key: &str| {
         a[key]
             .as_u64()
