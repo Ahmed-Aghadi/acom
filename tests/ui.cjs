@@ -664,10 +664,10 @@ async function fixture(run) {
       return send({id});
     }
     if(req.method==='GET' && pathname==='/messages/search') {
-      const text=(params.get('text')||'').toLowerCase(),id=params.has('id')?Number(params.get('id')):null;
+      const text=(params.get('text')||'').toLowerCase(),tag=params.get('tag'),id=params.has('id')?Number(params.get('id')):null;
       const threads=(params.get('threads')||params.get('thread')||'').split(',').filter(Boolean).map(Number),sender=params.has('sender')?Number(params.get('sender')):null;
-      const rows=data.threads.filter(thread=>thread.project===scopeProject&&(!threads.length||threads.includes(thread.id))).flatMap(thread=>thread.messages.filter(message=>(id===null||message.id===id)&&(!text||String(message.text).toLowerCase().includes(text))&&(sender===null||message.sender===sender)&&(!params.has('from')||message.at>=Number(params.get('from')))&&(!params.has('to')||message.at<=Number(params.get('to')))).map(message=>({id:message.id,thread:thread.id,title:thread.title,sender:message.sender,at:message.at,snippet:String(message.text).slice(0,320),outside_membership:!!message.outside_membership,...(message.mark?{mark:message.mark}:{})})));
-      return send(paged(rows,params,hash([rows,params.get('text'),id,threads,sender,params.get('from'),params.get('to')]),false));
+      const rows=data.threads.filter(thread=>thread.project===scopeProject&&(!threads.length||threads.includes(thread.id))).flatMap(thread=>thread.messages.filter(message=>(id===null||message.id===id)&&(!text||String(message.text).toLowerCase().includes(text))&&(!tag||message.tags?.includes(tag))&&(sender===null||message.sender===sender)&&(!params.has('from')||message.at>=Number(params.get('from')))&&(!params.has('to')||message.at<=Number(params.get('to')))).map(message=>({id:message.id,thread:thread.id,title:thread.title,sender:message.sender,at:message.at,snippet:String(message.text).slice(0,320),outside_membership:!!message.outside_membership,...(message.mark?{mark:message.mark}:{})})));
+      return send(paged(rows,params,hash([rows,params.get('text'),tag,id,threads,sender,params.get('from'),params.get('to')]),false));
     }
     if(req.method==='GET' && /^\/messages\/\d+\/receipts$/.test(pathname)) {
       const rows=data.recipientRows?.[Number(pathname.split('/')[2])]||[];
@@ -10027,4 +10027,91 @@ for(const [width,theme] of [[320,'dark'],[390,'light'],[1280,'dark'],[1560,'ligh
     }
   }
   assert.equal(data.requests.length,0,'range selection never changes recorded data');
+}));
+
+test('malformed successful thread creation receipt preserves the creation draft and reports uncertainty',async()=>fixture(async(page,data)=>{
+  await manualPolling(page);await reloadPage(page);await page.locator('[data-page=threads]').click();
+  await page.route('**/threads',async route=>{
+    if(route.request().method()!=='POST')return route.continue();
+    await route.fetch();
+    await route.fulfill({status:200,contentType:'application/json',body:'{}'});
+  });
+  await page.locator('[data-open=thread-dialog]').click();
+  await page.locator('#thread-form [name=title]').fill('Fictional new topic');
+  await page.locator('#thread-form button.primary').click();
+  await page.waitForFunction(()=>document.querySelector('#toast').textContent.length>0,null,{timeout:2000});
+  assert.equal(data.threads.length,1,'fixture committed the thread before replacing the receipt');
+  assert.equal(await page.locator('#thread-dialog').evaluate(node=>node.open),true);
+  assert.equal(await page.locator('#thread-form [name=title]').inputValue(),'Fictional new topic');
+  assert.match(await page.locator('#toast').textContent(),/may have completed|unconfirmed/i);
+  assert.equal(await page.evaluate(()=>state.selectedThread),null);
+}));
+
+test('bounded stalled message receipt becomes unconfirmed and releases the composer without another POST',async()=>fixture(async(page,data)=>{
+  data.threads=[conversation([])];
+  await manualPolling(page);await reloadPage(page);await page.locator('[data-page=threads]').click();await page.locator('[data-thread="1"]').click();
+  await page.evaluate(()=>{const original=AbortSignal.timeout;AbortSignal.timeout=ms=>original(ms===60000?100:ms);});
+  const held=await holdMessageReceipt(page);
+  try{
+    await page.locator('#message-form textarea').fill('Fictional pending reply');
+    await page.locator('#message-form button').click();await held.started;
+    await page.waitForFunction(()=>pendingSends.size===0,null,{timeout:2000});
+    assert.match(await page.locator('[data-pending-message] .message-delivery').textContent(),/Delivery unconfirmed/);
+    assert.equal(await page.locator('#message-form button').isEnabled(),true);
+    assert.equal(await page.locator('#message-form textarea').inputValue(),'Fictional pending reply');
+    assert.equal(data.threads[0].messages.length,1,'server committed the message');
+    assert.equal(data.requests.filter(row=>row.url==='/messages').length,1,'no blind retry');
+  }finally{held.release();await held.remove();}
+}));
+
+test('bounded stalled draft write keeps local text and recovers only after explicit retry',async()=>fixture(async(page,data)=>{
+  data.threads=[conversation([])];const key=`${projectId(1)}:1`;
+  await manualPolling(page);await reloadPage(page);await page.locator('[data-page=threads]').click();await page.locator('[data-thread="1"]').click();
+  await page.waitForFunction(()=>draftEntry(state.selectedProject,1).loaded);
+  await page.evaluate(()=>{const original=AbortSignal.timeout;AbortSignal.timeout=ms=>original(ms===60000?100:ms);});
+  const held=await holdRequest(page,url=>url.pathname==='/threads/1/draft','PUT');
+  try{
+    await page.locator('#message-form textarea').fill('Fictional saved-later text');
+    await page.evaluate(()=>saveVisibleDraft());await held.started;
+    await page.waitForFunction(()=>{const entry=draftEntry(state.selectedProject,1);return entry.blocked&&!entry.pending;},null,{timeout:2000});
+    assert.equal(await page.locator('#message-form textarea').inputValue(),'Fictional saved-later text');
+    assert.match(await page.locator('#draft-status').textContent(),/Draft not synced.*Retry sync/);
+    assert.equal(data.draftRequests.filter(row=>row.method==='PUT').length,0,'blocked request never reached fixture');
+  }finally{held.release();await held.remove();}
+  await page.locator('[data-draft-retry]').click();
+  await page.waitForFunction(()=>!draftEntry(state.selectedProject,1).dirty&&draftEntry(state.selectedProject,1).loaded);
+  assert.equal(data.serverDrafts[key]?.text,'Fictional saved-later text');
+  assert.equal(data.draftRequests.filter(row=>row.method==='PUT').length,1,'only explicit retry saved the draft');
+}));
+
+test('message search combines literal text with an exact tag without carrying tag into ID mode',async()=>fixture(async(page,data)=>{
+  data.threads=[conversation([
+    {...incoming(1,'Release checklist needle'),tags:['QA']},
+    {...incoming(2,'Release checklist needle'),tags:['release']},
+    {...incoming(3,'Other note'),tags:['QA']},
+  ])];
+  await manualPolling(page);await reloadPage(page);await page.locator('[data-page=threads]').click();await page.locator('#open-message-search').click();
+  await page.locator('#message-search-form [name=query]').fill('needle');
+  await page.locator('#message-search-form > details > summary').click();
+  await page.locator('#message-search-form [name=tag]').fill('QA');
+  await page.locator('#message-search-form').evaluate(form=>form.requestSubmit());
+  await page.locator('[data-message-result="1"]').waitFor();
+  assert.deepEqual(await page.locator('#message-search-results [data-message-result]').evaluateAll(nodes=>nodes.map(node=>Number(node.dataset.messageResult))),[1]);
+  assert.ok(data.getRequests.some(url=>url.includes('/messages/search?')&&new URL(url,'http://test').searchParams.get('text')==='needle'&&new URL(url,'http://test').searchParams.get('tag')==='QA'));
+  if(process.env.ACOM_UI_SCREENSHOT_DIR)await page.screenshot({path:path.join(process.env.ACOM_UI_SCREENSHOT_DIR,'combined-search-desktop.png')});
+  await page.setViewportSize({width:390,height:844});
+  assert.equal(await page.locator('#message-search-dialog').evaluate(dialog=>dialog.scrollWidth<=dialog.clientWidth),true);
+  if(process.env.ACOM_UI_SCREENSHOT_DIR)await page.screenshot({path:path.join(process.env.ACOM_UI_SCREENSHOT_DIR,'combined-search-phone.png')});
+  await page.locator('#message-search-form [name=mode]').selectOption('id');
+  assert.equal(await page.locator('#message-search-form [name=tag]').isDisabled(),true);
+  await page.locator('#message-search-form [name=query]').fill('2');
+  await page.locator('#message-search-form').evaluate(form=>form.requestSubmit());
+  await page.locator('[data-message-result="2"]').waitFor();
+  assert.equal(await page.locator('#message-search-results [data-message-result]').count(),1);
+  await page.locator('#message-search-form [name=mode]').selectOption('tag');
+  assert.equal(await page.locator('#message-search-form [name=tag]').isDisabled(),true);
+  await page.locator('#message-search-form [name=query]').fill('QA');
+  await page.locator('#message-search-form').evaluate(form=>form.requestSubmit());
+  await page.locator('[data-message-result="3"]').waitFor();
+  assert.deepEqual(await page.locator('#message-search-results [data-message-result]').evaluateAll(nodes=>nodes.map(node=>Number(node.dataset.messageResult))),[3,1]);
 }));

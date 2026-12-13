@@ -1479,7 +1479,7 @@
       <div class="actions"><button class="primary" type="submit">Save rule</button><button type="button" id="prompt-rule-cancel">Cancel edit</button></div>
     </form><p class="meta" id="prompt-rule-status" role="status"></p>
   </dialog>
-  <dialog id="message-search-dialog" aria-labelledby="message-search-title"><form id="message-search-form"><h2 id="message-search-title">Search messages</h2><div class="form-grid"><label>Find<select name="mode"><option value="text">Text</option><option value="id">Exact message ID</option><option value="tag">Exact tag</option></select></label><label>Scope<select name="scope"><option value="all">All threads in this project</option><option value="thread">Current thread</option></select></label><label class="wide">Search<input type="search" name="query" required maxlength="4096" placeholder="Literal text, including code"></label></div><details><summary>More search filters</summary><div class="form-grid"><label>Sender ID<input type="number" name="sender" min="0" step="1" placeholder="Any sender (0 is you)"></label><label>Thread IDs<input name="threads" placeholder="All threads, or IDs like 2,7"></label><label>From (local time)<input type="datetime-local" name="from" step="1"></label><label>To (local time)<input type="datetime-local" name="to" step="1"></label></div></details><div class="actions" style="margin-top:12px"><button type="submit" class="primary">Search</button><button type="button" data-close-search>Close</button></div><p class="meta launch-project" id="message-search-status" role="status">Search complete stored history. Previews do not mark messages read.</p></form><div id="message-search-results" role="region" aria-label="Message search results" tabindex="0"></div><div class="actions"><button type="button" id="message-search-previous" hidden>Newer results</button><button type="button" id="message-search-more" hidden>Older results</button></div></dialog>
+  <dialog id="message-search-dialog" aria-labelledby="message-search-title"><form id="message-search-form"><h2 id="message-search-title">Search messages</h2><div class="form-grid"><label>Find<select name="mode"><option value="text">Text</option><option value="id">Exact message ID</option><option value="tag">Exact tag</option></select></label><label>Scope<select name="scope"><option value="all">All threads in this project</option><option value="thread">Current thread</option></select></label><label class="wide">Search<input type="search" name="query" required maxlength="4096" placeholder="Literal text, including code"></label></div><details><summary>More search filters</summary><div class="form-grid"><label>Exact tag (optional)<input name="tag" maxlength="48" placeholder="Narrow text matches by tag"></label><label>Sender ID<input type="number" name="sender" min="0" step="1" placeholder="Any sender (0 is you)"></label><label>Thread IDs<input name="threads" placeholder="All threads, or IDs like 2,7"></label><label>From (local time)<input type="datetime-local" name="from" step="1"></label><label>To (local time)<input type="datetime-local" name="to" step="1"></label></div></details><div class="actions" style="margin-top:12px"><button type="submit" class="primary">Search</button><button type="button" data-close-search>Close</button></div><p class="meta launch-project" id="message-search-status" role="status">Search complete stored history. Previews do not mark messages read.</p></form><div id="message-search-results" role="region" aria-label="Message search results" tabindex="0"></div><div class="actions"><button type="button" id="message-search-previous" hidden>Newer results</button><button type="button" id="message-search-more" hidden>Older results</button></div></dialog>
   <script src="/assets/markdown-it-15.0.3.min.js" integrity="sha384-ARStLecQmtLYjBgfD3+w+irhiSoLTnFk/ne6c0gRWQKQtC9791ZLMQ9D3OaBISt3"></script>
   <script src="/assets/ui-navigation.js"></script>
   <script src="/assets/permission-options.js"></script>
@@ -1584,7 +1584,7 @@
       if(new TextEncoder().encode(text).length>1048576) {entry.error='Draft exceeds the 1 MiB server limit. It remains in this browser.';entry.blocked=true;renderDraftStatus(entry);return;}
       entry.pending=true;renderDraftStatus(entry);
       try {
-        const result=await api(projectPath(`/threads/${entry.thread}/draft`,entry.project),{method:'PUT',body,...(keepalive&&new TextEncoder().encode(body).length<60000?{keepalive:true}:{})});
+        const result=await api(projectPath(`/threads/${entry.thread}/draft`,entry.project),{method:'PUT',body,signal:AbortSignal.timeout(60000),...(keepalive&&new TextEncoder().encode(body).length<60000?{keepalive:true}:{})});
         if(typeof result.version!=='string'||result.saved!==true)throw new Error('Draft save unconfirmed. Inspect the saved draft before retrying.');
         Object.assign(entry,{version:result.version,dirty:entry.text!==text,error:null,remote:{text,version:result.version},serverGeneration:(entry.serverGeneration||0)+1});cacheDraft(entry);
       } catch(error) {
@@ -3318,8 +3318,9 @@
     }
     function syncMessageSearchScope() {
       const form=$('#message-search-form');form.elements.threads.disabled=form.elements.scope.value==='thread';
+      form.elements.tag.disabled=form.elements.mode.value!=='text';
       form.elements.query.placeholder=form.elements.mode.value==='id'?'Exact message ID':form.elements.mode.value==='tag'?'Exact tag, case sensitive':'Literal text, including code';
-      const count=['sender','threads','from','to'].filter(key=>!form.elements[key].disabled&&form.elements[key].value!=='').length;
+      const count=['tag','sender','threads','from','to'].filter(key=>!form.elements[key].disabled&&form.elements[key].value!=='').length;
       setText($('#message-search-form > details > summary'),`More search filters${count?` (${count} set)`:''}`);
     }
     async function searchMessages(direction='new') {
@@ -3329,6 +3330,7 @@
       try {
         const data=new FormData(form),mode=data.get('mode'),value=data.get('query');
         filters=mode==='id'?{id:entityId(value)}:mode==='tag'?{tag:value}:{text:value};
+        if(mode==='text'&&data.get('tag'))filters.tag=data.get('tag');
         if(data.get('scope')==='thread'){if(!state.selectedThread)throw new Error('Open a thread first.');filters.thread=state.selectedThread;}
         else if(data.get('threads')?.trim()){filters.threads=idList(data.get('threads'));if(filters.threads.split(',').includes('0'))throw new Error('Thread IDs must be positive.');}
         if(data.get('sender')!=='')filters.sender=entityId(data.get('sender'),true);
@@ -5870,7 +5872,7 @@
       if(event.target.closest('#message-search-more')){await searchMessages('more');return;}
       if(event.target.closest('#message-search-previous')){await searchMessages('previous');return;}
       if(event.target.closest('#message-search-all')){const form=$('#message-search-form');form.elements.scope.value='all';form.elements.threads.value='';syncMessageSearchScope();await searchMessages();return;}
-      if(event.target.closest('#message-search-clear-filters')){const form=$('#message-search-form');for(const key of ['sender','threads','from','to'])form.elements[key].value='';form.dispatchEvent(new Event('input',{bubbles:true}));return;}
+      if(event.target.closest('#message-search-clear-filters')){const form=$('#message-search-form');for(const key of ['tag','sender','threads','from','to'])form.elements[key].value='';form.dispatchEvent(new Event('input',{bubbles:true}));return;}
       const searchResult=event.target.closest('[data-message-result]');
       if(searchResult){$('#message-search-dialog').close();await openThreadReference(Number(searchResult.dataset.resultThread),{message:Number(searchResult.dataset.messageResult)});return;}
       const reference=event.target.closest('[data-copy-message-reference], [data-copy-message-link], #receipt-reference, #receipt-link');
@@ -6598,9 +6600,11 @@
         const access = data.get('access');
         const result = await mutate('/threads', { project, title: data.get('title'), ...membership, include_user: data.has('include_user'), private:access === 'private', joinable:access === 'open' });
         if (!submission.current() || project !== state.selectedProject) return;
+        const id=result.id ?? result.thread_id;
+        if (!Number.isSafeInteger(id) || id < 1) throw new Error('Thread creation unconfirmed. The action may have completed. Inspect the thread list before retrying.');
         $('#thread-dialog').close(); form.reset(); syncThreadAccess();
         if(!data.has('include_user')) {state.threadFilter='all';storeValue('thread-filter','all');renderThreads();}
-        await openThreadReference(result.id ?? result.thread_id,{focusPane:true});
+        await openThreadReference(id,{focusPane:true});
       } catch (error) { toast(error.message, true); }
       finally { if (button && submission.latest()) button.disabled = false; }
     });
@@ -6733,7 +6737,7 @@
       button.disabled = true;
       syncMessageBubbles();
       try {
-        const result = await api('/messages', { project,method: 'POST', body: JSON.stringify({ thread: Number(thread), text, ...(tags.length?{tags}:{}) }) });
+        const result = await api('/messages', { project,method: 'POST', body: JSON.stringify({ thread: Number(thread), text, ...(tags.length?{tags}:{}) }),signal:AbortSignal.timeout(60000) });
         if (!Number.isSafeInteger(result.id) || result.id < 1) throw new Error('Delivery unconfirmed: the server response did not contain a message ID. Check the conversation before retrying.');
         outgoing.serverId = result.id; outgoing.delivery = null;
         syncMessageBubbles();
