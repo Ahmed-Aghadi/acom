@@ -32,6 +32,7 @@ test('dashboard keeps a stable visible page as counts, queries and layouts chang
           window.stall = false;
           await new Promise(resolve => {window.release = resolve;});
         }
+        if (window.unavailable) throw new Error('Temporary failure');
         if (cursor && window.staleCursor) {
           window.staleCursor = false;
           throw Object.assign(new Error('Registry changed'), {status: 409});
@@ -108,6 +109,22 @@ test('dashboard keeps a stable visible page as counts, queries and layouts chang
       return box.width>0 && box.left>=0 && box.right<=innerWidth && box.left>=header.left-1 && box.right<=header.right+1;
     })), `column totals fit at ${width}px`);
   }
+  await page.evaluate(() => { window.unavailable = true; });
+  await search.fill('project-29');
+  await page.locator('#dashboard-error').waitFor({timeout:3000});
+  assert.equal(await rows.count(),0,'a failed search must remove unrelated project links');
+  assert.equal(await page.locator('#dashboard-matches').textContent(),'');
+  assert.equal(await page.locator('#dashboard-empty').isHidden(),true);
+  assert.deepEqual(await totals(), ['30','33','0','30','0','0','0']);
+  await page.evaluate(async () => { window.unavailable = false; await dash.refresh(); });
+  assert.equal(await rows.first().locator('.dashboard-name').textContent(),'Project 29');
+  assert.equal(await page.locator('#dashboard-error').isHidden(),true);
+  await page.evaluate(async () => {
+    window.unavailable = true;
+    try { await dash.refresh(); } catch (error) { if(error.message!=='Temporary failure')throw error; }
+    window.unavailable = false;
+  });
+  assert.equal(await rows.first().locator('.dashboard-name').textContent(),'Project 29','same-query polling failures keep previous data');
   await search.fill('no such project');
   await page.getByText('No matching projects.', {exact: true}).waitFor();
   assert.deepEqual(await totals(), ['30','33','0','30','0','0','0']);

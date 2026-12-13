@@ -107,6 +107,19 @@ window.createProjectDashboard = function ({api, onStatus}) {
     running = null;
   }
 
+  function restartListing() {
+    pages = firstPage();
+    snapshot = null;
+    rows.clear();
+    body.replaceChildren();
+    write(find('#dashboard-matches'), '');
+    pager.hidden = true;
+    previous.disabled = next.disabled = true;
+    errorMessage.hidden = true;
+    write(empty, 'Loading projects…');
+    empty.hidden = false;
+  }
+
   function refresh() {
     if (timer) return Promise.resolve();
     if (running) return running;
@@ -124,10 +137,10 @@ window.createProjectDashboard = function ({api, onStatus}) {
       } catch (error) {
         if (ticket !== generation) return;
         if (cursor && error.status === 409) {
-          pages = firstPage();
-          snapshot = null;
+          restartListing();
           return load();
         }
+        if (!snapshot && !body.childElementCount) write(empty, 'Projects unavailable. Retrying…');
         throw error;
       }
       if (ticket !== generation) return;
@@ -154,9 +167,7 @@ window.createProjectDashboard = function ({api, onStatus}) {
 
   search.addEventListener('input', () => {
     deactivate();
-    snapshot = null;
-    pages = firstPage();
-    previous.disabled = next.disabled = true;
+    restartListing();
     timer = setTimeout(() => { timer = null; navigate(); }, 150);
   });
   for (const button of [previous, next]) {
