@@ -419,12 +419,11 @@ fn load(st: &St, id: i64) -> R<(Ledger, String)> {
     Ok((ledger, harness))
 }
 
-fn save(st: &St, id: i64, ledger: &Ledger) -> R<()> {
-    st.db.execute(
+fn save(st: &St, id: i64, ledger: &Ledger) -> R<usize> {
+    Ok(st.db.execute(
         "INSERT INTO agent_token_usage(agent_id,ledger) VALUES(?1,?2) ON CONFLICT(agent_id) DO UPDATE SET ledger=excluded.ledger WHERE ledger<>excluded.ledger",
         params![id, serde_json::to_string(ledger).unwrap()],
-    )?;
-    Ok(())
+    )?)
 }
 
 pub(super) fn validate_archive(db: &Connection) -> R<()> {
@@ -629,8 +628,7 @@ pub(super) fn session(st: &St, id: i64, session: &str) -> R<()> {
 
 pub(super) fn record(st: &St, id: i64, sample: TokenUsage) -> R<()> {
     let (mut ledger, _) = load(st, id)?;
-    if ledger.observe(sample) {
-        save(st, id, &ledger)?;
+    if ledger.observe(sample) && save(st, id, &ledger)? > 0 {
         metric_history::record_counter_summaries(st, id, &observations(st, id)?, false)?;
     }
     Ok(())

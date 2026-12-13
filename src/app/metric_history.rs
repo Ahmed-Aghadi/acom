@@ -1095,7 +1095,7 @@ fn bounded_history_page(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::harness::{TokenSource, TokenUsage};
+    use crate::harness::{Event, TokenSource, TokenUsage};
     use std::fs;
 
     struct Fixture(PathBuf);
@@ -1158,6 +1158,114 @@ mod tests {
         )
         .unwrap();
         app.capture_agent_metrics(1, true);
+    }
+
+    #[test]
+    fn identical_token_observations_do_not_write_core_or_advance_capture() {
+        let fixture = Fixture::new();
+        let app = fixture.app();
+        let initial_second = now();
+        while now() == initial_second {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let sample = TokenUsage {
+            source: TokenSource::ClaudeMessage("message-a".into()),
+            counts: [Some(8), Some(2), Some(3), Some(0)],
+            total: Some(13),
+        };
+        app.record_tokens(1, sample.clone()).unwrap();
+        let st = app.lock();
+        let generation: i64 = st
+            .db
+            .query_row(
+                "SELECT generation FROM metric_dirty WHERE agent_id=1",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let changes = st.db.total_changes();
+        drop(st);
+        app.record_tokens(1, sample.clone()).unwrap();
+        let st = app.lock();
+        assert_eq!(st.db.total_changes(), changes);
+        assert_eq!(
+            st.db
+                .query_row(
+                    "SELECT generation FROM metric_dirty WHERE agent_id=1",
+                    [],
+                    |row| row.get::<_, i64>(0)
+                )
+                .unwrap(),
+            generation
+        );
+        drop(st);
+        let observed_second = now();
+        while now() == observed_second {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        app.record_tokens(1, sample).unwrap();
+        let st = app.lock();
+        assert!(
+            st.db.total_changes() > changes,
+            "newer source evidence is durable"
+        );
+        assert_eq!(
+            st.db
+                .query_row(
+                    "SELECT generation FROM metric_dirty WHERE agent_id=1",
+                    [],
+                    |row| row.get::<_, i64>(0)
+                )
+                .unwrap(),
+            generation + 1
+        );
+    }
+
+    #[test]
+    fn invalid_stream_usage_cannot_replace_last_valid_account_reading() {
+        let fixture = Fixture::new();
+        let app = fixture.app();
+        app.record_usage("claude", "five_hour", 75.0, None).unwrap();
+        let st = app.lock();
+        let before = st.db.total_changes();
+        drop(st);
+        for utilization in [-0.01, 1.0001] {
+            let frame = json!({"type":"rate_limit_event","rate_limit_info":{"unifiedWindows":{"five_hour":{"utilization":utilization}}}});
+            let events = crate::harness::parse_line("claude", &frame.to_string());
+            assert_eq!(events.len(), 1);
+            let Event::Usage {
+                win,
+                used_pct,
+                resets_at,
+            } = &events[0]
+            else {
+                panic!("expected a synthetic usage observation");
+            };
+            assert!(
+                app.record_usage("claude", win, *used_pct, *resets_at)
+                    .is_err()
+            );
+        }
+        assert!(
+            app.record_usage("claude", "five_hour", f64::NAN, None)
+                .is_err()
+        );
+        assert!(
+            app.record_usage("claude", "five_hour", 75.0, Some(-1))
+                .is_err()
+        );
+        let st = app.lock();
+        assert_eq!(st.db.total_changes(), before);
+        assert_eq!(
+            st.db
+                .query_row(
+                    "SELECT used_pct FROM global.usage WHERE provider='claude' AND win='five_hour'",
+                    [],
+                    |row| row.get::<_, f64>(0)
+                )
+                .unwrap(),
+            75.0
+        );
     }
 
     #[test]

@@ -857,6 +857,11 @@ pub(super) fn observe_usage(
     used: f64,
     resets_at: Option<i64>,
 ) -> R<()> {
+    if !(0.0..=100.0).contains(&used) || resets_at.is_some_and(|at| at < 0) {
+        return Err(bad(
+            "usage percentage must be 0–100 and reset time must be nonnegative",
+        ));
+    }
     let previous = rows(
         &st.db,
         "SELECT used_pct used,resets_at FROM global.usage_observations WHERE provider=?1 AND win=?2",
