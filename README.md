@@ -28,7 +28,7 @@ Open <http://127.0.0.1:7400/>. Use `acom serve --port 7401` for another port.
 1. **Add a project.** The home page lists all projects. Choose **Add project** and select the folder where agents should work.
 2. **Review Settings.** New projects use read-only **Default**. Choose **Custom** or **Save as new config** to edit settings. **Apply configuration** applies a selection. Saving an edited shared configuration affects every project using it.
 3. **Launch an agent.** Choose an installed provider, a model your account can use, an effort level and a task. Catalog entries are not account-access checks.
-4. **Follow the work.** Overview shows active agents and agents needing attention out of all project agents, held locks out of all project locks, and your unread message count. The agent list shows state, status and usage. Load all matching agents at once or collapse the list to reach the lock panels. **Details** separates their overview, activity, usage, coordination and configuration.
+4. **Follow the work.** Overview shows active agents and agents needing attention out of all project agents, held locks out of all project locks, and your unread message count. The agent list shows state, status and usage. Select a group heading to fold it. **Row details** shows longer previews, launch times and action labels. Load all matching agents or collapse the entire list to reach the lock panels. **Details** separates their overview, activity, usage, coordination and configuration.
 
 Agents receive their identity, task, limits and the built-in [agent guide](src/guide.md). One server manages all your projects, each with its own agents, threads, locks and settings.
 
@@ -64,7 +64,7 @@ Named locks let agents coordinate changes to shared resources. They are advisory
 
 ## Search
 
-Find agents by name, group, provider, model, state and other fields using the search box or visual **Filters** editor. Find threads by title, exact ID or current members, matching all or any selected agents. Thread rows show message and member counts at any screen width. Open **Details** for the full roster.
+Choose **All**, **Active**, **Needs attention** or **Finished** to narrow the roster. **By state** selects one exact state, such as Paused. On phones, **Agent view** combines both sets of choices. Search by name, group, provider, model, state and other fields using the search box or visual **Filters** editor. Find threads by title, exact ID or current members, matching all or any selected agents. Thread rows show message and member counts at any screen width. Open **Details** for the full roster.
 
 **Search messages** searches the selected project's complete thread history. **Find** in a conversation starts with that thread selected. Choose literal text or an exact message ID, with optional sender, thread and date filters. Numeric text stays a text search unless you select ID mode.
 

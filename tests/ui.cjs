@@ -5020,7 +5020,7 @@ test('a mutable collection changing during Load more restarts a consistent windo
   await page.waitForFunction(()=>document.querySelectorAll('[data-agent]').length===5);
   assert.deepEqual(await page.locator('[data-agent]').evaluateAll(nodes=>nodes.map(n=>Number(n.dataset.agent))),[6,4,3,2,1]);
   assert.match(await page.locator('[data-agent="2"]').textContent(),/Updated agent 2/);
-  assert.equal(await page.locator('#agent-count').textContent(),'Showing 5 of 5 matches · 5 total');
+  assert.equal(await page.locator('#agent-count').textContent(),'5');
 }));
 
 test('oversized UTF-8 message and config chunks stay lossless and incomplete text is not acknowledged', async () => fixture(async (page,data) => {
@@ -7555,7 +7555,7 @@ test('disappearing notice branches and optional detail fields retain selected te
 
 test('a selected agent leaving a live filter is retained without stale actions and can rejoin before deselection',async()=>fixture(async(page,data)=>{
   data.agents=[{id:1,project:projectId(1),name:'Selected worker',state:'working',task:'Text being read'},{id:2,project:projectId(1),name:'Other worker',state:'working',total_tokens:1,token_usage_state:'final'}];
-  await manualPolling(page);await reloadPage(page);await page.locator('[data-agent-filter=working]').click();await page.waitForFunction(()=>!state.pages.agentBrowser.pending&&state.agentFilter==='working');
+  await manualPolling(page);await reloadPage(page);await selectExactState(page,'working');await page.waitForFunction(()=>!state.pages.agentBrowser.pending&&state.agentFilter==='working');
   const selected=await selectText(page,'[data-agent="1"] .agent-task');
   data.agents[0].state='idle';data.agents[1].total_tokens=2;await page.evaluate(()=>refresh());
   assert.equal(await page.evaluate(()=>getSelection().toString()),selected);
@@ -7716,6 +7716,14 @@ test('field-specific identity and task filters share visual and typed semantics 
   await page.waitForFunction(()=>state.pages.agentBrowser?.total===1&&state.agentBrowser[0]?.id===1);
 }));
 
+async function selectExactState(page, state) {
+  const trigger = page.locator('#agent-states summary');
+  await trigger.click();
+  await page.locator(`[data-agent-filter=${state}]`).click();
+  assert.equal(await page.locator('#agent-states').evaluate(node=>node.open),false);
+  assert.equal(await trigger.evaluate(node=>document.activeElement===node),true);
+}
+
 const designAgents=()=>['working','idle','paused','crashed'].map((state,index)=>({id:index+1,project:projectId(1),name:['Boundary review','Interface checks','Release notes','Recovery review'][index],state,pause_reason:state==='paused'?'limit':null,harness:index%2?'codex':'claude',model:index%2?'gpt-6.1-sol':'claude-sonnet-5-5',effort:'medium',group:index<2?'Review':'Delivery',task:'Review pagination boundaries and report any missing or duplicated messages.',status:state==='working'?'Checking the pagination boundaries':null,problem:state==='crashed'?'Connection interrupted before the turn completed.':null,context:12000,turns:4,launched_by:0,launched_at:1720000000,total_tokens:42000,token_usage_state:'final'}));
 
 for(const theme of ['light','dark'])test(`agent lifecycle controls stay compact beside tall content in ${theme} theme`,async()=>fixture(async(page,data)=>{
@@ -7779,13 +7787,14 @@ for (const width of [1600,1024]) for (const scenario of ['empty','populated','la
     const rect=node=>{const r=node.getBoundingClientRect();return {left:r.left,right:r.right,top:r.top,bottom:r.bottom,height:r.height};};
     const controls=[...root.querySelectorAll('[data-agent-filter],.state-shortcuts > details > summary')].filter(node=>node.getClientRects().length&&getComputedStyle(node).visibility!=='hidden');
     const boxes=controls.map(rect),bounds=rect(root);
-    const groups=[root.querySelector(':scope > .filter-actions'),root.querySelector('.state-shortcuts > .filter-actions')].map(group=>[...group.children].map(rect));
+    const filters=rect(root.querySelector('#agent-filters summary')),search=rect(root.querySelector('#agent-search'));
+    const filterFits=filters.right-filters.left>=70 && filters.right<=bounds.right && filters.left>search.right && filters.bottom<=bounds.bottom;
     const counts=[...root.querySelectorAll('[data-agent-count]')].filter(node=>node.getClientRects().length);
-    return {overflow:document.documentElement.scrollWidth>innerWidth||root.scrollWidth>root.clientWidth,
+    return {overflow:!filterFits||document.documentElement.scrollWidth>innerWidth||root.scrollWidth>root.clientWidth,
       outside:boxes.some(box=>box.left<bounds.left-1||box.right>bounds.right+1),
       overlaps:boxes.some((a,index)=>boxes.slice(index+1).some(b=>a.left<b.right-1&&a.right>b.left+1&&a.top<b.bottom-1&&a.bottom>b.top+1)),
       countOverflow:counts.some(node=>{const box=rect(node),button=rect(node.parentElement);return box.left<button.left||box.right>button.right||box.bottom>button.bottom;}),
-      counts:counts.map(node=>node.textContent),groups,heights:boxes.map(box=>box.height),first:rect(root.querySelector('[data-agent-filter=working]')),more:rect(root.querySelector('.state-shortcuts > details > summary'))};
+      counts:counts.map(node=>node.textContent),heights:boxes.map(box=>box.height),first:rect(root.querySelector('[data-agent-filter=all]')),more:rect(root.querySelector('.state-shortcuts > details > summary'))};
   });
   const closed=await check();
   assert.equal(closed.overflow,false,'quick filters must not widen the viewport or toolbar');
@@ -7793,18 +7802,25 @@ for (const width of [1600,1024]) for (const scenario of ['empty','populated','la
   assert.equal(closed.overlaps,false,'controls never overlap');
   assert.equal(closed.countOverflow,false,'full counts stay within their buttons');
   assert.ok(closed.heights.every(height=>height>=32),'every quick-filter control has a usable height');
-  assert.ok(closed.heights.every(height=>Math.abs(height-32)<1),'buttons and More states share the same compact height');
+  assert.ok(closed.heights.every(height=>Math.abs(height-32)<1),'buttons and By state share the same compact height');
   if(scenario==='large-counts')assert.ok(closed.counts.every(count=>count==='1,000,000'),'large counts remain exact, not truncated or abbreviated');
-  if(scenario!=='large-counts')assert.ok(Math.abs(closed.more.top-closed.first.top)<1,'More states aligns with the exact-state row, not above it');
+  assert.equal(await page.locator('[data-agent-filter]:visible').count(),4);
+  if(scenario!=='large-counts')assert.ok(Math.abs(closed.more.top-closed.first.top)<1,'By state aligns with the main views');
   await more.focus();await more.press('Enter');assert.equal(await page.locator('.state-shortcuts > details').evaluate(node=>node.open),true);
   const expanded=await check();assert.equal(expanded.overflow,false);assert.equal(expanded.outside,false);assert.equal(expanded.overlaps,false);assert.equal(expanded.countOverflow,false);
-  const terminals=await page.locator('[aria-label="Additional agent states"]').boundingBox();
+  const terminals=await page.locator('[aria-label="Agent states"]').boundingBox();
+  assert.equal(await page.locator('[data-agent-filter]:visible').count(),11);
+  assert.ok(expanded.heights.every(height=>height===32));
+  if(scenario==='large-counts')assert.ok(expanded.counts.every(count=>count==='1,000,000'));
   assert.ok(terminals.y>=expanded.more.bottom-1,'expanded states appear below the disclosure');
   assert.ok(Math.abs(terminals.x-expanded.first.left)<1,'expanded states start at the row edge, not in a floating right column');
   if(process.env.ACOM_UI_SCREENSHOT_DIR)await toolbar.screenshot({path:path.join(process.env.ACOM_UI_SCREENSHOT_DIR,`agent-quick-filters-${scenario}-${width}-expanded.png`)});
   await page.locator('[data-agent-filter=closed]').click();await page.waitForFunction(()=>state.agentFilter==='closed'&&!state.pages.agentBrowser.pending);
   assert.equal(await page.locator('[data-agent-filter][aria-pressed=true]').count(),1);
-  await more.focus();await more.press('Space');assert.equal(await page.locator('.state-shortcuts > details').evaluate(node=>node.open),false);
+  assert.equal(await more.textContent(),'Closed');
+  assert.equal(await more.evaluate(node=>node===document.activeElement),true);
+  await more.press('Space');assert.equal(await page.locator('#agent-states').evaluate(node=>node.open),true);
+  await more.press('Space');assert.equal(await page.locator('#agent-states').evaluate(node=>node.open),false);
   assert.match(await page.locator('#agent-filter-chips').textContent(),/closed/i,'the selected terminal state remains visible when collapsed');
 }));
 
@@ -7838,7 +7854,7 @@ test('state shortcuts replace summary views rather than stacking incompatible ca
   await manualPolling(page);await reloadPage(page);
   for(const state of ['working','idle','paused','crashed']) {
     assert.equal(await page.locator(`[data-agent-count=${state}]`).textContent(),'1');
-    await page.locator(`[data-agent-filter=${state}]`).click();
+    await selectExactState(page,state);
     await page.waitForFunction(expected=>state.pages.agentBrowser?.scope===collectionPath('agentBrowser')&&state.agentBrowser.length===1&&state.agentBrowser[0]?.state===expected,state);
     assert.equal(await page.locator('[data-agent-filter][aria-pressed=true]').count(),1);
     assert.deepEqual(await page.evaluate(()=>state.agentBrowser.map(agent=>agent.state)),[state]);
@@ -9132,7 +9148,7 @@ test('Overview loads all matching agents in bounded pages and collapses independ
   data.pageLimit=4;
   data.agents=Array.from({length:30},(_,i)=>({id:i+1,project:projectId(1),name:`Worker ${i+1}`,state:i%2?'closed':'idle'}));
   await manualPolling(page);await reloadPage(page);
-  await page.locator('[data-agent-filter=idle]').click();
+  await selectExactState(page,'idle');
   const more=page.locator('[data-more=agentBrowser]'),all=page.locator('#load-all-agents');
   await more.click();
   await page.waitForFunction(()=>document.querySelectorAll('#agents [data-agent]').length===8);
@@ -9163,7 +9179,7 @@ test('stopping Load all or switching filters discards pending pages and permits 
     try {
       await all.click();await held.started;
       if(action==='stop')await page.getByRole('button',{name:'Stop loading'}).click();
-      else await page.locator('[data-agent-filter=paused]').click();
+      else await selectExactState(page,'paused');
       held.release();
       await page.waitForFunction(()=>!allAgentPages&&!state.pages.agentBrowser.pending);
       assert.equal(await page.locator('#agents [data-agent]').count(),3);
@@ -9666,4 +9682,32 @@ test('switching projects away and back while Overview is hidden restores all thr
   assert.equal(await page.locator('#agents [data-agent]').count(),4);
   assert.match(await page.locator('#locks').textContent(),/Shared build/);
   assert.match(await page.locator('#activity').textContent(),/set up build/);
+}));
+
+test('folded agent groups keep live counts and reset across views without losing row detail choices',async()=>fixture(async(page,data)=>{
+  data.agents=designAgents();
+  data.agents.push({...data.agents[0],id:5,group:'Ungrouped'}, {...data.agents[1],id:6,group:null});
+  await manualPolling(page);await reloadPage(page);
+  const group=page.locator('[data-agent-group="Review"]'), row=page.locator('[data-agent="1"]');
+  assert.equal(await page.locator('[data-agent-group]').count(),4,'a real Ungrouped group is distinct from a missing group');
+  assert.equal(await row.locator('[data-part=launch]').isVisible(),false);
+  await page.locator('#row-details').click();
+  assert.equal(await row.locator('[data-part=launch]').isVisible(),true);
+  await group.focus();await group.press('Enter');
+  assert.equal(await group.getAttribute('aria-expanded'),'false');
+  assert.equal(await row.count(),0);
+  data.agents.push({...data.agents[1],id:7,name:'Added worker'});
+  await page.evaluate(()=>refresh());
+  assert.equal(await group.locator('.group-count').textContent(),'3');
+  assert.equal(await group.evaluate(node=>node===document.activeElement),true);
+  assert.equal(await page.locator('[data-agent="7"]').count(),0);
+  await page.locator('[data-agent-filter=active]').click();
+  await page.locator('[data-agent="7"]').waitFor();
+  assert.equal(await group.getAttribute('aria-expanded'),'true');
+  assert.equal(await row.locator('[data-part=launch]').isVisible(),true);
+  assert.equal(await page.locator('#row-details').getAttribute('aria-pressed'),'true');
+  await group.click();
+  await page.locator('#agent-search').fill('Added');
+  await page.locator('[data-agent="7"]').waitFor();
+  assert.equal(await group.locator('.group-count').textContent(),'1');
 }));

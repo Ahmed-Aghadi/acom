@@ -139,16 +139,29 @@
     .mark { position: absolute; top: 0; bottom: 0; z-index: 1; width: 1px; background: var(--panel); box-shadow: 0 0 0 1px var(--muted); }
     .fill.warn { background: var(--warn); } .fill.hard { background: var(--danger); }
     .visually-hidden { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
-    .stats { display:flex; flex-wrap:wrap; gap:4px 24px; padding:0 0 12px; margin-bottom:16px; border-bottom:1px solid var(--line); }
-    .stat-label { font-size:13px; color:var(--secondary); }
+    .stats { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); margin-bottom:20px; background:var(--panel); border-radius:12px; border:1px solid var(--line); box-shadow:var(--shadow); }
     .stat { position:relative; min-width:0; }
-    .stat > summary { display:flex; align-items:baseline; gap:6px; min-height:24px; padding:1px 0; width:fit-content; cursor:pointer; list-style:none; border-radius:3px; }
+    .stat + .stat { border-left:1px solid var(--line); }
+    .stat-label { color:var(--muted); font-size:13px; }
+    .stat > summary { display:grid; grid-template-columns:auto minmax(0,1fr); align-items:center; gap:0 14px; min-height:74px; padding:12px 20px; width:100%; cursor:pointer; list-style:none; }
+    .stat .icon { grid-row:1/3; width:24px; height:24px; color:var(--muted); }
+    .stat.has-value:first-child .icon { color:var(--success); }
+    .stat.has-value:nth-child(3) .icon { color:var(--accent); }
     .stat > summary::-webkit-details-marker { display:none; }
     .stat > summary:hover .stat-label, .stat[open] .stat-label { text-decoration:underline dotted; text-underline-offset:3px; }
     .stat-note { position:absolute; z-index:5; top:100%; left:0; transform:translateX(min(0px,calc(var(--stat-room,100vw) - 100%))); width:max-content; max-width:min(236px,calc(100vw - 48px)); padding:8px 12px; border:1px solid var(--line); border-radius:6px; color:var(--ink); background:var(--panel); box-shadow:var(--overlay-shadow); font-size:13px; white-space:normal; user-select:text; }
-    .stat .stat-value { font-size:15px; font-variant-numeric:tabular-nums; font-weight:650; }
+    .stat-value { font-size:22px; font-weight:650; letter-spacing:-.03em; line-height:1.25; overflow-wrap:anywhere; }
+    .stat-total { color:var(--muted); font-size:.72em; letter-spacing:0; font-weight:450; margin-left:2px; }
     .agent-paging { display:flex; align-items:center; flex-wrap:wrap; gap:8px; padding:12px 20px; }
-    .stat.attention .stat-value { color: var(--warn); }
+    .stat.attention.has-value :is(.icon,.stat-value) { color:var(--warn); }
+    @media (max-width:1100px) {
+      .stat > summary { padding:10px 14px; gap:2px 8px; }
+      .stat .icon { width:19px; height:19px; }
+    }
+    @media (max-width:680px), (min-width:801px) and (max-width:960px) {
+      .stat .icon { display:none; }
+      .stat > summary { grid-template-columns:minmax(0,1fr); }
+    }
     .grid { display: grid; grid-template-columns:minmax(0,1fr) clamp(280px,23%,380px); gap:20px; align-items: start; }
     .stack { display:grid; gap:20px; min-width: 0; }
     .panel { min-width: 0; overflow: hidden; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); box-shadow: var(--shadow); }
@@ -157,7 +170,42 @@
     .panel-head .count { color: var(--muted); font-size: 12px; }
     .panel-head button { margin-left: auto; }
     .panel-head .panel-caption { margin-left: auto; color: var(--muted); font-size: 12px; }
-    .agent-toolbar { position:relative; padding: 16px 20px; border-bottom: 1px solid var(--line); }
+    .roster { container-type:inline-size; }
+    .roster > .panel-head { padding:12px 18px 0; border:0; }
+    .roster > .panel-head h2 { font-size:18px; }
+    .roster-options { display:flex; gap:4px; margin-left:auto; }
+    .roster-options button { display:flex; align-items:center; gap:6px; background:transparent; color:var(--secondary); border-color:transparent; }
+    .roster-options button:hover { background:var(--surface); }
+    #row-details[aria-pressed=true] { color:var(--accent); background:var(--accent-soft); }
+    #toggle-agents { justify-content:center; width:32px; padding:4px; }
+    #toggle-agents[aria-expanded=false] .icon { transform:rotate(180deg); }
+    .roster:has(#agent-panel-body[hidden]) > .panel-head { padding-bottom:12px; }
+    .agent-toolbar { display:flex; align-items:center; flex-wrap:wrap; gap:10px; position:relative; padding:12px 18px 14px; border-bottom:1px solid var(--line); }
+    .agent-toolbar > .search-field { flex:1 1 200px; margin-right:92px; }
+    .agent-toolbar > .search-field input { background:var(--bg); }
+    .agent-toolbar > :is(.filter-chips,.filter-scope-note,.inline-error,.agent-filters[open]) { flex-basis:100%; margin:0; }
+    .agent-toolbar .filter-actions { padding:0; gap:2px; }
+    .agent-toolbar .filter-actions button { display:inline-flex; align-items:center; gap:6px; max-width:100%; padding:5px 8px; white-space:nowrap; }
+    .agent-toolbar .filter-actions button:hover { background:var(--surface); color:var(--ink); }
+    .agent-toolbar .filter-actions [data-agent-count] { min-width:1ch; font-weight:600; }
+    .state-shortcuts { width:100%; display:flex; gap:6px; flex-wrap:wrap; align-items:start; }
+    .state-shortcuts details { min-width:0; }
+    .state-shortcuts details > summary { min-height:32px; padding:6px 8px; color:var(--muted); font-size:12px; line-height:20px; cursor:pointer; }
+    .state-shortcuts details[open] > summary, .state-shortcuts details:has([aria-pressed=true]) > summary { background:var(--accent-soft); color:var(--accent); }
+    .state-shortcuts details[open] { flex-basis:100%; }
+    .state-shortcuts details[open] > .filter-actions { margin-top:6px; }
+    .compact-agent-view { display:none; }
+    .agent-filters { margin:0; }
+    .agent-filters:not([open]) { position:absolute; top:0; right:0; }
+    @container (min-width:840px) {
+      .agent-toolbar:not(:has(#agent-states[open])) { display:grid; grid-template-columns:minmax(0,max-content) minmax(300px,1fr); column-gap:18px; }
+      .agent-toolbar > .search-field { grid-column:2; grid-row:1; }
+      .state-shortcuts { grid-column:1; grid-row:1; width:auto; }
+      .agent-toolbar > :is(.agent-filters[open],.inline-error,.filter-chips,.filter-scope-note) { grid-column:1/-1; }
+    }
+    .agent-filters > summary { position:absolute; top:12px; right:18px; width:82px; max-width:none; padding:8px 12px; background:var(--panel); border:1px solid var(--line); line-height:20px; }
+    .agent-filters[open] { border-top:1px solid var(--line); }
+    .agent-filters summary { cursor:pointer; color:var(--secondary); font-size:13px; }
     .search-field { position: relative; display: block; }
     .search-field .icon { position: absolute; top: 12px; left: 12px; color: var(--muted); width: 16px; height: 16px; }
     .search-field input { padding-left: 36px; background: var(--surface); }
@@ -165,22 +213,6 @@
     .filter-actions button { background: transparent; border-color: transparent; color: var(--muted); }
     .filter-actions .active { background: var(--accent-soft); color: var(--accent); }
     .filter-actions [data-agent-count] { display: inline-block; min-width: 4ch; text-align: right; font-variant-numeric: tabular-nums; }
-    .agent-toolbar .filter-actions { gap: 4px; }
-    .agent-toolbar .filter-actions button { display: inline-flex; align-items: center; gap: 8px; max-width: 100%; font-size: 12px; line-height: 20px; white-space: nowrap; }
-    .agent-toolbar [data-agent-count] { min-width: 3ch; font-family: var(--mono); text-align: right; line-height: 16px; }
-    .compact-agent-view { display:none; }
-    .state-shortcuts { display: flex; align-items: start; gap: 4px; flex-wrap: wrap; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
-    .state-shortcuts .filter-actions { min-width: 0; max-width: 100%; padding: 0; }
-    .state-shortcuts > details { min-width: 0; }
-    .state-shortcuts > details > summary { width: fit-content; min-height: 32px; padding: 5px 8px; border: 1px solid transparent; border-radius: 8px; color: var(--muted); font-size: 12px; line-height: 20px; cursor: pointer; }
-    .state-shortcuts > details > summary:hover, .state-shortcuts > details[open] > summary { background: var(--surface); border-color: var(--line); color: var(--ink); }
-    .state-shortcuts > details[open] { flex-basis: 100%; }
-    .state-shortcuts > details[open] > summary { margin-bottom: 8px; }
-    .agent-filters { margin-top:0; }
-    .agent-toolbar > .search-field { margin-right:84px; }
-    .agent-filters > summary { position:absolute; top:16px; right:20px; }
-    .agent-filters[open] { margin-top:12px; padding-top:12px; border-top:1px solid var(--line); }
-    .agent-filters summary { width: fit-content; cursor: pointer; color: var(--muted); font-size: 12px; }
     .filter-builder { margin-top: 12px; min-width: 0; max-height: 55vh; overflow: auto; }
     .filter-group { min-width: 0; border-left: 2px solid var(--line); padding-left: 12px; }
     .filter-node-head, .filter-value-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
@@ -213,19 +245,53 @@
     .empty-symbol { display: grid; place-items: center; width: 40px; height: 40px; margin: 0 auto 12px; color: var(--muted); }
     .empty strong { display: block; margin-bottom: 4px; color: var(--ink); font-size: 14px; font-weight: 500; }
     .empty p { max-width: 330px; margin: 4px auto 0; font-size: 13px; }
-    .group-title { display:flex; align-items:center; padding:8px 20px; color: var(--secondary); font-size: 12px; font-weight: 500; background: var(--surface); border-bottom: 1px solid var(--line); }
-    .agent { display: grid; grid-template-columns: minmax(0,.85fr) minmax(0,1.1fr); align-items: start; gap: 12px 24px; padding: 20px; border-bottom: 1px solid var(--line); }
-    .agent:last-child { border-bottom: 0; }
-    .agent:hover { background: var(--surface); }
-    .agent-name { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; font-size: 14px; font-weight: 500; }
+    button.group-title { display:flex; align-items:center; gap:8px; width:100%; text-align:left; padding:7px 18px; color:var(--secondary); font-size:13px; font-weight:600; background:var(--surface); border:0; border-radius:0; border-bottom:1px solid var(--line); overflow-wrap:anywhere; }
+    button.group-title:hover { color:var(--accent); }
+    button.group-title:focus-visible { outline-offset:-3px; }
+    .group-title .icon { width:15px; height:15px; stroke-width:2; }
+    .group-title[aria-expanded=false] .icon { transform:rotate(-90deg); }
+    .group-count { color:var(--muted); font-weight:400; font-size:12px; }
+    .agent { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1.25fr) auto; gap:8px 18px; padding:15px 18px; align-items:start; border-bottom:1px solid var(--line); }
+    .agent:last-child { border-bottom:0; }
+    .agent:hover { background:var(--bg); }
+    .agent-name { display:flex; align-items:center; flex-wrap:wrap; gap:4px 8px; margin-bottom:4px; }
     .agent-name > span:first-child { overflow-wrap:anywhere; font-weight:600; font-size:15px; }
-    .agent .meta { font-size: 12px; }
-    .agent > div:first-child > .meta { white-space: normal; overflow-wrap: anywhere; font-family: var(--mono); }
-    .agent-task { color: var(--ink) !important; white-space: normal !important; margin-bottom: 8px; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow-wrap: anywhere; font-size: 13px !important; line-height: 1.5; }
-    .agent div.meta:has(> .pill.waiting), .agent .meta:has(> div), .agent .wait-reason { white-space: normal; overflow-wrap: anywhere; }
-    .agent-buttons { display: flex; flex-wrap: wrap; align-items: center; align-self: start; justify-content: flex-start; gap: 8px; grid-column: 1/-1; }
+    .agent-name .pill { background:transparent; padding:0; font-weight:500; }
+    .agent-name .pill::before { content:''; display:block; width:6px; height:6px; border-radius:50%; background:currentColor; flex:none; }
+    .agent .meta { font-size:12px; white-space:normal; overflow-wrap:anywhere; }
+    .agent-id { color:var(--muted); font:12px/1.5 var(--mono); }
+    .agent .agent-task { color:var(--ink); margin-bottom:4px; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; font-size:14px; line-height:1.5; }
+    .agent-usage { display:flex; flex-wrap:wrap; gap:0 12px; }
+    .agent-buttons { display:flex; flex-wrap:wrap; justify-content:flex-end; align-items:center; gap:4px; max-width:204px; }
+    .agent-buttons [data-action=another-model] { order:1; }
     .agent-buttons button { background:transparent; }
-    .agent-buttons button:first-child { color:var(--accent); border-color:transparent; background:var(--accent-soft); }
+    .agent-buttons button:hover { background:var(--surface); }
+    .agent-buttons button[data-action=details] { color:var(--accent); border-color:transparent; font-weight:600; }
+    .agent-buttons .quick-action { display:inline-flex; align-items:center; justify-content:center; gap:5px; }
+    .agent-buttons .quick-action .icon { width:16px; height:16px; }
+    .agent-buttons .quick-action:not(:hover) { color:var(--secondary); }
+    @container (min-width:501px) {
+      #agents:not(.expanded-rows) .quick-action { padding:6px; min-width:32px; }
+      #agents:not(.expanded-rows) .action-label { position:absolute; clip-path:inset(50%); width:1px; height:1px; overflow:hidden; white-space:nowrap; }
+    }
+    #agents:not(.expanded-rows) [data-part=launch] { display:none; }
+    #agents.expanded-rows .agent-task { display:block; }
+    #agents.expanded-rows .agent-buttons { max-width:246px; }
+    @container (max-width:740px) {
+      .agent { grid-template-columns:minmax(0,1fr) auto; gap:6px 12px; }
+      .agent [data-part=body] { grid-column:1/-1; }
+      .agent-buttons { grid-column:2; grid-row:1; }
+      #agents.expanded-rows .agent-buttons { grid-column:1/-1; grid-row:auto; justify-content:flex-start; max-width:none; }
+    }
+    @container (max-width:500px) {
+      .agent { grid-template-columns:minmax(0,1fr); gap:10px; padding:14px; }
+      .agent-buttons { grid-column:1; grid-row:auto; justify-content:flex-start; max-width:none; }
+      .agent-toolbar { padding-inline:14px; }
+      .roster > .panel-head { padding-inline:14px; }
+      .roster-options > button { margin:0; }
+      #agent-count:not(.simple-count) { order:1; flex:0 0 100%; }
+      #row-details .icon { display:none; }
+    }
     .pill { display: inline-flex; align-items: center; gap: 4px; padding: 2px 6px; border-radius: 4px; background: var(--surface); color: var(--muted); font-size: 12px; font-weight: 400; letter-spacing: 0; }
     .pill.working { color: var(--success); }
     .pill.working:before { content: ''; width: 4px; height: 4px; border-radius: 50%; background: currentColor; }
@@ -359,7 +425,11 @@
     .activity { max-height: 600px; overflow: auto; }
     .event { position: relative; display: grid; grid-template-columns: 64px minmax(0,1fr); gap: 12px; padding: 16px 20px; border-bottom: 1px solid var(--line); font-size: 13px; overflow-wrap: anywhere; }
     .event time { padding-top: 2px; color: var(--muted); font: 12px/1.5 var(--mono); }
-    .activity .event time { white-space: nowrap; }
+    .activity .event time { white-space:nowrap; }
+    .activity .event { gap:10px; padding:10px 16px; line-height:1.55; }
+    .activity .event:last-child { border:0; }
+    .activity .actor { color:var(--ink); font-weight:600; }
+    .activity .event > div { color:var(--secondary); }
     .history-list .event { grid-template-columns: minmax(0,145px) minmax(0,1fr); }
     .history-list .event time { white-space: normal; overflow-wrap: anywhere; }
     .actor { color: var(--secondary); font-size: 12px; }
@@ -647,7 +717,6 @@
     .toast.error { border-color: var(--danger); color: var(--danger); }
     code { font: 12px/1.5 var(--mono); }
     .panel > [data-more] { margin: 12px 20px; }
-    @media (min-width: 1600px) { .agent { grid-template-columns: minmax(0,1fr) minmax(0,1.3fr) auto; } .agent-buttons { grid-column: auto; justify-content: flex-end; max-width: 245px; } }
     @media (max-width: 1200px) {
       :root { --sidebar-width: 224px; --workspace-gutter: 20px; }
       .sidebar { padding-left: 12px; padding-right: 12px; }
@@ -695,12 +764,15 @@
       .top .live { gap: 4px; }
       .top .icon-button { width: 32px; padding: 6px; }
       .usage { grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; }
-      .stats { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:4px 12px; }
-
-      .agent { grid-template-columns: minmax(0,1fr); gap: 12px; padding: 16px; } .agent-buttons { grid-column: auto; }
-      .panel-head { padding: 12px 16px; } .agent-toolbar { padding: 12px 16px; }
-      .agent-toolbar > .filter-actions, .state-shortcuts { display:none; }
-      .compact-agent-view { display:flex; align-items:center; gap:10px; margin-top:10px; }
+      .stats { grid-template-columns:repeat(2,minmax(0,1fr)); margin-bottom:12px; }
+      .stat > summary { min-height:58px; padding:8px 12px; gap:2px; }
+      .stat-value { font-size:18px; }
+      .stat-label { font-size:12px; }
+      .stat:nth-child(odd) { border-left:0; }
+      .stat:nth-child(n+3) { border-top:1px solid var(--line); }
+      .panel-head { padding:12px 16px; }
+      .state-shortcuts { display:none; }
+      .compact-agent-view { display:flex; align-items:center; width:100%; gap:10px; }
       .compact-agent-view select { flex:1; }
       .form-grid { grid-template-columns: minmax(0,1fr); }
       .limit-row { grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: 12px; } .limit-row strong { grid-column: 1/-1; }
@@ -794,8 +866,8 @@
       .settings-panel.save-pending .settings-save-state { flex:1; margin:0; max-width:none; text-align:left; }
     }
     @media(max-width:480px) {
-      .agent-toolbar > .search-field { margin-right:70px; }
-      .agent-filters > summary { top:13px; right:12px; }
+      .agent-toolbar > .search-field { flex:1 1 auto; min-width:0; margin-right:88px; }
+      .agent-filters > summary { right:14px; }
       .limit-row { grid-template-columns:minmax(0,1fr) minmax(0,1fr); }
       .limit-heading { display:none; }
       .limit-caption { display:block; }
@@ -895,11 +967,23 @@
       <div class="stats" id="workspace-stats" aria-label="Project summary"></div>
       <div class="grid">
         <div class="stack">
-          <section class="panel">
-            <div class="panel-head"><h2>Agents</h2><span class="count" id="agent-count"></span><button type="button" class="small" id="toggle-agents" aria-controls="agent-panel-body" aria-label="Collapse agents" aria-expanded="true">Collapse</button></div>
+          <section class="panel roster">
+            <div class="panel-head">
+              <h2>Agents</h2><span class="count" id="agent-count"></span>
+              <div class="roster-options">
+                <button type="button" class="small" id="row-details" aria-pressed="false" aria-controls="agents" title="Show full previews, launch times and action labels"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 5h16M4 10h10M4 15h16M4 20h10"/></svg>Row details</button>
+                <button type="button" class="small" id="toggle-agents" aria-controls="agent-panel-body" aria-label="Collapse agents" aria-expanded="true" title="Collapse agents"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="m6 15 6-6 6 6"/></svg></button>
+              </div>
+            </div>
             <div id="agent-panel-body">
-            <div class="agent-toolbar"><label class="search-field"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/></svg><input type="search" id="agent-search" aria-label="Search agents" placeholder="Search agents"></label><div class="compact-agent-view"><label for="compact-agent-view">Agent view</label><select id="compact-agent-view"></select></div><div class="filter-actions" role="group" aria-label="Agent views"></div>
-              <div class="state-shortcuts" role="group" aria-label="Agent states"><div class="filter-actions"></div><details><summary>More states</summary><div class="filter-actions" role="group" aria-label="Additional agent states"></div></details></div>
+            <div class="agent-toolbar"><label class="search-field"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/></svg><input type="search" id="agent-search" aria-label="Search agents" placeholder="Search agents"></label><div class="compact-agent-view"><label for="compact-agent-view">Agent view</label><select id="compact-agent-view"></select></div>
+              <div class="state-shortcuts">
+                <div class="filter-actions" role="group" aria-label="Agent views"></div>
+                <details id="agent-states">
+                  <summary>By state</summary>
+                  <div class="filter-actions" role="group" aria-label="Agent states"></div>
+                </details>
+              </div>
               <details class="agent-filters" id="agent-filters"><summary>Filters</summary><p class="query-help">Match all = AND, match any = OR. Exclude = NOT. Add groups to combine them. Values are literal, including spaces and commas; Text matches one phrase in agent metadata, not conversations or files.</p><div class="filter-builder" id="agent-filter-builder"></div><datalist id="filter-options-provider"><option value="claude"></option><option value="codex"></option></datalist><datalist id="filter-options-state"><option value="working"></option><option value="idle"></option><option value="paused"></option><option value="crashed"></option><option value="done"></option><option value="closed"></option><option value="replaced"></option></datalist><datalist id="filter-options-pause_reason"><option value="manual"></option><option value="limit"></option><option value="restart"></option></datalist><p class="query-help" id="agent-filter-draft-status" role="status"></p><p class="inline-error" id="agent-filter-draft-error" role="alert" hidden></p><pre class="filter-preview" id="agent-filter-preview" aria-label="Filter query preview" hidden></pre><div class="filter-editor-actions"><button type="button" class="small primary" id="apply-agent-filter">Apply filters</button><button type="button" class="small" id="cancel-agent-filter">Reset editor</button></div><p class="query-help">The search box also supports uppercase <code>NOT</code>, <code>AND</code>, <code>OR</code> in that precedence; spaces mean AND and parentheses group conditions. The selected agent view also applies to this search. Pause reasons: <code>manual</code>, <code>limit</code>, <code>restart</code>; a positive reason implies paused.</p></details>
               <p class="inline-error" id="agent-query-error" role="alert" hidden></p>
               <div class="filter-chips" id="agent-filter-chips" aria-label="Applied agent filters"></div>
@@ -923,7 +1007,7 @@
         <div class="stack overview-rail">
           <section class="usage-bar" aria-label="Account usage"><div class="usage-heading"><strong>Account usage</strong><span>Shared across projects</span></div><div class="usage" id="usage"></div></section>
           <section class="panel">
-            <div class="panel-head"><h2>Recent activity</h2><span class="panel-caption">Live updates</span></div>
+            <div class="panel-head"><h2>Recent activity</h2></div>
             <div class="activity" id="activity" role="region" aria-label="Project activity" tabindex="0"></div>
             <button class="small" data-more="activity" hidden>Load older activity</button>
           </section>
@@ -1377,6 +1461,11 @@
     const icons = {"overview": "<rect x=\"3\" y=\"3\" width=\"7\" height=\"7\" rx=\"1.5\"/><rect x=\"14\" y=\"3\" width=\"7\" height=\"7\" rx=\"1.5\"/><rect x=\"3\" y=\"14\" width=\"7\" height=\"7\" rx=\"1.5\"/><rect x=\"14\" y=\"14\" width=\"7\" height=\"7\" rx=\"1.5\"/>", "chat": "<path d=\"M21 11.5a8.4 8.4 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.4 8.4 0 0 1-3.8-.9L3 21l1.9-5.7a8.4 8.4 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.4 8.4 0 0 1 3.8-.9H13a8.5 8.5 0 0 1 8 8v.5z\"/>", "settings": "<path d=\"m10 3-.6 2.4-2 .9L5 5.7l-2 3.5 1.8 1.7v2.2L3 14.8l2 3.5 2.4-.6 2 .9L10 21h4l.6-2.4 2-.9 2.4.6 2-3.5-1.8-1.7v-2.2L21 9.2l-2-3.5-2.4.6-2-.9L14 3z\"/><circle cx=\"12\" cy=\"12\" r=\"3\"/>", "search": "<circle cx=\"10.5\" cy=\"10.5\" r=\"6.5\"/><path d=\"m16 16 4 4\"/>", "agents": "<rect x=\"4\" y=\"7\" width=\"16\" height=\"13\" rx=\"3\"/><path d=\"M12 3v4M8 12h.01M16 12h.01M8 16h8M1 12v4M23 12v4\"/>", "warning": "<path d=\"m12 3 10 18H2zM12 9v4M12 17h.01\"/>", "lock": "<rect x=\"4\" y=\"10\" width=\"16\" height=\"11\" rx=\"2\"/><path d=\"M8 10V7a4 4 0 0 1 8 0v3M12 14v3\"/>", "moon": "<path d=\"M20.9 13a9 9 0 1 1-9.9-9.9A7 7 0 0 0 20.9 13z\"/>", "sun": "<circle cx=\"12\" cy=\"12\" r=\"4\"/><path d=\"M12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.5 1.5M17.5 17.5 19 19M5 19l1.5-1.5M17.5 6.5 19 5\"/>", "check": "<path d=\"m5 12 4 4L19 6\"/>"};
     icons.copy = '<rect x="8" y="8" width="12" height="13" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h3"/>';
     icons.link = '<path d="m10 13 4-4M8 16l-1 1a4 4 0 0 1-6-6l4-4a4 4 0 0 1 6 0m2 1 1-1a4 4 0 0 1 6 6l-4 4a4 4 0 0 1-6 0"/>';
+    icons.chevron = '<path d="m6 9 6 6 6-6"/>';
+    icons.pause = '<path d="M8 5v14M16 5v14" stroke-width="3"/>';
+    icons.resume = '<path d="M7 4v16l12-8z"/>';
+    icons.close = '<rect x="5" y="5" width="14" height="14" rx="2"/>';
+    icons.reopen = '<path d="M4 4v6h6M4 10a8 8 0 1 1 1 7"/>';
     const svgIcon = name => `<svg class="icon" viewBox="0 0 24 24" aria-hidden="true">${icons[name] || ''}</svg>`;
     const copyButton = (target, label) => `<button type="button" class="copy-button" data-copy-target="${esc(target)}" data-copy-label="${esc(label)}" aria-label="Copy ${esc(label.toLowerCase())}" title="Copy ${esc(label.toLowerCase())}">${svgIcon('copy')}</button>`;
     const shellArg=value=>"'"+String(value).replaceAll("'","'\"'\"'")+"'";
@@ -2022,7 +2111,7 @@
 
     function setSelectedProject(project) {
       if (state.selectedProject !== project) {
-        state.agentCounts=null; state.resourceCounts=null;
+        state.agentCounts=null; state.resourceCounts=null; foldedGroups.clear();
         // A hidden page might not load again until after a round trip to this project.
         // Invalidate its revision together with the items, including any outstanding request.
         for (const key of ['agents','agentBrowser','threads','locks','global-locks','activity']) {
@@ -2116,21 +2205,21 @@
     });
     function renderStats() {
       const project = state.projects.find(p => p.id === state.selectedProject) || state.project;
-      const total = state.agentCounts?.all ?? project?.agents;
+      const total = state.agentCounts?.all ?? project?.agents ?? null;
       const active = state.agentCounts?.active ?? project?.active;
       const attention = state.agentCounts?.attention;
       const locks = state.resourceCounts?.locks;
       const number = value => value == null ? '—' : fmt(value);
-      const ratio = (count, total) => number(count)+'/'+number(total);
       const metrics = [
-        ['Active agents',ratio(active,total),total == null ? 'Checking project totals' : `${fmt(total)} agents in this project. Active includes working and idle agents.`],
-        ['Needs attention',ratio(attention,total),'Agents paused, crashed, stopping or queued to start, out of all project agents.'],
-        ['Unread messages',number(project?.unread),'Unread messages in threads you belong to.'],
-        ['Project locks held',ratio(locks?.held,locks?.total),locks?.total == null ? 'Checking project locks' : `${fmt(locks.total)} project lock${locks.total===1?'':'s'}. Includes disabled locks.`],
+        ['Active agents',active,total,total == null ? 'Checking project totals' : `${fmt(total)} agents in this project. Active includes working and idle agents.`],
+        ['Needs attention',attention,total,'Agents paused, crashed, stopping or queued to start, out of all project agents.'],
+        ['Unread messages',project?.unread,undefined,'Unread messages in threads you belong to.'],
+        ['Project locks held',locks?.held,locks?.total ?? null,locks?.total == null ? 'Checking project locks' : `${fmt(locks.total)} project lock${locks.total===1?'':'s'}. Includes disabled locks.`],
       ];
       const root = $('#workspace-stats');
       if (!root.children.length) {
-        root.innerHTML = metrics.map(([label],index)=>`<details class="stat${index===1?' attention':''}"><summary><span class="stat-label">${label}</span><span class="stat-value"></span></summary><div class="stat-note"></div></details>`).join('');
+        const symbols = ['agents','warning','chat','lock'];
+        root.innerHTML = metrics.map(([label],index)=>`<details class="stat${index===1?' attention':''}"><summary>${svgIcon(symbols[index])}<span class="stat-label">${label}</span><span class="stat-value"></span></summary><div class="stat-note"></div></details>`).join('');
         for (const stat of root.children) {
           stat.addEventListener('pointerenter',event=>{
             if (event.pointerType==='mouse' && !pinnedStat && !hasSelectedText(root)) showStat(stat);
@@ -2145,8 +2234,10 @@
           });
         }
       }
-      metrics.forEach(([,value,note],index)=>{
-        setText($('.stat-value',root.children[index]),value);
+      metrics.forEach(([,count,denominator,note],index)=>{
+        root.children[index].classList.toggle('has-value', count > 0);
+        const suffix = denominator === undefined ? '' : `<span class="stat-total">/${esc(number(denominator))}</span>`;
+        setHTML($('.stat-value',root.children[index]),esc(number(count))+suffix);
         setText($('.stat-note',root.children[index]),note);
       });
     }
@@ -2523,9 +2614,23 @@
       const toggle = $('#toggle-agents'), label = collapsed ? 'Expand' : 'Collapse';
       toggle.setAttribute('aria-expanded',String(!collapsed));
       toggle.setAttribute('aria-label', label+' agents');
-      setText(toggle,label);
+      toggle.title = label+' agents';
+      $('#row-details').hidden = collapsed;
       if (collapsed) stopLoadingAgents();
     }
+    const foldedGroups = new Set();
+    let foldedScope;
+    $('#row-details').addEventListener('click', event => {
+      const expanded = $('#agents').classList.toggle('expanded-rows');
+      event.currentTarget.setAttribute('aria-pressed',String(expanded));
+    });
+    $('#agents').addEventListener('click', event => {
+      const heading = event.target.closest('[data-agent-group]');
+      if (!heading || heading.disabled) return;
+      const group = heading.dataset.agentGroup;
+      if (!foldedGroups.delete(group)) foldedGroups.add(group);
+      renderAgents();
+    });
     $('#toggle-agents').addEventListener('click', () => {
       setAgentsCollapsed(!$('#agent-panel-body').hidden);
       renderAgents();
@@ -2550,10 +2655,18 @@
         return;
       }
       const root = $('#agents');
-      const page = state.pages.agentBrowser?.scope === collectionPath('agentBrowser') ? state.pages.agentBrowser : null;
+      const scope = collectionPath('agentBrowser');
+      if (scope !== foldedScope) {
+        foldedGroups.clear();
+        foldedScope = scope;
+      }
+      const page = state.pages.agentBrowser?.scope === scope ? state.pages.agentBrowser : null;
       const parsed = currentAgentQuery(), invalid = !!parsed?.error;
       const agents = page ? state.agentBrowser : [], ready = !!page?.revision && !!parsed?.value;
-      setText($('#agent-count'), invalid ? 'Query needs correction' : ready ? `Showing ${fmt(agents.length)} of ${fmt(page.total)} matches · ${fmt(page.project_total)} total` : 'Loading agents…');
+      const complete = ready && !state.agentSearch && state.agentFilter === 'all' && agents.length === page.project_total;
+      $('#agent-count').classList.toggle('simple-count', complete);
+      setText($('#agent-count'), invalid ? 'Query needs correction' : !ready ? 'Loading agents…' : complete ? fmt(page.project_total)
+        : `Showing ${fmt(agents.length)} of ${fmt(page.total)} matches · ${fmt(page.project_total)} total`);
       $('#agent-count').title = page?.retrying ? 'Keeping the last consistent snapshot while this collection changes. Retrying automatically.' : page?.error ? `Last available results. ${page.error}` : '';
       $('#agent-query-error').hidden = !invalid; setText($('#agent-query-error'), parsed?.error || '');
       $('#agent-search').setAttribute('aria-invalid', String(invalid)); $('#agent-search').setAttribute('aria-describedby','agent-query-error');
@@ -2569,6 +2682,9 @@
       const picker = $('#compact-agent-view');
       if (picker.value !== state.agentFilter) picker.value = state.agentFilter;
       const categoryLabel = categoryOptions.get(state.agentFilter).label;
+      const byState = $('#agent-states');
+      const stateSelected = !!byState.querySelector('[aria-pressed=true]');
+      setText($('summary',byState),stateSelected ? categoryLabel : 'By state');
       const category = state.agentFilter === 'all' ? '' : `<button type="button" class="small" data-clear-agent-filter="category" aria-label="Remove ${categoryLabel} filter">${categoryLabel} ×</button>`;
       const clauses = parsed?.value?.clauses || [];
       const hash = clauses.length === 1 && !clauses[0].field && /^#(\d+)$/.exec(clauses[0].values[0]);
@@ -2586,11 +2702,21 @@
       if (!page.project_total) { setHTML(root, emptyState('agents', 'No agents yet', state.project ? 'Launch your first agent with a task. Its progress and status will appear here.' : 'Add a project folder, then launch an agent to start working.')); return; }
       if (!agents.length) { setHTML(root, emptyState('search', 'No agents match', 'Try a different query or clear filters.')); return; }
       const groups = new Map();
-      agents.forEach(a => { const key = a.group || 'Ungrouped'; if (!groups.has(key)) groups.set(key, []); groups.get(key).push(a); });
-      const entries=[];
-      for (const [group, agents] of groups) {
-        entries.push([`group:${state.selectedProject}:${group}`,`<div class="group-title" data-agent-group="${esc(group)}">${esc(group)}</div>`]);
-        for (const agent of agents) entries.push([`agent:${localKey(agent.id)}`,agentRow(agent)]);
+      for (const agent of agents) {
+        const group = agent.group || '';
+        if (!groups.has(group)) groups.set(group, []);
+        groups.get(group).push(agent);
+      }
+      const entries = [];
+      for (const [group, members] of groups) {
+        const open = !foldedGroups.has(group);
+        const count = fmt(members.length);
+        const name = group || (groups.has('Ungrouped') ? 'No group' : 'Ungrouped');
+        entries.push([`group:${state.selectedProject}:${group}`,
+          `<button type="button" class="group-title" data-agent-group="${esc(group)}" aria-expanded="${open}">
+            ${svgIcon('chevron')}<span>${esc(name)}</span><span class="group-count" title="Loaded agents in this group">${count}</span>
+          </button>`]);
+        if (open) for (const agent of members) entries.push([`agent:${localKey(agent.id)}`,agentRow(agent)]);
       }
       keepReading(root,()=>syncViews(root,entries));
       updateWaitTimers();
@@ -2674,24 +2800,33 @@
       const waiting = a.waiting ? `<div data-part="waiting" class="meta agent-wait">${waitingDescription(a)}</div>` : a.is_waiting ? '<div data-part="waiting" class="meta agent-wait">Waiting for notifications · See Details for the watch and timeout.</div>' : '';
       const pending = agentTransitions.has(localKey(a.id,a.project));
       const disabled = a.stopping || pending ? ' disabled' : '';
-      const startDisabled = state.startupHold?.project_held ? ' disabled title="Allow starts in this project first."' : disabled;
+      const held = !!state.startupHold?.project_held;
+      const startDisabled = held ? ' disabled title="Allow starts in this project first."' : disabled;
       if (a.truncated) return `<div class="agent" data-agent="${a.id}"><div class="agent-name">Agent #${a.id}</div>${stopping}${waiting}${diagnostics}<div class="meta">Details exceed the preview budget.${replacement}</div>${a.token_usage_state ? agentTokenSummary(a) : ''}<div class="agent-buttons"><button class="small" data-action="details" data-id="${a.id}">Details</button></div></div>`;
       const task = a.task_preview ?? a.task, problemText = a.problem_preview ?? a.problem;
       const unavailable = a.model_unavailable || /model.*(not supported|not available|not found)|not supported.*account/i.test(problemText || '');
+      const action = (kind, title, label) => {
+        const full = starting ? `${label} replacement` : label;
+        const blocked = held && (kind === 'resume' || kind === 'reopen');
+        const attributes = blocked ? startDisabled : `title="${full} · ${title}"${disabled}`;
+        return `<button class="small quick-action${kind==='close'?' danger':''}" data-action="${kind}" data-id="${a.id}" ${attributes}>${svgIcon(kind)}<span class="action-label">${full}</span></button>`;
+      };
       const buttons = ['working', 'idle', 'done'].includes(a.state)
-        ? `<button class="small" data-action="pause" data-id="${a.id}" title="Stop processes, then release every held lock"${disabled}>${starting ? 'Pause replacement' : 'Pause'}</button>`
-        : ['paused', 'crashed'].includes(a.state) ? `<button class="small" data-action="resume" data-id="${a.id}"${startDisabled}>${starting ? 'Resume replacement' : a.state === 'crashed' || unavailable ? 'Retry same model' : 'Resume'}</button>${!starting && (a.state === 'crashed' || unavailable) ? `<button class="small" data-action="another-model" data-id="${a.id}"${startDisabled}>Launch another model…</button>` : ''}`
-        : a.state === 'closed' ? `<button class="small" data-action="reopen" data-id="${a.id}"${startDisabled}>${starting ? 'Reopen replacement' : 'Reopen'}</button>` : '';
+        ? action('pause','Stop processes, then release every held lock','Pause')
+        : ['paused','crashed'].includes(a.state) ? !starting && (a.state === 'crashed' || unavailable)
+          ? `<button class="small" data-action="resume" data-id="${a.id}"${startDisabled}>Retry same model</button><button class="small" data-action="another-model" data-id="${a.id}"${startDisabled}>Launch another model…</button>`
+          : action('resume','Allow work to continue','Resume')
+        : a.state === 'closed' ? action('reopen','Allow new turns','Reopen') : '';
       const hold = a.state === 'paused' && a.pause_reason === 'limit'
         ? `<button class="small" data-action="keep-paused" data-id="${a.id}" title="Keep paused after usage recovers"${pending ? ' disabled' : ''}>Keep paused</button>` : '';
-      const close = !['closed','replaced'].includes(a.state) ? `<button class="small danger" data-action="close" data-id="${a.id}"${disabled}>${starting ? 'Close replacement' : 'Close'}</button>` : '';
+      const close = !['closed','replaced'].includes(a.state) ? action('close','Stop work until reopened','Close') : '';
       const queued = !starting && a.wake_queued_at ? `<span class="pill waiting" title="${esc(a.wake_reason || '')}">wake queued since ${esc(new Date(a.wake_queued_at * 1000).toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'}))}</span>` : '';
       const waitReason = !starting && a.wake_reason ? `<div class="meta wait-reason">${esc(a.wake_reason)}</div>` : '';
       const problem = a.has_problem || problemText ? `<div data-part="problem" class="problem">${a.state === 'replaced' ? 'Previous crash' : unavailable ? 'Model unavailable' : a.pause_reason === 'limit' ? 'Usage limit' : a.state === 'crashed' ? 'Crashed' : 'Problem'}: ${esc(problemText || 'See Details')}</div>` : '';
       const recovery = !starting && a.pause_reason === 'limit' ? `<div class="meta wait-reason">${state.startupHold?.project_held ? 'Startup hold is active in this project.' : state.settings?.auto_resume ? 'Auto-resume is on: waiting for confirmed usage and an active slot.' : 'Auto-resume is off: resume manually when ready.'}</div>` : '';
       return `<div class="agent" data-agent="${a.id}">
-        <div data-part="identity"><div class="agent-name"><span>${esc(a.name)}</span><span class="pill ${starting && a.state === 'done' ? 'waiting' : esc(a.state)}">${starting && a.state === 'done' ? 'queued' : esc(agentStateLabel(a))}</span>${queued}</div><div class="meta">#${a.id} · ${esc(a.harness)} / ${esc(a.model)} / ${esc(a.effort)}</div></div>
-        <div data-part="body"><div data-part="task" class="meta agent-task" title="${esc(`${a.status ? 'Status' : 'Task'}: ${a.status || task}`)}"><span class="agent-task-label">${a.status ? 'Status' : 'Task'}: </span>${esc(a.status || task)}</div><div data-part="notices">${stopping}${waiting}${diagnostics}${replacement}${problem}${recovery}${waitReason}</div><div data-part="context" class="meta">context ${tokenCount(a.context)} · ${fmt(a.turns)} turns</div>${agentTokenSummary(a)}<div data-part="launch" class="meta">launched by ${who(a.launched_by)} at ${when(a.launched_at)}</div></div>
+        <div data-part="identity"><div class="agent-name"><span>${esc(a.name)}</span><span class="pill ${starting && a.state === 'done' ? 'waiting' : esc(a.state)}">${starting && a.state === 'done' ? 'queued' : esc(agentStateLabel(a))}</span>${queued}</div><div class="meta"><span class="agent-id">#${a.id}</span> · ${esc(a.harness)} / ${esc(a.model)} / ${esc(a.effort)}</div></div>
+        <div data-part="body"><div data-part="task" class="meta agent-task" title="${esc(`${a.status ? 'Status' : 'Task'}: ${a.status || task}`)}"><span class="agent-task-label">${a.status ? 'Status' : 'Task'}: </span>${esc(a.status || task)}</div><div data-part="notices">${stopping}${waiting}${diagnostics}${replacement}${problem}${recovery}${waitReason}</div><div class="agent-usage" data-part="usage"><div data-part="context" class="meta">context ${tokenCount(a.context)} · ${fmt(a.turns)} ${a.turns===1?'turn':'turns'}</div>${agentTokenSummary(a)}</div><div data-part="launch" class="meta">launched by ${who(a.launched_by)} at ${when(a.launched_at)}</div></div>
         <div data-part="buttons" class="agent-buttons"><button class="small" data-action="details" data-id="${a.id}">Details</button>${buttons}${hold}${close}</div>
       </div>`;
     }
@@ -5322,7 +5457,12 @@
         (selected || $('#thread-search')).focus({preventScroll:true}); return;
       }
       const agentFilter = event.target.closest('[data-agent-filter]');
-      if (agentFilter) { await selectAgentCategory(agentFilter.dataset.agentFilter); return; }
+      if (agentFilter) {
+        const disclosure = $('#agent-states');
+        disclosure.open = false;
+        if (disclosure.contains(agentFilter)) $('summary',disclosure).focus({preventScroll:true});
+        await selectAgentCategory(agentFilter.dataset.agentFilter); return;
+      }
       const exactAgent = event.target.closest('[data-exact-agent-id]');
       if (exactAgent) {
         if (Number(exactAgent.dataset.agentQuery) !== currentAgentQuery()?.id) return;
@@ -6286,9 +6426,9 @@
       }
     });
     const agentViews = [
-      ['Agent views', '.agent-toolbar > .filter-actions', [['all','All'],['active','Active'],['attention','Needs attention'],['finished','Finished']]],
-      ['Agent states', '.state-shortcuts > .filter-actions', [['working','Working'],['idle','Idle'],['paused','Paused'],['crashed','Crashed']]],
-      ['Finished states', '.state-shortcuts details .filter-actions', [['done','Done'],['closed','Closed'],['replaced','Replaced']]],
+      ['Agent views', '.state-shortcuts > .filter-actions', [['all','All'],['active','Active'],['attention','Needs attention'],['finished','Finished']]],
+      ['Agent states', '#agent-states .filter-actions', [['working','Working'],['idle','Idle'],['paused','Paused'],['crashed','Crashed']]],
+      ['Finished states', '#agent-states .filter-actions', [['done','Done'],['closed','Closed'],['replaced','Replaced']]],
     ];
     const categoryOptions = new Map();
     for (const [group, selector, categories] of agentViews) {
