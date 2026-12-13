@@ -171,6 +171,9 @@ fn db_at(path: &Path, writable: bool) -> io::Result<Connection> {
     db.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA foreign_keys=ON")
         .map_err(invalid)?;
     if writable {
+        if !db.table_exists(None, "sessions").map_err(invalid)? {
+            db.execute_batch("PRAGMA page_size=2048").map_err(invalid)?;
+        }
         // Returning freed pages at commit also bounds the on-disk and exported
         // backup when a provider truncates a transcript or removes sidecars.
         db.execute_batch("PRAGMA auto_vacuum=FULL")
@@ -823,6 +826,43 @@ mod tests {
     }
 
     #[test]
+    fn new_native_uses_small_pages_and_existing_pages_recover() {
+        let fresh = Fixture::new("codex");
+        fs::write(fresh.provider_home.join(&fresh.main), b"fresh transcript").unwrap();
+        fresh.capture(true).unwrap();
+        let db = db_at(&path(&fresh.home, 1), false).unwrap();
+        assert_eq!(
+            db.query_row("PRAGMA page_size", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            2048
+        );
+        assert_eq!(
+            fs::read(fresh.extract("fresh").join(&fresh.main)).unwrap(),
+            b"fresh transcript"
+        );
+
+        let old = Fixture::new("codex");
+        let store = path(&old.home, 1);
+        let db = Connection::open(&store).unwrap();
+        db.execute_batch("PRAGMA page_size=4096").unwrap();
+        db.execute_batch(SCHEMA).unwrap();
+        drop(db);
+        fs::write(old.provider_home.join(&old.main), b"old transcript").unwrap();
+        old.capture(true).unwrap();
+        let db = db_at(&store, false).unwrap();
+        assert_eq!(
+            db.query_row("PRAGMA page_size", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            4096
+        );
+        validate_snapshot(&store).unwrap();
+        assert_eq!(
+            fs::read(old.extract("old").join(&old.main)).unwrap(),
+            b"old transcript"
+        );
+    }
+
+    #[test]
     fn capture_preserves_artifacts_and_previous_snapshot_on_missing_or_unsafe_sources() {
         let f = Fixture::new("claude");
         let main = f.provider_home.join(&f.main);
@@ -994,6 +1034,51 @@ mod tests {
             fs::read(f.extract("recovered").join(f.main)).unwrap(),
             b"conversation"
         );
+    }
+
+    #[test]
+    #[ignore = "synthetic native database page size comparison"]
+    fn benchmark_native_page_sizes() {
+        for size in [1024, CHUNK * 4] {
+            for page_size in [1024, 2048, 4096] {
+                let f = Fixture::new("codex");
+                let store = path(&f.home, 1);
+                let db = Connection::open(&store).unwrap();
+                db.execute_batch(&format!(
+                    "PRAGMA page_size={page_size}; PRAGMA auto_vacuum=FULL"
+                ))
+                .unwrap();
+                db.execute_batch(SCHEMA).unwrap();
+                drop(db);
+                let mut data = vec![b'x'; size];
+                if size > CHUNK {
+                    let mut state = 0x1234_5678u32;
+                    for byte in &mut data {
+                        state ^= state << 13;
+                        state ^= state >> 17;
+                        state ^= state << 5;
+                        *byte = state as u8;
+                    }
+                }
+                fs::write(f.provider_home.join(&f.main), &data).unwrap();
+                let start = std::time::Instant::now();
+                f.capture(true).unwrap();
+                let capture = start.elapsed();
+                validate_snapshot(&store).unwrap();
+                let start = std::time::Instant::now();
+                assert_eq!(
+                    fs::read(f.extract("recovered").join(&f.main)).unwrap(),
+                    data
+                );
+                let recovery = start.elapsed();
+                let meta = fs::metadata(store).unwrap();
+                eprintln!(
+                    "native {size} source bytes, page {page_size}: file {} allocated {}, capture {capture:?}, recovery {recovery:?}",
+                    meta.len(),
+                    meta.blocks() * 512
+                );
+            }
+        }
     }
 
     #[test]

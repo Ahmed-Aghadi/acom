@@ -37,6 +37,117 @@ impl Drop for Fixture {
     }
 }
 #[test]
+fn finish_retries_transient_failures_and_releases_writer_after_final_error() {
+    let mut calls = 0;
+    retry_flush(|| {
+        calls += 1;
+        if calls < 3 {
+            Err(fail("transient commit failure"))
+        } else {
+            Ok(())
+        }
+    })
+    .unwrap();
+    assert_eq!(calls, 3);
+
+    let f = Fixture::new();
+    f.write(
+        CODEX,
+        1,
+        r#"{"type":"item.completed","item":{"type":"agent_message","text":"durable reply"}}"#,
+    );
+    let writer = f.capture.writers.lock().unwrap().get(&1).unwrap().clone();
+    writer
+        .lock()
+        .unwrap()
+        .db
+        .execute_batch("PRAGMA query_only=ON")
+        .unwrap();
+    let released = Arc::downgrade(&writer);
+    drop(writer);
+    assert!(f.capture.finish(1).is_err());
+    assert!(!f.capture.writers.lock().unwrap().contains_key(&1));
+    assert!(released.upgrade().is_none());
+    fs::rename(f.path(), f.home.join("logs/old.activity")).unwrap();
+    f.write(CODEX, 2, "new session output");
+    f.capture.finish(1).unwrap();
+    let mut output = Vec::new();
+    export_stdout(&f.path(), &mut output).unwrap();
+    assert_eq!(output, b"new session output\n");
+    validate_snapshot(&f.path()).unwrap();
+}
+#[test]
+fn finishing_one_writer_does_not_block_other_agent_capture() {
+    let f = Fixture::new();
+    f.write(CODEX, 1, "first agent output");
+    let writer = f.capture.writers.lock().unwrap().get(&1).unwrap().clone();
+    let guard = writer.lock().unwrap();
+    std::thread::scope(|scope| {
+        let capture = &f.capture;
+        let home = &f.home;
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let finishing = scope.spawn(move || {
+            started_tx.send(()).unwrap();
+            capture.finish(1)
+        });
+        started_rx.recv().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let (captured_tx, captured_rx) = std::sync::mpsc::channel();
+        let capturing = scope.spawn(move || {
+            captured_tx
+                .send(capture.write(home, 2, CODEX, b"other agent output", 2))
+                .unwrap();
+        });
+        let progressed = captured_rx.recv_timeout(std::time::Duration::from_secs(1));
+        drop(guard);
+        finishing.join().unwrap().unwrap();
+        capturing.join().unwrap();
+        assert!(progressed.unwrap().is_ok());
+    });
+    f.capture.finish(2).unwrap();
+    let mut output = Vec::new();
+    export_stdout(&path(&f.home, 2), &mut output).unwrap();
+    assert_eq!(output, b"other agent output\n");
+}
+#[test]
+fn new_activity_uses_small_pages_and_existing_pages_remain_readable() {
+    let fresh = Fixture::new();
+    fresh.write(
+        CODEX,
+        1,
+        r#"{"type":"item.completed","item":{"type":"agent_message","text":"fresh"}}"#,
+    );
+    fresh.capture.finish(1).unwrap();
+    let db = Connection::open(fresh.path()).unwrap();
+    assert_eq!(
+        db.query_row("PRAGMA page_size", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        2048
+    );
+    validate_snapshot(&fresh.path()).unwrap();
+
+    let old = Fixture::new();
+    let db = Connection::open(old.path()).unwrap();
+    db.execute_batch("PRAGMA page_size=4096").unwrap();
+    db.execute_batch(SCHEMA).unwrap();
+    drop(db);
+    old.write(
+        CODEX,
+        1,
+        r#"{"type":"item.completed","item":{"type":"agent_message","text":"old"}}"#,
+    );
+    old.capture.finish(1).unwrap();
+    let db = Connection::open(old.path()).unwrap();
+    assert_eq!(
+        db.query_row("PRAGMA page_size", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        4096
+    );
+    validate_snapshot(&old.path()).unwrap();
+    let page = old.page(None, None, 2, 2048);
+    assert_eq!(page["items"][0]["title"], "old");
+}
+#[test]
 fn captures_raw_bytes_once_and_reclassifies_even_unrecognized_records() {
     let f = Fixture::new();
     f.write(START, 1, "1");
@@ -355,6 +466,35 @@ fn benchmark_stream_capture_and_late_page() {
         fs::metadata(f.path()).unwrap().len(),
         clock.elapsed()
     );
+}
+
+#[test]
+#[ignore = "synthetic activity database page size comparison"]
+fn benchmark_activity_page_sizes() {
+    use std::os::unix::fs::MetadataExt;
+    for records in [1, 128] {
+        for page_size in [1024, 2048, 4096] {
+            let f = Fixture::new();
+            let db = Connection::open(f.path()).unwrap();
+            db.execute_batch(&format!("PRAGMA page_size={page_size}"))
+                .unwrap();
+            db.execute_batch(SCHEMA).unwrap();
+            drop(db);
+            let start = std::time::Instant::now();
+            for i in 0..records {
+                f.event(CODEX, i, json!({"type":"item.completed","item":{"id":i.to_string(),"type":"agent_message","text":format!("Synthetic reply {i}: {}", "some repeated text ".repeat(15))}}));
+            }
+            f.capture.finish(1).unwrap();
+            let capture = start.elapsed();
+            validate_snapshot(&f.path()).unwrap();
+            let meta = fs::metadata(f.path()).unwrap();
+            eprintln!(
+                "activity {records} records, page {page_size}: file {} allocated {}, capture {capture:?}",
+                meta.len(),
+                meta.blocks() * 512
+            );
+        }
+    }
 }
 
 #[test]

@@ -190,10 +190,20 @@ impl Capture {
     pub fn finish(&self, id: i64) -> R<()> {
         let writer = self.writers.lock().unwrap().remove(&id);
         if let Some(writer) = writer {
-            writer.lock().unwrap().flush()?;
+            let mut writer = writer.lock().unwrap();
+            retry_flush(|| writer.flush())?;
         }
         Ok(())
     }
+}
+fn retry_flush(mut flush: impl FnMut() -> R<()>) -> R<()> {
+    for _ in 0..2 {
+        match flush() {
+            Ok(()) => return Ok(()),
+            Err(_) => std::thread::sleep(std::time::Duration::from_millis(100)),
+        }
+    }
+    flush()
 }
 pub const CLAUDE: u8 = b'C';
 pub const CODEX: u8 = b'X';
@@ -235,6 +245,7 @@ impl Writer {
         db.busy_timeout(std::time::Duration::from_secs(3))?;
         db.execute_batch("PRAGMA trusted_schema=OFF;PRAGMA foreign_keys=ON")?;
         if !db.table_exists(None, "frames")? {
+            db.execute_batch("PRAGMA page_size=2048")?;
             let tx = db.unchecked_transaction()?;
             tx.execute_batch(SCHEMA)?;
             tx.commit()?;
