@@ -9,6 +9,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
@@ -441,9 +442,26 @@ pub(crate) struct PreparedTurn {
     model: String,
     effort: String,
     session: Option<String>,
-    side_file: Option<(PathBuf, u64)>,
+    side_file: Option<SideFileStart>,
     turns: i64,
     err_from: u64,
+}
+
+struct SideFileStart {
+    path: PathBuf,
+    pos: u64,
+    identity: Option<(u64, u64)>,
+}
+
+impl SideFileStart {
+    fn new(path: PathBuf, pos: Option<u64>) -> Self {
+        let metadata = std::fs::metadata(&path).ok();
+        Self {
+            path,
+            pos: pos.unwrap_or_else(|| metadata.as_ref().map_or(0, |m| m.len())),
+            identity: metadata.map(|m| (m.dev(), m.ino())),
+        }
+    }
 }
 
 impl Drop for PreparedTurn {
@@ -613,10 +631,7 @@ pub(crate) fn prepare_turn(
         a.session
             .as_deref()
             .and_then(|s| harness::side_file(&a.harness, s))
-            .map(|p| {
-                let pos = std::fs::metadata(&p).map_or(0, |m| m.len());
-                (p, pos)
-            })
+            .map(|p| SideFileStart::new(p, None))
     } else {
         None
     };
@@ -951,11 +966,14 @@ fn follow_side_file(
     id: i64,
     harness: &str,
     mut session: Option<String>,
-    initial: Option<(PathBuf, u64)>,
+    initial: Option<SideFileStart>,
     done: &AtomicBool,
     events: &std::sync::Mutex<()>,
 ) {
-    let (mut path, mut pos) = initial.map_or((None, 0), |(p, pos)| (Some(p), pos));
+    let (mut path, mut pos, mut identity) = initial.map_or((None, 0, None), |start| {
+        (Some(start.path), start.pos, start.identity)
+    });
+    let mut file_was_missing = false;
     let mut partial = Vec::new();
     let mut backup_at = None;
     let mut backup_report = BackupReport::default();
@@ -994,6 +1012,8 @@ fn follow_side_file(
             session = current;
             path = None;
             pos = 0;
+            identity = None;
+            file_was_missing = false;
             partial.clear();
             backup_at = None;
             backup_report.reset();
@@ -1005,29 +1025,22 @@ fn follow_side_file(
         }
         if let Some(p) = &path
             && let Ok(mut f) = File::open(p)
-            && f.seek(SeekFrom::Start(pos)).is_ok()
+            && let Ok(metadata) = f.metadata()
         {
-            let mut reader = BufReader::new(f);
-            while native_line_ready(&mut reader, &mut partial, &mut pos, finished) {
-                let applied = match session.as_deref() {
-                    Some(session) => apply_side_line(
-                        app,
-                        id,
-                        harness,
-                        session,
-                        String::from_utf8_lossy(&partial).trim_end(),
-                        events,
-                    ),
-                    None => Ok(false),
-                };
-                match applied {
-                    Ok(true) => {
-                        partial.clear();
-                    }
-                    Ok(false) => {
-                        partial.clear();
-                        continue 'follow;
-                    }
+            let current_identity = (metadata.dev(), metadata.ino());
+            let changed = file_was_missing
+                || identity.is_some_and(|old| old != current_identity)
+                || metadata.len() < pos;
+            if changed {
+                // The new bytes may include old observations. Start at its end and
+                // retain only subsequent appends; a warning records the gap.
+                let old_pos = pos;
+                pos = metadata.len();
+                partial.clear();
+                let _events = events.lock().unwrap_or_else(|e| e.into_inner());
+                match current_session(app, id) {
+                    Ok(current) if current == session => {}
+                    Ok(_) => continue 'follow,
                     Err(error) => {
                         app.issue(crate::issues::NATIVE_READ, Some(id))
                             .turn(turn)
@@ -1036,6 +1049,7 @@ fn follow_side_file(
                             id,
                             format_args!("couldn't check native session: {}", error.1),
                         );
+                        drop(_events);
                         if finished {
                             return;
                         }
@@ -1043,7 +1057,60 @@ fn follow_side_file(
                         continue 'follow;
                     }
                 }
+                let message = format!(
+                    "Native transcript changed at offset {old_pos}; skipped {} existing bytes in file {}:{} to avoid replay; usage and diagnostics may be incomplete",
+                    pos, current_identity.0, current_identity.1
+                );
+                let warning = serde_json::json!({"type":"event_msg","payload":{"type":"error","message":message}});
+                capture(
+                    app,
+                    id,
+                    activity::SIDE,
+                    warning.to_string(),
+                    crate::app::now(),
+                );
+                app.report_agent_error(id, format_args!("{message}"));
             }
+            identity = Some(current_identity);
+            file_was_missing = false;
+            if f.seek(SeekFrom::Start(pos)).is_ok() {
+                let mut reader = BufReader::new(f);
+                while native_line_ready(&mut reader, &mut partial, &mut pos, finished) {
+                    let applied = match session.as_deref() {
+                        Some(session) => apply_side_line(
+                            app,
+                            id,
+                            harness,
+                            session,
+                            String::from_utf8_lossy(&partial).trim_end(),
+                            events,
+                        ),
+                        None => Ok(false),
+                    };
+                    match applied {
+                        Ok(true) => {
+                            partial.clear();
+                        }
+                        Ok(false) => {
+                            partial.clear();
+                            continue 'follow;
+                        }
+                        Err(error) => {
+                            app.report_agent_error(
+                                id,
+                                format_args!("couldn't check native session: {}", error.1),
+                            );
+                            if finished {
+                                return;
+                            }
+                            thread::sleep(Duration::from_secs(1));
+                            continue 'follow;
+                        }
+                    }
+                }
+            }
+        } else if path.is_some() {
+            file_was_missing |= identity.is_some();
         }
         if let (Some(session), Some(project)) = (session.as_deref(), project_path.as_deref())
             && (finished
@@ -1252,6 +1319,179 @@ mod tests {
         assert_eq!((&line[..], pos), (&b"final"[..], 19));
         line.clear();
         assert!(!native_line_ready(&mut tail, &mut line, &mut pos, true));
+    }
+
+    #[test]
+    fn native_follower_skips_rewritten_prefixes_and_resumes_new_appends() {
+        const FIXTURE: &str = "ACOM_NATIVE_VERSION_TEST_DIR";
+        let Some(home) = std::env::var_os(FIXTURE).map(PathBuf::from) else {
+            let home =
+                std::env::temp_dir().join(format!("acom-native-version-{}", harness::new_uuid()));
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "run::tests::native_follower_skips_rewritten_prefixes_and_resumes_new_appends",
+                    "--nocapture",
+                ])
+                .env(FIXTURE, &home)
+                .env("CODEX_HOME", home.join("codex"))
+                .env("ACOM_HOME", home.join("state"))
+                .output()
+                .unwrap();
+            let _ = std::fs::remove_dir_all(home);
+            assert!(
+                output.status.success(),
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        };
+        let sessions = home.join("codex/sessions/2026/01/01");
+        std::fs::create_dir_all(&sessions).unwrap();
+        let native = sessions.join("rollout-synthetic-version.jsonl");
+        let usage = |input| {
+            serde_json::json!({"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":input,"cached_input_tokens":0,"cache_write_input_tokens":0,"output_tokens":0}}}}).to_string()
+        };
+        let prefix = format!("{}\n", usage(10));
+        std::fs::write(
+            &native,
+            format!("{prefix}{{\"incomplete\":{}", " ".repeat(400)),
+        )
+        .unwrap();
+        let app = test_app(0);
+        std::fs::create_dir_all(app.home.join("logs")).unwrap();
+        app.set_session(1, "synthetic-version").unwrap();
+        app.record_tokens(
+            1,
+            crate::harness::TokenUsage {
+                source: crate::harness::TokenSource::CodexSession { finalized: false },
+                counts: [Some(10), Some(0), Some(0), Some(0)],
+                total: Some(10),
+            },
+        )
+        .unwrap();
+        let done = Arc::new(AtomicBool::new(false));
+        let events = Arc::new(Mutex::new(()));
+        let follower = {
+            let (app, done, events, native) =
+                (app.clone(), done.clone(), events.clone(), native.clone());
+            thread::spawn(move || {
+                follow_side_file(
+                    &app,
+                    1,
+                    "codex",
+                    Some("synthetic-version".into()),
+                    Some(SideFileStart::new(native, Some(prefix.len() as u64))),
+                    &done,
+                    &events,
+                )
+            })
+        };
+        let warnings = || {
+            app.activity.flush(1).unwrap();
+            activity::page(
+                &activity::path(&app.home, 1),
+                None,
+                None,
+                20,
+                16000,
+                true,
+                None,
+            )
+            .unwrap()["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|row| {
+                    row["title"]
+                        .as_str()
+                        .unwrap_or("")
+                        .contains("Native transcript changed")
+                })
+                .count()
+        };
+        let wait = |check: &dyn Fn() -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(4);
+            while Instant::now() < deadline {
+                if check() {
+                    return true;
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+            false
+        };
+        // Let the follower collect the old unfinished line before it is shortened.
+        thread::sleep(Duration::from_millis(1100));
+        std::fs::write(&native, format!("{}\n", usage(500))).unwrap();
+        let shortened = wait(&|| warnings() == 1);
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&native)
+            .unwrap()
+            .write_all(format!("{}\n", usage(12)).as_bytes())
+            .unwrap();
+        let resumed = wait(&|| app.agent_view_for(1, None).unwrap()["fresh_in"] == 12);
+        let replacement = native.with_extension("replacement");
+        std::fs::write(&replacement, format!("{}\n", usage(700))).unwrap();
+        std::fs::rename(&replacement, &native).unwrap();
+        let replaced = wait(&|| warnings() == 2);
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&native)
+            .unwrap()
+            .write_all(format!("{}\n", usage(13)).as_bytes())
+            .unwrap();
+        let resumed_after_replace =
+            wait(&|| app.agent_view_for(1, None).unwrap()["fresh_in"] == 13);
+        done.store(true, Ordering::SeqCst);
+        follower.join().unwrap();
+        // A resumed turn can replace the file before its follower thread starts.
+        let start = SideFileStart::new(native.clone(), None);
+        std::fs::write(&replacement, format!("{}\n", usage(900))).unwrap();
+        std::fs::rename(&replacement, &native).unwrap();
+        let done = Arc::new(AtomicBool::new(false));
+        let follower = {
+            let (app, done, events) = (app.clone(), done.clone(), events.clone());
+            thread::spawn(move || {
+                follow_side_file(
+                    &app,
+                    1,
+                    "codex",
+                    Some("synthetic-version".into()),
+                    Some(start),
+                    &done,
+                    &events,
+                )
+            })
+        };
+        let replaced_before_start = wait(&|| warnings() == 3);
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&native)
+            .unwrap()
+            .write_all(format!("{}\n", usage(14)).as_bytes())
+            .unwrap();
+        let resumed_after_prestart_replace =
+            wait(&|| app.agent_view_for(1, None).unwrap()["fresh_in"] == 14);
+        done.store(true, Ordering::SeqCst);
+        follower.join().unwrap();
+        assert!(shortened, "shortening did not produce a visible warning");
+        assert!(resumed, "new append after shortening was not observed");
+        assert!(replaced, "replacement did not produce a separate warning");
+        assert!(
+            resumed_after_replace,
+            "new append after replacement was not observed"
+        );
+        assert!(
+            replaced_before_start,
+            "pre-start replacement was not detected"
+        );
+        assert!(
+            resumed_after_prestart_replace,
+            "new append after pre-start replacement was not observed"
+        );
+        assert!(app.lock().procs[&1].failure.is_none());
     }
 
     #[test]
@@ -1546,7 +1786,7 @@ mod tests {
                     1,
                     "codex",
                     Some("synthetic-native-a".into()),
-                    Some((a, 0)),
+                    Some(SideFileStart::new(a, Some(0))),
                     &done,
                     &events,
                 )

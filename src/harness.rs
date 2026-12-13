@@ -778,10 +778,11 @@ fn codex_events(v: &Value) -> Vec<Event> {
                     | "RateLimitExceeded"
                     | "rateLimitExceeded"
             )
-        ) || lower.contains("usage limit")
-            || lower.contains("rate limit")
-            || lower.contains("quota exceeded")
-            || lower.contains("out of usage credits")
+        ) || (failed
+            && (lower.contains("usage limit")
+                || lower.contains("rate limit")
+                || lower.contains("quota exceeded")
+                || lower.contains("out of usage credits")))
             || (failed
                 && code.is_none()
                 && lower.split('.').next() == Some("your workspace is out of credits"))
@@ -1757,7 +1758,9 @@ mod tests {
         for line in [
             r#"{"type":"error","message":"Temporary transport interruption"}"#,
             r#"{"type":"error","message":"invalid credentials"}"#,
+            r#"{"type":"error","message":"Rate limit reached; retrying request"}"#,
             r#"{"type":"event_msg","payload":{"type":"error","message":"Temporary upstream interruption"}}"#,
+            r#"{"type":"event_msg","payload":{"type":"error","message":"Rate limit reached; retrying request"}}"#,
         ] {
             let events = parse_line("codex", line);
             assert!(
@@ -1765,6 +1768,14 @@ mod tests {
                 "{line}"
             );
         }
+        assert!(matches!(
+            parse_line(
+                "codex",
+                r#"{"type":"turn.failed","error":{"message":"Rate limit reached"}}"#
+            )
+            .as_slice(),
+            [Event::LimitHit(_)]
+        ));
     }
 
     #[test]
