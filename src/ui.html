@@ -472,6 +472,8 @@
     dialog { width: min(640px,calc(100% - 32px)); max-height: 88dvh; overflow: auto; overscroll-behavior: contain; padding: 0; border: 1px solid var(--line); border-radius: 16px; background: var(--panel); color: var(--ink); box-shadow: var(--overlay-shadow); }
     dialog::backdrop { background: #00000070; }
     dialog form { padding: 24px; }
+    #scheduled {margin-top:12px}
+    #scheduled .meta {white-space:normal; overflow-wrap:anywhere}
     #cost-dialog { width:min(880px,calc(100% - 32px)); }
     .cost-inner {padding:24px}
     @media(max-width:700px){.cost-inner {padding:20px}}
@@ -975,8 +977,18 @@
         <label>Model <select name="model" id="launch-model"></select></label>
         <label class="wide" id="launch-custom-row" hidden>Custom model ID <input id="launch-custom-model" name="custom_model" placeholder="Full model ID"><span>Launches this model without changing the allowed list for agents.</span></label>
         <label>Effort <select name="effort" id="launch-effort"></select></label>
+        <label>Start<select id="launch-timing"><option value="now">Now</option><option value="time">At a local time</option><option value="reset">After a confirmed reset</option></select></label>
+        <label class="wide" hidden id="launch-at-row">Earliest start <span id="launch-zone"></span><input type="datetime-local" id="launch-at"></label>
+        <label class="wide" hidden id="launch-window-row">Usage window<input type="text" id="launch-window" placeholder="Window name from account usage"><span>Requires a fresh reading with capacity in the next window for the selected provider.</span></label>
         <label class="wide">Task <textarea name="task" rows="6" required></textarea></label>
       </div>
+      <details id="scheduled"><summary>Scheduled launches</summary>
+        <p class="meta">Starts recheck permissions and limits. Only queued launches can be canceled.</p>
+        <button type="button" id="scheduled-refresh" class="small">Refresh list</button>
+        <p class="meta" role="status" id="scheduled-status"></p>
+        <div id="scheduled-list"></div>
+        <button type="button" hidden id="scheduled-more">Older launches</button>
+      </details>
       <details><summary>Additional launch guidance</summary><label>Instructions for this agent<textarea name="launch_guidance" rows="2"></textarea></label><p class="meta">Saved in this project as a selected-agent launch rule. Permanent replacements inherit the selection.</p></details>
       <details id="launch-permissions"><summary>Delegated controls <span class="meta" id="launch-permission-count">· none</span></summary>
         <p class="meta">Choose which agents or project locks this agent can control at launch. A replacement inherits its predecessor’s grants. Helpers start without them. Project settings → Limits sets the shared crash retry budget.</p>
@@ -1156,7 +1168,7 @@
         <label class="inline-check"><input name="notify" type="checkbox"> Notify immediately, including waking an idle agent</label>
       </div>
     </fieldset>
-    <p id="preferences-status" role="status" class="meta"></p>
+    <p id="agent-preferences-status" role="status" class="meta"></p>
     <div class="actions"><button type="submit" class="primary" disabled>Save changes</button><button type="button" id="preferences-close">Cancel</button></div>
   </form></dialog>
   <dialog id="prompt-preview-dialog" aria-labelledby="prompt-preview-title">
@@ -4655,7 +4667,7 @@
     const setRuleOccasions=occasionPicker($('#rule-occasions'));
     const prefDialog=$('#preferences-dialog'), prefForm=$('#preferences-form'), pref=prefForm.elements;
     const pickPreferenceOccasions=occasionPicker($('#preference-occasions'));
-    const prefSave=$('button[type=submit]',prefForm), prefStatus=$('#preferences-status');
+    const prefSave=$('button[type=submit]',prefForm), prefStatus=$('#agent-preferences-status');
     let prefEdit=null;
     function prefData(){
       const data=new FormData(prefForm);
@@ -5813,7 +5825,47 @@
     };
 
     $('#launch-project-select').addEventListener('change', setLaunchProject);
+    const scheduled=$('#scheduled'),timing=$('#launch-timing');
+    let scheduleRequest=0,schedulePage;
+    function syncTiming(){
+      $('#launch-zone').textContent=Intl.DateTimeFormat().resolvedOptions().timeZone;
+      for(const [id,key] of [['at','time'],['window','reset']]){
+        $('#launch-'+id+'-row').hidden=timing.value!==key;
+        $('#launch-'+id).required=timing.value===key;
+      }
+      $('#launch-form button.primary').textContent=timing.value==='now'?'Launch':'Schedule';
+    }
+    timing.onchange=syncTiming;
+    async function loadScheduled(more=false){
+      const request=++scheduleRequest,project=$('#launch-project-select').value;
+      const status=$('#scheduled-status'),list=$('#scheduled-list'),next=$('#scheduled-more');
+      const previous=more?schedulePage:null;
+      list.replaceChildren();status.textContent='Loading…';next.hidden=true;
+      if(!scheduled.open||!project)return;
+      try{
+        const result=await api(projectPath(query('/launches',{limit:10,...(previous?{before:previous.next_before,through:previous.through,revision:previous.revision}:{})}),project));
+        if(request!==scheduleRequest)return;
+        schedulePage=result;next.hidden=!result.has_more;
+        status.textContent=result.items.length?'Showing '+result.items.length+' of '+result.total:'No scheduled launches.';
+        list.innerHTML=result.items.map(r=>`<div class="bulk-item"><b>#${r.id} · ${esc(r.name||r.model)} · ${esc(r.state)}</b>
+          <p class="meta">${esc([when(r.due),r.provider,r.model,r.effort,r.window,who(r.launcher),r.assigned?'Agent #'+r.assigned:null,r.reason].filter(Boolean).join(' · '))}</p>
+          ${r.state==='queued'?`<button type="button" class="small" data-cancel-launch="${r.id}">Cancel launch #${r.id}</button>`:''}</div>`).join('');
+        for(const button of list.querySelectorAll('button'))button.onclick=async()=>{
+          const id=button.dataset.cancelLaunch;
+          if(request!==scheduleRequest||!confirm('Cancel scheduled launch #'+id+'?'))return;
+          button.disabled=true;
+          try{
+            await api(projectPath('/launches/'+id+'/cancel',project),{method:'POST',body:'{}'});
+            if(request===scheduleRequest)loadScheduled();
+          }catch(error){if(request===scheduleRequest)status.textContent=error.message;}
+        };
+      }catch(error){if(request===scheduleRequest)status.textContent=error.message;}
+    }
+    scheduled.ontoggle=()=>loadScheduled();
+    $('#scheduled-refresh').onclick=()=>loadScheduled();
+    $('#scheduled-more').onclick=()=>loadScheduled(true);
     async function setLaunchProject() {
+      syncTiming();loadScheduled();
       syncLaunchHold();
       const project=$('#launch-project-select').value;
       if(launchPermissions.project!==project) {
@@ -5964,16 +6016,18 @@
           data.model = customModel(data.custom_model);
         }
         delete data.custom_model;
+        if(timing.value==='time')data.not_before=Math.floor(new Date($('#launch-at').value).getTime()/1000);
+        if(timing.value==='reset')data.at_reset=$('#launch-window').value.trim();
         if (!data.launch_guidance.trim()) delete data.launch_guidance;
         const grants=permissionValue(launchPermissions);if(grants.length)data.grants=grants;
         let result;
         try { result = await mutate('/agents', data); }
         catch (error) {
-          if (!submission.current() || !/confirm|hard limit/i.test(error.message) || !confirm(`${error.message}\n\nLaunch anyway?`)) throw error;
+          if (data.not_before||data.at_reset||!submission.current() || !/confirm|hard limit/i.test(error.message) || !confirm(`${error.message}\n\nLaunch anyway?`)) throw error;
           result = await mutate('/agents', {...data, force: true});
         }
-        if (submission.current()) { $('#launch-dialog').close(); form.reset(); Object.assign(launchPermissions,permissionSelection());launchPermissions.generation++;clearContent($('#launch-permission-rules'));renderLaunchPermissions();$('#launch-permissions').open=false;setLaunchChoices(); }
-        toast(result.result_truncated ? 'Agent launched. See the completed-action result below.' : ['Agent launched', ...(result.warnings || [])].join('\n'));
+        if (submission.current()) { $('#launch-dialog').close(); form.reset();syncTiming();scheduled.open=false; Object.assign(launchPermissions,permissionSelection());launchPermissions.generation++;clearContent($('#launch-permission-rules'));renderLaunchPermissions();$('#launch-permissions').open=false;setLaunchChoices(); }
+        toast(result.schedule?'Launch #'+result.schedule+' queued. Review it in Launch → Scheduled launches.':result.result_truncated ? 'Agent launched. See the completed-action result below.' : ['Agent launched', ...(result.warnings || [])].join('\n'));
       } catch (error) { toast(error.message, true); }
       finally { if (button && submission.latest()) button.disabled = false; }
     });

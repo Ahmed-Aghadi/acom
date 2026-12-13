@@ -132,6 +132,8 @@ A lock is a named, single-holder reservation for agreed work/resources. It is **
 
 ## Helpers, configuration and handoffs
 
+For a delayed helper add `--not-before <future Unix second>` or `--at-reset <window>` to an ordinary launch. The latter needs fresh confirmed availability. Stay working or idle for the start. Check `acom launches` or cancel with `acom cancel-launch <ID>`. A queued request has no agent yet.
+
 Launch independent acom peers with `acom launch --task "<task>"`; choose `--harness`, `--model`, `--effort`, `--name` and `--group`, or use project defaults. Harness-native subagent tools are disabled; acom peers are separately tracked agents sharing the project files.
 
 | Intention | Command / consequence |

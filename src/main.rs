@@ -125,6 +125,7 @@ Agent commands (your ID comes from ACOM_ID; they act on your project):
   me                                      Your details, usage and locks
   limits                                  Limits and current usage
   cost [--by project|group|agent|model|turn]   Turn accounting and estimates
+  launches / cancel-launch <ID>          Inspect schedules or cancel a queued launch
   model-notes                             Dated project observations and model weights
   status <text>                           Set your status text
   group <name>                            Put yourself in a group
@@ -143,7 +144,7 @@ Agent commands (your ID comes from ACOM_ID; they act on your project):
          [--state STATE] [--pause-reason manual|limit|restart] [--event-cursor]
                                           Query: AND/OR/NOT, parentheses; spaces AND, field commas OR; quote literals
   agent <ID>                              One agent's details
-  launch --task <text> [--harness h] [--model m] [--effort e] [--name n] [--group g] [--done|--replace] [--ack-crashes]
+  launch --task <text> [--harness h] [--model m] [--effort e] [--name n] [--group g] [--done|--replace] [--ack-crashes] [--not-before UNIX|--at-reset WINDOW]
                                           Launch a helper agent; --done also marks you done,
                                           so you hand over without needing a second slot
                                           --replace queues a terminal cross-provider handoff
@@ -1727,6 +1728,20 @@ enum Cmd {
         /// JSON object with initial guidance and/or wake preferences.
         #[arg(long, conflicts_with = "replace")]
         preferences: Option<String>,
+        /// Queue an ordinary launch for a future Unix second.
+        #[arg(long,conflicts_with_all=["at_reset","done","force","replace","ack_crashes"])]
+        not_before: Option<i64>,
+        /// Queue until a fresh reading confirms capacity after the selected provider window resets.
+        #[arg(long,conflicts_with_all=["done","force","replace","ack_crashes"])]
+        at_reset: Option<String>,
+    },
+    Launches {
+        #[command(flatten)]
+        page: PageArgs,
+    },
+    CancelLaunch {
+        #[arg(value_parser=clap::value_parser!(i64).range(1..))]
+        id: i64,
     },
     /// List live rules. Preview a JSON change from a file, then apply with its version.
     PermissionRules {
@@ -3610,6 +3625,28 @@ fn main() {
                 print_agent(&result);
             }
         }
+        Cmd::Launches { page } => {
+            let mut url = format!("/launches?{}", page.query());
+            if let Some(id) = my_id() {
+                url += &format!("&agent={id}");
+            }
+            let result = get(&url);
+            if !output_json(&result) {
+                for row in page_items(&result) {
+                    println!("{row}");
+                }
+                page_hint(&result, &page, "acom launches");
+            }
+        }
+        Cmd::CancelLaunch { id } => {
+            let result = post(
+                &format!("/launches/{id}/cancel"),
+                json!({"agent":my_id().unwrap_or(0)}),
+            );
+            if !output_json(&result) {
+                println!("Canceled launch #{id}.");
+            }
+        }
         Cmd::Launch {
             task,
             harness,
@@ -3624,6 +3661,8 @@ fn main() {
             grants_file,
             launch_guidance,
             preferences,
+            not_before,
+            at_reset,
         } => {
             if launch_guidance.is_some() {
                 owner_cli::require_owner();
@@ -3637,6 +3676,12 @@ fn main() {
             });
             let task = task.unwrap_or_else(|| text_or_stdin(vec![]));
             let mut b = json!({ "task": task, "harness": harness, "model": model, "effort": effort, "name": name, "group": group, "force": force, "done": done, "ack_crashes":ack_crashes });
+            if let Some(at) = not_before {
+                b["not_before"] = json!(at);
+            }
+            if let Some(window) = at_reset {
+                b["at_reset"] = json!(window);
+            }
             if let Some(value) = preferences {
                 b["preferences"] = server::parse_json(&value).unwrap_or_else(|e| die(&e.1));
             }
@@ -3677,6 +3722,10 @@ fn main() {
             }
             let v = post("/agents", b);
             if output_json(&v) {
+                return;
+            }
+            if let Some(id) = v["schedule"].as_i64() {
+                println!("Queued launch #{id}. See acom launches.");
                 return;
             }
             println!("launched agent {}", v["id"]);

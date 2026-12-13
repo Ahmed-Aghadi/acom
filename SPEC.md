@@ -397,6 +397,12 @@ A peer control request binds its caller's working turn/PID and target project. R
 
 Background maintenance errors on stderr include a UTC timestamp. Project tick failures identify the project UUID and operation. Other projects continue and subsequent passes can retry.
 
+## Scheduled launches
+
+An ordinary `POST /agents` can take one of `not_before` (future Unix second) or `at_reset` (known window on the launch provider). It returns a schedule ID. No force, handoff or replacement. The server resolves the model and effort at registration, saves the request and checks current limits, launcher eligibility and grants again before allocating an agent. Reset scheduling requires an observed deadline, then a newer window, a reading after registration at or after the deadline, age at most twice the polling interval, no newer check failure and consumption below 100%. There is no inference from time alone.
+
+`GET /launches` lists schedules with standard paging, optionally scoped to a launcher by `agent`. `POST /launches/{id}/cancel` takes the launcher ID in `agent` or zero for the owner. Only queued requests can be canceled. Holds and paused launchers defer starts. Launchers must still be working or idle at execution. Each tick can assign one eligible request. Blocked requests yield to others. Assignment and removal of the queued input commit together. An interrupted start retains its assigned ID and is never replayed. Restart preserves queued requests. Import cancels them.
+
 ## Turn accounting
 
 `GET /cost` and `acom cost` group the current project by `agent` (default), `project`, `group`, `model` (including effort) or `turn`. Filter by `agent`, `group`, `model`, and inclusive Unix seconds `from` and `to` at turn start. Each turn belongs to its own agent and starting group and model. Helpers count once. Wakes count message and event starts. Open turns contribute to coverage denominators. A missing category stays unknown. Per-field sample counts, partial totals and signed corrections distinguish incomplete coverage from measured zero. Cumulative session readings contribute deltas against the previous reading for that session.

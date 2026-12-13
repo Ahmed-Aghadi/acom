@@ -9533,3 +9533,29 @@ test('turn accounting shows partial coverage and records owner revisions',async(
   await dialog.locator('#cost-revisions .bulk-item').waitFor();
   assert.equal(revision.weight,1.5);
 }));
+
+test('scheduling a launch uses the selected project and reset window, with cancellation',async()=>fixture(async(page,data)=>{
+  let canceled=false;
+  await page.route('**/launches**',route=>{
+    if(route.request().method()==='POST')canceled=true;
+    return route.fulfill({json:{items:canceled?[]:[{id:2,state:'queued',launcher:0,model:'test',provider:'claude',window:'five_hour',due:1797166870}],total:canceled?0:1}});
+  });
+  await openLaunch(page);
+  await page.locator('#launch-timing').selectOption('reset');
+  await page.locator('#launch-window').fill('five_hour');
+  await page.locator('#launch-form [name=task]').fill('Run tests');
+  await page.locator('#scheduled summary').click();await page.locator('[data-cancel-launch]').waitFor();
+  for(const width of [1280,375]){
+    await page.setViewportSize({width,height:850});
+    await page.locator('#scheduled').scrollIntoViewIfNeeded();
+    if(process.env.ACOM_UI_SCREENSHOT_DIR)await page.screenshot({path:path.join(process.env.ACOM_UI_SCREENSHOT_DIR,'schedule-'+width+'.png')});
+    assert.ok(await page.locator('#launch-dialog').evaluate(e=>e.scrollWidth<=e.clientWidth+1));
+  }
+  page.once('dialog',d=>d.accept());
+  await page.locator('[data-cancel-launch]').click();
+  await page.getByText('No scheduled launches.').waitFor();
+  await page.locator('#launch-form button.primary').click();
+  await page.locator('#launch-dialog').waitFor({state:'hidden'});
+  assert.equal(data.requests.at(-1).body.at_reset,'five_hour');
+  assert.equal(data.requests.at(-1).body.not_before,undefined);
+}));

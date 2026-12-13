@@ -265,6 +265,7 @@ pub(crate) fn prepare_import(
         UPDATE agents SET paused_by=NULL,pause_from='working',pause_reason='manual',paused_at=unixepoch(),state='paused',rest='idle',done_req=0,problem='Imported snapshot; native conversation is not resumed automatically' WHERE state IN ('working','idle','paused');
         UPDATE locks SET run_id=NULL,holder=NULL,acquired_at=NULL,expires_at=NULL;
         UPDATE agent_retries SET handled=1,blocked='Imported snapshot; recovery is suspended until an explicit owner action';
+        UPDATE scheduled_launches SET state='canceled',reason='Imported snapshot',request=NULL WHERE state IN ('queued','starting');
         DELETE FROM agent_continuations; DELETE FROM agent_handoffs; DELETE FROM agent_starts;
         DELETE FROM active_recording_origin; DELETE FROM message_chunk_ranges;
         UPDATE subscription_updates SET delivered=1 WHERE delivered=0 AND subscription IN

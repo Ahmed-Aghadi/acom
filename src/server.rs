@@ -569,6 +569,8 @@ fn validate_request(method: &str, p: &[&str], q: &Query, b: &Value) -> R<()> {
         ("GET", ["threads", _, "message-receipts"]) => ("", "ids since", ""),
         ("GET", ["cost"]) => ("", "by agent group model from to", PAGE),
         ("GET", ["model-notes"]) => ("", "", PAGE),
+        ("GET", ["launches"]) => ("", "agent", PAGE),
+        ("POST", ["launches", _, "cancel"]) => ("agent", "", ""),
         ("POST", ["model-notes"]) => ("entry", "", ""),
         ("GET", ["tags"]) => ("", "project viewer", PAGE),
         ("GET", ["messages", "search"]) => (
@@ -650,7 +652,7 @@ fn validate_request(method: &str, p: &[&str], q: &Query, b: &Value) -> R<()> {
         ("POST", ["agents"]) => (
             LAUNCH,
             "",
-            "agent via project grants launch_guidance preferences",
+            "agent via project grants launch_guidance preferences not_before at_reset",
         ),
         ("POST", ["agents", _, "replacement"]) => (LAUNCH, "", ""),
         ("POST", ["agents", _, "status"]) => ("text", "", ""),
@@ -796,6 +798,7 @@ fn validate_body_value(method: &str, p: &[&str], key: &str, value: &Value) -> R<
         "renew" | "run_id" => value
             .as_str()
             .is_some_and(|s| crate::workspace::validate_uuid(s).is_ok()),
+        "not_before" => value.as_i64().is_some_and(|v| v > 0),
         "timeout" | "wait" => value.as_u64().is_some(),
         "ttl" => value.as_u64().is_some_and(|n| n > 0),
         "force" | "done" | "ack_crashes" | "private" | "joinable" | "include_user" | "joined"
@@ -1204,6 +1207,10 @@ fn route(app: &Arc<App>, method: &str, p: &[&str], q: &Query, b: &Value) -> R<Re
                 J(result)
             }
         }
+        ("GET", ["launches"]) => J(app.launches(q.int("agent")?.unwrap_or(0), page(q)?)?),
+        ("POST", ["launches", a, "cancel"]) => {
+            J(app.cancel_launch(id(a)?, opt_int(b, "agent").unwrap_or(0))?)
+        }
         ("POST", ["agents"]) => {
             let by = opt_int(b, "agent").unwrap_or(0);
             let req = LaunchReq {
@@ -1222,17 +1229,27 @@ fn route(app: &Arc<App>, method: &str, p: &[&str], q: &Query, b: &Value) -> R<Re
                 .map(|g| serde_json::from_value::<Vec<crate::app::PermissionGrant>>(g.clone()))
                 .transpose()
                 .map_err(|e| bad(format!("invalid grants: {e}")))?;
-            let (new, warnings) = app.launch_with_guidance(
-                by,
-                opt_int(b, "via"),
-                opt_int(b, "project"),
-                req,
-                crate::app::LaunchOptions {
-                    grants,
-                    launch_guidance: opt_text(b, "launch_guidance"),
-                    preferences: b.get("preferences").cloned(),
-                },
-            )?;
+            let options = crate::app::LaunchOptions {
+                grants,
+                launch_guidance: opt_text(b, "launch_guidance"),
+                preferences: b.get("preferences").cloned(),
+            };
+            let project = opt_int(b, "project");
+            let via = opt_int(b, "via");
+            if b.get("not_before").is_some() || b.get("at_reset").is_some() {
+                if via.is_some_and(|v| v > 0) {
+                    return Err(bad("schedule as the actual launcher"));
+                }
+                return Ok(J(app.schedule(
+                    by,
+                    project,
+                    req,
+                    options,
+                    opt_int(b, "not_before"),
+                    opt_text(b, "at_reset"),
+                )?));
+            }
+            let (new, warnings) = app.launch_with_guidance(by, via, project, req, options)?;
             J(json!({ "id": new, "warnings": warnings }))
         }
         ("POST", ["agents", a, "status"]) => {

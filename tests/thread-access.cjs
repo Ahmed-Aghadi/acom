@@ -1049,3 +1049,37 @@ test('cost reporting filters by turn identity and dated notes never change measu
     assert.equal(run(['cost','--by','turn','--before',String(a.next_before),'--revision',a.revision,'--through',String(a.through)],1).items[0].turn,1);
   });
 });
+
+test('queued launches survive restart, respect identity and start at most once after a fresh reset',async()=>{
+  await isolated(async({db,api,denied,cli,project,stop,start})=>{
+    const run=(args,id)=>{const p=cli(['--json',...args],id);assert.equal(p.status,0,p.stderr);return JSON.parse(p.stdout);};
+    const future=Math.floor(Date.now()/1000)+3600;
+    const opts={project:project.id,task:'fixture only',not_before:future};
+    await denied('POST','/agents',{...opts,force:true});
+    await denied('POST','/agents',{...opts,task:' '});
+    await denied('POST','/agents',{...opts,not_before:1});
+    await denied('POST','/agents',{...opts,at_reset:'five_hour'});
+    db(c=>c.exec("UPDATE agents SET state='working' WHERE id<3"));
+    const first=run(['launch','--task','example','--not-before',String(future)],1);
+    assert.equal(first.state,'queued');
+    assert.equal(run(['launches'],2).total,0);
+    assert.notEqual(cli(['cancel-launch','1'],2).status,0);
+    assert.equal(run(['cancel-launch',String(first.schedule)],1).state,'canceled');
+    const second=await api('POST','/agents',opts);
+    assert.equal(second.state,'queued');
+    await stop();await start();
+    assert.equal(run(['launches']).items[0].state,'queued');
+    assert.equal(run(['cancel-launch',String(second.schedule)]).state,'canceled');
+    db(c=>c.exec("INSERT OR REPLACE INTO global.usage VALUES('claude','five_hour',100,unixepoch()-10,unixepoch()-100)"));
+    const third=run(['launch','--task','example','--harness','claude','--at-reset','five-hour']);
+    assert.equal(third.window,'five_hour');
+    const latest=()=>run(['launches']).items[0];
+    const until=async check=>{for(let i=0;i<60;i++){if(check())return;await new Promise(r=>setTimeout(r,200));}assert.fail(JSON.stringify(latest()));};
+    await until(()=>latest().reason?.includes('fresh'));
+    db(c=>c.exec("UPDATE global.usage_checks SET error=NULL,next_check=unixepoch()+3600;UPDATE global.usage SET used_pct=3,at=unixepoch(),resets_at=unixepoch()+3600;UPDATE scheduled_launches SET created=unixepoch()-10,checked=0"));
+    await until(()=>latest().state==='failed');
+    assert.equal(latest().assigned,5); // Empty fixture PATH forces an explicit startup failure.
+    await stop();await start();
+    assert.equal(db(c=>c.prepare('SELECT count(*) n FROM agents').get().n),5);
+  });
+});

@@ -16,14 +16,56 @@ mod accounts;
 mod agent_query;
 mod controls;
 pub(crate) mod cost;
+mod scheduled;
 
-#[derive(Default)]
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct LaunchOptions {
     pub grants: Option<Vec<PermissionGrant>>,
     pub launch_guidance: Option<String>,
     pub preferences: Option<Value>,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum LaunchMode {
+    Now,
+    Preview,
+    Scheduled,
+}
+impl LaunchOptions {
+    fn install(self, st: &St, id: i64, by: i64, via: Option<i64>) -> R<()> {
+        let LaunchOptions {
+            grants,
+            launch_guidance,
+            preferences,
+        } = self;
+        if launch_guidance.is_some() && (by != 0 || via.is_some_and(|v| v > 0)) {
+            return Err(Fail(403, "only the user can set launch guidance".into()));
+        }
+        if grants.is_some() && (by != 0 || via.is_some_and(|id| id > 0)) {
+            return Err(Fail(
+                403,
+                "only the user can grant launch permissions".into(),
+            ));
+        }
+        if let Some(grants) = grants {
+            controls::initial_grants(st, id, grants)?;
+        }
+        if let Some(prefs) = preferences {
+            if via.is_some_and(|v| v > 0) {
+                return Err(Fail(
+                    403,
+                    "use the actual launcher identity for preferences".into(),
+                ));
+            }
+            preferences::apply(st, id, by, &prefs, true, false)?;
+        }
+        if let Some(text) = launch_guidance {
+            guidance::at_launch(st, id, text)?;
+        }
+        Ok(())
+    }
+}
 mod diagnostics;
 mod drafts;
 mod globals;
@@ -912,6 +954,7 @@ fn initialize_views(db: &Connection) -> R<()> {
     db.execute_batch(diagnostics::SCHEMA)?;
     db.execute_batch(tokens::SCHEMA)?;
     db.execute_batch(cost::SCHEMA)?;
+    db.execute_batch(scheduled::SCHEMA)?;
     db.execute_batch(metric_history::SCHEMA)?;
     db.create_scalar_function(
         "acom_lower",
@@ -936,6 +979,7 @@ fn initialize_views(db: &Connection) -> R<()> {
         "projects",
         "agents",
         "agent_token_usage",
+        "scheduled_launches",
         "turn_costs",
         "model_notes",
         "context_observations",
@@ -2350,6 +2394,7 @@ impl App {
         accounts::initialize(&db, Some(shared))?;
         db.execute_batch(SCHEMA)?;
         initialize_views(&db)?;
+        db.execute("UPDATE scheduled_launches SET state='interrupted',reason='Server stopped during startup. Inspect the assigned agent before retrying.' WHERE state='starting'",[])?;
         let mut st = St {
             project_key: url.rsplit_once("/p/").map(|(_, id)| id.to_owned()),
             db,
@@ -2474,20 +2519,6 @@ impl App {
         req: LaunchReq,
         options: LaunchOptions,
     ) -> R<(i64, Vec<String>)> {
-        let LaunchOptions {
-            grants,
-            launch_guidance,
-            preferences,
-        } = options;
-        if launch_guidance.is_some() && (by != 0 || via.is_some_and(|v| v > 0)) {
-            return Err(Fail(403, "only the user can set launch guidance".into()));
-        }
-        if grants.is_some() && (by != 0 || via.is_some_and(|id| id > 0)) {
-            return Err(Fail(
-                403,
-                "only the user can grant launch permissions".into(),
-            ));
-        }
         let mut st = self.lock();
         let handoff = req.done;
         let was_done = if by > 0 {
@@ -2496,28 +2527,19 @@ impl App {
             false
         };
         let (id, warnings) = st.atomic(|st| {
-            let result = self.prepare_launch(st, by, via, project, req, false)?;
-            if let Some(grants) = grants {
-                controls::initial_grants(st, result.0, grants)?;
-            }
-            if let Some(prefs) = preferences {
-                if via.is_some_and(|v| v > 0) {
-                    return Err(Fail(
-                        403,
-                        "use the actual launcher identity for preferences".into(),
-                    ));
-                }
-                preferences::apply(st, result.0, by, &prefs, true, false)?;
-            }
-            if let Some(text) = launch_guidance {
-                guidance::at_launch(st, result.0, text)?;
-            }
+            let result = self.prepare_launch(st, by, via, project, req, LaunchMode::Now)?;
+            options.install(st, result.0, by, via)?;
             Ok(result)
         })?;
-        let started = self.briefing(&st, id).and_then(|prompt| {
+        self.start_launch(&mut st, id, handoff.then_some((by, was_done)))?;
+        Ok((id, warnings))
+    }
+
+    fn start_launch(self: &Arc<Self>, st: &mut St, id: i64, handoff: Option<(i64, bool)>) -> R<()> {
+        let started = self.briefing(st, id).and_then(|prompt| {
             st.atomic(|st| {
                 let turn = run::prepare_turn(self, st, id, &prompt, None)?;
-                if handoff {
+                if let Some((by, _)) = handoff {
                     Self::cancel_followups(st, by, "work was handed off with done")?;
                 }
                 Ok(turn)
@@ -2536,7 +2558,7 @@ impl App {
                 st.set_state(id, "crashed")?;
                 st.db.execute("UPDATE agents SET problem=?2 WHERE id=?1",params![id,e.1])?;
                 st.event(a.project,Some(id),None,"agent.failed","acom",json!({"reason":e.1,"harness":a.harness,"model":a.model,"effort":a.effort,"phase":"launch"}))?;
-                if handoff {
+                if let Some((by,was_done)) = handoff {
                     st.db.execute("UPDATE agents SET done_req=?2 WHERE id=?1",params![by,was_done])?;
                 }
                 Ok(())
@@ -2544,8 +2566,8 @@ impl App {
                 return Err(e);
             }
         };
-        run::activate_turn(self, &mut st, id, turn);
-        Ok((id, warnings))
+        run::activate_turn(self, st, id, turn);
+        Ok(())
     }
 
     fn prepare_launch(
@@ -2555,13 +2577,13 @@ impl App {
         via: Option<i64>,
         project: Option<i64>,
         req: LaunchReq,
-        defer_limits: bool,
+        mode: LaunchMode,
     ) -> R<(i64, Vec<String>)> {
         st.require_starts_allowed()?;
         // An agent's helpers join its project; the user picks one.
         let project = if by > 0 {
             let a = st.agent(by)?;
-            if a.state != "working" {
+            if a.state != "working" && !(mode == LaunchMode::Scheduled && a.state == "idle") {
                 return Err(conflict("only a working agent can launch others"));
             }
             a.project
@@ -2635,7 +2657,7 @@ impl App {
         }
         for c in checks {
             if c.over(c.lim.hard) {
-                if defer_limits {
+                if mode == LaunchMode::Preview {
                     continue;
                 }
                 let msg = c.line("Hard");
@@ -3816,7 +3838,8 @@ impl App {
         let checked = (|| -> R<(LaunchReq, Vec<String>)> {
             let mut check = req.clone();
             check.done = true;
-            let (new, warnings) = self.prepare_launch(&mut st, id, None, None, check, true)?;
+            let (new, warnings) =
+                self.prepare_launch(&mut st, id, None, None, check, LaunchMode::Preview)?;
             let selected = st.agent(new)?;
             if !req.ack_crashes {
                 self.check_previous_crashes(&st, id, &selected.harness, &selected.model)?;
@@ -6313,6 +6336,9 @@ impl App {
             }
             return Ok(());
         }
+        changed |= self
+            .run_scheduled(&mut st)
+            .map_err(|e| e.at("start scheduled helper"))?;
         changed |= self
             .drain_wakes(&mut st)
             .map_err(|e| e.at("drain queued wakes"))?;
@@ -13950,7 +13976,7 @@ mod tests {
             req.model = Some("claude-opus-5-5".into());
             req.done = done;
             st.db.execute_batch("SAVEPOINT independent_launch").unwrap();
-            let result = app.prepare_launch(&mut st, 1, None, None, req, false);
+            let result = app.prepare_launch(&mut st, 1, None, None, req, LaunchMode::Now);
             st.db
                 .execute_batch("ROLLBACK TO independent_launch; RELEASE independent_launch")
                 .unwrap();
