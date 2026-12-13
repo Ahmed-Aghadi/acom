@@ -1155,6 +1155,47 @@ mod tests {
     }
 
     #[test]
+    fn clearing_history_with_a_pinned_reader_reports_applied_with_a_warning() {
+        let fixture = Fixture::new();
+        let app = fixture.app();
+        record(&app, 42);
+        let history = metrics::Metrics::pin_snapshot(&app.home.join("metrics.db")).unwrap();
+        let selection = metrics::Selection {
+            series: query().series,
+            from: 0,
+            to: now() + 1,
+        };
+        let preview = app
+            .metric_maintenance("preview_clear", &selection, None, false)
+            .unwrap();
+        assert_eq!(preview["warnings"], json!([]));
+        let samples = app.metric_samples(&query(), 16000).unwrap();
+        let available = samples["items"].as_array().unwrap().len();
+        assert!(available > 0);
+        assert_eq!(preview["result"]["removed"], available);
+        let outcome = app
+            .metric_maintenance("clear", &selection, None, true)
+            .unwrap();
+        assert_eq!(outcome["result"], preview["result"]);
+        assert!(
+            outcome["warnings"][0]
+                .as_str()
+                .unwrap()
+                .contains("reclamation failed")
+        );
+        drop(history);
+        assert_eq!(
+            app.metric_samples(&query(), 16000).unwrap()["items"],
+            json!([])
+        );
+        let empty = app
+            .metric_maintenance("clear", &selection, None, true)
+            .unwrap();
+        assert_eq!(empty["result"]["removed"], 0);
+        assert_eq!(empty["warnings"], json!([]));
+    }
+
+    #[test]
     fn unknown_values_and_observed_zero_are_distinct_and_core_survives_history_clear() {
         let fixture = Fixture::new();
         let app = fixture.app();

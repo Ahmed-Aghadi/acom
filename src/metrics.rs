@@ -1184,9 +1184,25 @@ impl Metrics {
 
     /// Reclaims pages after an explicit clear/downsample; not an automatic polling task.
     pub fn reclaim_space(&self) -> Result<()> {
-        self.db
-            .execute_batch("PRAGMA wal_checkpoint(TRUNCATE); VACUUM;")
-            .map_err(error)
+        // VACUUM itself writes a new database image to the WAL. Truncate the
+        // old log before the rewrite and persist the smaller image afterwards.
+        self.truncate_wal()?;
+        self.db.execute_batch("VACUUM").map_err(error)?;
+        self.truncate_wal()
+    }
+
+    fn truncate_wal(&self) -> Result<()> {
+        // A blocked checkpoint succeeds as a statement but returns a busy flag.
+        let busy: bool = self
+            .db
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))
+            .map_err(error)?;
+        if busy {
+            return Err(
+                "metrics database is busy and its write-ahead log could not be truncated".into(),
+            );
+        }
+        Ok(())
     }
 }
 
@@ -2806,6 +2822,13 @@ mod tests {
         metrics.clear().unwrap();
         metrics.reclaim_space().unwrap();
         assert_eq!(
+            std::fs::metadata(directory.join("metrics.db-wal"))
+                .unwrap()
+                .len(),
+            0,
+            "reclamation should checkpoint the compacted database while acom is still running"
+        );
+        assert_eq!(
             core.query_row("SELECT value FROM totals", [], |row| row
                 .get::<_, String>(0))
                 .unwrap(),
@@ -2813,6 +2836,37 @@ mod tests {
         );
         drop(metrics);
         drop(core);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn reclaim_reports_a_busy_checkpoint_without_discarding_a_snapshot_or_undoing_the_clear() {
+        let directory = temporary_directory();
+        let path = directory.join("metrics.db");
+        let mut metrics = Metrics::open(&path).unwrap();
+        metrics.db.busy_timeout(Duration::ZERO).unwrap();
+        put(&mut metrics, 10, Some(100));
+        let reader = Metrics::pin_snapshot(&path).unwrap();
+        metrics.clear().unwrap();
+        assert!(metrics.reclaim_space().is_err());
+        assert!(metrics.query(&query()).unwrap().items.is_empty());
+        assert_eq!(
+            reader
+                .db
+                .query_row("SELECT count(*) FROM metric_samples", [], |r| r
+                    .get::<_, i64>(0))
+                .unwrap(),
+            1
+        );
+        drop(reader);
+        metrics.reclaim_space().unwrap();
+        assert_eq!(
+            std::fs::metadata(directory.join("metrics.db-wal"))
+                .unwrap()
+                .len(),
+            0
+        );
+        drop(metrics);
         std::fs::remove_dir_all(directory).unwrap();
     }
 
