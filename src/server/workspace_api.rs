@@ -310,13 +310,18 @@ pub(super) fn route_workspace(
         && !matches!(p, ["p", ..])
         && let Reply::Json(value) = reply
     {
-        return Ok(Reply::Json(compact_global(ws, value)));
+        return Ok(Reply::Json(compact_global(
+            ws,
+            value,
+            matches!(p, ["projects", "inspect-archive"]),
+        )));
     }
     Ok(reply)
 }
 
-fn compact_global(ws: &Workspace, value: Value) -> Value {
-    if value.to_string().len() <= 16000 {
+fn compact_global(ws: &Workspace, value: Value, dedupe_inspection: bool) -> Value {
+    let response = value.to_string();
+    if response.len() <= 16000 {
         return value;
     }
     let mut compact = json!({"result_truncated":true,"counts":value.get("counts").filter(|v|v.is_object()).cloned().unwrap_or_else(||json!({}))});
@@ -331,11 +336,31 @@ fn compact_global(ws: &Workspace, value: Value) -> Value {
     }
     let stored: R<i64> = (|| {
         let st = ws.global.lock();
-        st.db.execute(
+        let digest = dedupe_inspection.then(|| fingerprint(&response));
+        if let Some(digest) = digest.as_deref() {
+            let existing = st.db.query_row(
+                "SELECT r.id FROM global.inspection_receipts i JOIN global.command_receipts r ON r.id=i.receipt WHERE i.fingerprint=?1 AND r.response=?2 LIMIT 1",
+                params![digest, &response],
+                |row| row.get(0),
+            ).optional()?;
+            if let Some(id) = existing {
+                return Ok(id);
+            }
+        }
+        let transaction = st.db.unchecked_transaction()?;
+        transaction.execute(
             "INSERT INTO global.command_receipts(at,response) VALUES(?1,?2)",
-            params![crate::app::now(), value.to_string()],
+            params![crate::app::now(), response],
         )?;
-        Ok(st.db.last_insert_rowid())
+        let id = st.db.last_insert_rowid();
+        if let Some(digest) = digest {
+            transaction.execute(
+                "INSERT INTO global.inspection_receipts(fingerprint,receipt) VALUES(?1,?2)",
+                params![digest, id],
+            )?;
+        }
+        transaction.commit()?;
+        Ok(id)
     })();
     match stored {
         Ok(id) => {
@@ -1740,7 +1765,7 @@ mod tests {
     fn global_receipts_keep_nested_failure_counts_and_recoverable_scope() {
         let f = Fixture::new();
         let value = json!({"results":[{"project":f.ids[0],"ids":[1],"errors":["synthetic error"],"extra":"x".repeat(20000)}],"errors":[],"counts":{"ids":1,"errors":1,"warnings":0}});
-        let compact = compact_global(&f.ws, value.clone());
+        let compact = compact_global(&f.ws, value.clone(), false);
         assert_eq!(compact["counts"]["errors"], 1);
         let path = compact["receipt_path"].as_str().unwrap();
         assert!(path.starts_with("/global-receipts/"));
@@ -1754,6 +1779,59 @@ mod tests {
                 .0,
             404
         );
+    }
+
+    #[test]
+    fn repeated_large_inspection_receipts_reuse_the_saved_payload() {
+        let f = Fixture::new();
+        let inspection = json!({"project":f.ids[0],"version":"pinned","configuration":{"kind":"snapshot","settings":{"guidance":"x".repeat(20000)}}});
+        let first = compact_global(&f.ws, inspection.clone(), true);
+        let changes_after_first: i64 =
+            f.ws.global
+                .lock()
+                .db
+                .query_row("SELECT total_changes()", [], |r| r.get(0))
+                .unwrap();
+        let second = compact_global(&f.ws, inspection.clone(), true);
+        let changes_after_second: i64 =
+            f.ws.global
+                .lock()
+                .db
+                .query_row("SELECT total_changes()", [], |r| r.get(0))
+                .unwrap();
+        assert_eq!(changes_after_second, changes_after_first);
+        assert_eq!(first["receipt_path"], second["receipt_path"]);
+        let count: i64 =
+            f.ws.global
+                .lock()
+                .db
+                .query_row("SELECT count(*) FROM global.command_receipts", [], |r| {
+                    r.get(0)
+                })
+                .unwrap();
+        assert_eq!(count, 1);
+        let stored_bytes: i64 =
+            f.ws.global
+                .lock()
+                .db
+                .query_row(
+                    "SELECT sum(length(response)) FROM global.command_receipts",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+        assert_eq!(stored_bytes, inspection.to_string().len() as i64);
+        let saved = f
+            .request(
+                "GET",
+                first["receipt_path"].as_str().unwrap(),
+                "max_bytes=65536",
+                json!({}),
+            )
+            .unwrap();
+        assert_eq!(saved, inspection);
+        let mutation = compact_global(&f.ws, inspection.clone(), false);
+        assert_ne!(mutation["receipt_path"], first["receipt_path"]);
     }
 
     #[test]

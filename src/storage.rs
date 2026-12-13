@@ -258,6 +258,7 @@ impl Workspace {
         let directory = engine.home.join(category);
         let mut files = 0_u64;
         let mut bytes = 0_u64;
+        let mut inodes = HashSet::new();
         if directory.try_exists().map_err(crate::archive::io)? {
             let pinned = OpenOptions::new()
                 .read(true)
@@ -276,7 +277,9 @@ impl Workspace {
                     ));
                 }
                 files += 1;
-                bytes = bytes.saturating_add(metadata.blocks().saturating_mul(512));
+                if inodes.insert((metadata.dev(), metadata.ino())) {
+                    bytes = bytes.saturating_add(metadata.blocks().saturating_mul(512));
+                }
                 if files > MAX_ENTRIES as u64 {
                     return Err(bad("too many captured files for one cleanup"));
                 }
@@ -471,5 +474,32 @@ mod tests {
         symlink(&outside.0, f.0.join("child")).unwrap();
         assert!(directory.child("child".as_ref()).is_err());
         assert!(directory.child("old".as_ref()).is_ok());
+    }
+
+    #[test]
+    fn cleanup_preview_counts_hardlinked_allocations_once() {
+        let root = std::env::temp_dir().join(format!(
+            "acom-cleanup-hardlink-test-{}",
+            crate::harness::new_uuid()
+        ));
+        fs::create_dir(&root).unwrap();
+        let project = root.join("project");
+        fs::create_dir(&project).unwrap();
+        let workspace = Workspace::open(root.join("home"), "http://localhost:1".into()).unwrap();
+        let id = workspace.add(project.to_str().unwrap(), "user").unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let logs = workspace.lookup(&id).unwrap().home.join("logs");
+        let first = logs.join("1.err");
+        fs::write(&first, b"synthetic captured stderr").unwrap();
+        fs::hard_link(&first, logs.join("2.err")).unwrap();
+        let preview = workspace
+            .clean_logs(&id, "logs", false, true, "user")
+            .unwrap();
+        assert_eq!(preview["files"], 2);
+        assert_eq!(preview["bytes"], allocated(&first));
+        drop(workspace);
+        fs::remove_dir_all(root).unwrap();
     }
 }

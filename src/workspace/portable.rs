@@ -367,6 +367,43 @@ impl Workspace {
         }
         Ok(())
     }
+
+    // A process can stop before import has an intent row, or during an export
+    // or inspection. All three use the same temporary stage directory.
+    pub(super) fn recover_unregistered_stages(&self) -> R<()> {
+        let mut stages = Vec::new();
+        for entry in fs::read_dir(self.home.join("projects")).map_err(io_error)? {
+            let entry = entry.map_err(io_error)?;
+            let name = entry.file_name();
+            let Some(id) = name
+                .to_str()
+                .and_then(|name| name.strip_prefix(".acom-stage-"))
+            else {
+                continue;
+            };
+            if validate_uuid(id).is_err() {
+                continue;
+            }
+            stages.push((id.to_owned(), entry.path()));
+        }
+        for (id, stage) in &stages {
+            require_directory(&stage)?;
+            let trash = self
+                .home
+                .join("trash")
+                .join(format!("interrupted-stage-{id}"));
+            if trash.try_exists().map_err(io_error)? {
+                return Err(conflict(
+                    "interrupted stage quarantine destination already exists",
+                ));
+            }
+            fs::rename(stage, trash).map_err(io_error)?;
+        }
+        if !stages.is_empty() {
+            self.sync_directories()?;
+        }
+        Ok(())
+    }
 }
 
 fn default_fingerprint() -> String {
@@ -995,6 +1032,29 @@ mod tests {
                 .unwrap()
                 .count(),
             1
+        );
+    }
+
+    #[test]
+    fn unregistered_stage_left_before_import_intent_is_quarantined_on_restart() {
+        let fixture = Fixture::new();
+        let stage = Stage::new(&fixture.workspace.home.join("projects")).unwrap();
+        let orphan = stage.0.clone();
+        fs::write(orphan.join("acom.db"), b"unfinished extracted state").unwrap();
+        std::mem::forget(stage); // Simulate process loss before workspace_imports is written.
+        let reopened =
+            Workspace::open(fixture.workspace.home.clone(), "http://localhost:1".into()).unwrap();
+        assert!(!orphan.exists());
+        assert_eq!(reopened.list(10, None).unwrap()["total"], 1);
+        assert!(
+            fs::read_dir(reopened.home.join("trash"))
+                .unwrap()
+                .any(|entry| {
+                    fs::read(entry.unwrap().path().join("acom.db"))
+                        .ok()
+                        .as_deref()
+                        == Some(b"unfinished extracted state".as_slice())
+                })
         );
     }
 

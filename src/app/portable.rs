@@ -323,7 +323,7 @@ pub(crate) fn prepare_import(
             let _: serde_json::Value =
                 serde_json::from_str(&ledger).map_err(|_| bad("invalid archived token ledger"))?;
         }
-        transaction.execute("INSERT INTO notices(agent_id,text,at) VALUES(?1,'[acom] Imported snapshot. No old processes, background jobs or held locks were restored. This is a fresh provider session; inspect acom history/inbox and any native/<ID>.jsonl archive before continuing.',?2)",params![id,now()])?;
+        transaction.execute("INSERT INTO notices(agent_id,text,at) VALUES(?1,'[acom] Imported snapshot. No old processes, background jobs or held locks were restored. This is a fresh provider session; inspect acom history/inbox and any native/<ID>.db backup before continuing. Recover native files explicitly into a new directory.',?2)",params![id,now()])?;
     }
     transaction.execute("INSERT INTO activity(project,at,actor,what) VALUES(1,?1,?2,'imported project snapshot; workers remain stopped')",params![now(),by])?;
     transaction.execute(
@@ -490,6 +490,15 @@ mod tests {
         drop(st);
         let mut db = validate_state(&path).unwrap();
         prepare_import(&mut db, "/restored", "Restored", None, "user").unwrap();
+        let notice: String = db
+            .query_row(
+                "SELECT text FROM notices WHERE agent_id=1 ORDER BY id DESC LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(notice.contains("native/<ID>.db"));
+        assert!(!notice.contains("native/<ID>.jsonl"));
         assert_eq!(
             rows(&db, "SELECT quality,total_tokens,ended FROM turn_costs", []).unwrap(),
             vec![json!({"quality":"partial","total_tokens":6,"ended":null})]

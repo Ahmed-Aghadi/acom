@@ -24,6 +24,8 @@ CREATE INDEX IF NOT EXISTS global.shared_lock_scope_events ON account_events(jso
 CREATE UNIQUE INDEX IF NOT EXISTS global.shared_lock_canceled_tickets ON account_events(json_extract(details,'$.details.ticket'))
  WHERE json_extract(details,'$.kind')='shared-lock.acquire-canceled';
 CREATE TABLE IF NOT EXISTS global.command_receipts(id INTEGER PRIMARY KEY AUTOINCREMENT,at INTEGER NOT NULL,response TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS global.inspection_receipts(fingerprint TEXT NOT NULL,receipt INTEGER NOT NULL,
+ PRIMARY KEY(fingerprint,receipt));
 CREATE TABLE IF NOT EXISTS global.shared_locks (
  id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, about TEXT NOT NULL, projects TEXT,
  max_ttl INTEGER NOT NULL, generation INTEGER NOT NULL DEFAULT 0, holder_project TEXT, holder INTEGER, acquired_at INTEGER, expires_at INTEGER, run_id TEXT);

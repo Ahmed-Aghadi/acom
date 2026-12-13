@@ -147,6 +147,7 @@ impl Workspace {
             .initialize_metric_origin(&workspace.instance_id, None)?;
         workspace.recover_removals()?;
         workspace.recover_imports()?;
+        workspace.recover_unregistered_stages()?;
         for project in workspace.records()? {
             validate_uuid(&project.id)?;
             validate_uuid(&project.source_instance)?;
