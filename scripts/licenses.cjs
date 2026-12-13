@@ -53,7 +53,7 @@ function generate() {
     check(pkg.note === undefined || (typeof pkg.note === 'string' && pkg.note.length), `Invalid license note for ${id}`);
     reviewed.set(id, pkg);
   }
-  let packages;
+  const combined = new Map();
   for (const target of inventory.targets) {
     const resolved = metadata(target), ids = new Set();
     for (const pkg of resolved) {
@@ -61,13 +61,16 @@ function generate() {
       check(!ids.has(id), `Ambiguous resolved package: ${id}`);
       ids.add(id);
       check(entry && entry.license === pkg.license, `Unreviewed dependency or license for ${target}: ${id}`);
-      for (const [file, hash] of Object.entries(entry.source_sha256 || {})) {
-        verified(source(path.dirname(pkg.manifest_path), file), hash, `${id}/${file}`);
-      }
+      // Cargo can resolve different dependencies per target. A shared notice
+      // still has to refer to one unambiguous copy of the same source.
+      const prior = combined.get(id);
+      check(!prior || (prior.id === pkg.id && prior.manifest_path === pkg.manifest_path),
+        'Conflicting dependency sources across targets for ' + id);
+      combined.set(id, pkg);
     }
-    for (const id of reviewed.keys()) check(ids.has(id), `Stale inventory dependency for ${target}: ${id}`);
-    packages ||= resolved;
   }
+  for (const id of reviewed.keys()) check(combined.has(id), 'Stale inventory dependency: ' + id);
+  const packages = [...combined.values()];
   const chunks = [
     'Third-party notices for acom\n============================',
     "acom's own source is MIT-licensed (see LICENSE). Third-party components retain the terms below.\n" +
@@ -82,6 +85,9 @@ function generate() {
   packages.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : a.version < b.version ? -1 : a.version > b.version ? 1 : 0);
   for (const pkg of packages) {
     const id = `${pkg.name}@${pkg.version}`, entry = reviewed.get(id), directory = path.dirname(pkg.manifest_path);
+    for (const [file, hash] of Object.entries(entry.source_sha256 || {})) {
+      verified(source(directory, file), hash, `${id}/${file}`);
+    }
     chunks.push(`${pkg.name} ${pkg.version}\nUpstream license: ${entry.license}\nSelected terms: ${entry.selected}\nSource: https://crates.io/crates/${pkg.name}/${pkg.version}${entry.note ? `\n${entry.note}` : ''}`);
     for (const file of entry.files) chunks.push(`${file}\n${'-'.repeat(40)}\n${verified(source(directory, file), entry.file_sha256[file], `${id}/${file}`).trimEnd()}`);
     for (const header of entry.headers || []) {

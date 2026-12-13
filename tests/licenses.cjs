@@ -174,7 +174,7 @@ function generatorFixture(run) {
     });
     const generated = command(['--write']);
     assert.equal(generated.status, 0, generated.stderr);
-    run({ root, write, inventory, markdown, command });
+    run({ root, write, inventory, markdown, command, metadata });
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 }
 
@@ -191,7 +191,29 @@ test('license generator default and explicit checks are offline and read-only', 
   }
 }));
 
+test('reviewed target-specific packages contribute once to the combined notices', () => generatorFixture(({ metadata, write, command, root }) => {
+  const [arm, x86] = Object.values(metadata.targets);
+  arm.resolve.nodes = arm.resolve.nodes.filter(({id}) => !id.includes('fixture-x86'));
+  x86.resolve.nodes = x86.resolve.nodes.filter(({id}) => !id.includes('fixture-arm'));
+  write('metadata.json', JSON.stringify(metadata));
+  const before = snapshot(root);
+  const result = command(['--check']);
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(snapshot(root), before);
+}));
+
 const staleInputs = {
+  'unused entry on every target': ({ metadata, write }) => {
+    for (const graph of Object.values(metadata.targets)) graph.resolve.nodes.pop();
+    write('metadata.json', JSON.stringify(metadata));
+  },
+  'source differing across targets for the same version': ({ metadata, write }) => {
+    const graphs = JSON.parse(JSON.stringify(metadata));
+    const x86 = Object.values(graphs.targets)[1];
+    const id = 'other-source#fixture-arm@1.0.0';
+    x86.packages[1].id = x86.resolve.nodes[1].id = id;
+    write('metadata.json', JSON.stringify(graphs));
+  },
   'Cargo.lock': ({ root }) => fs.appendFileSync(path.join(root, 'Cargo.lock'), '# unreviewed lock change\n'),
   'Cargo.toml features': ({ root }) => fs.appendFileSync(path.join(root, 'Cargo.toml'), '\n[features]\nunreviewed = []\n'),
   inventory: ({ write, inventory }) => { inventory.packages[0].version = '9.9.9'; write('licenses/rust.json', JSON.stringify(inventory)); },
