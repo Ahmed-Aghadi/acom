@@ -286,7 +286,7 @@ async function fixture(run) {
       res.setHeader('X-Content-Type-Options', 'nosniff');
       return res.end(fs.readFileSync(asset));
     }
-    if(req.method==='GET'&&['/assets/charts.js','/assets/project-data.js','/assets/ui-navigation.js','/assets/dashboard.js'].includes(pathname)) {
+    if(req.method==='GET'&&['/assets/charts.js','/assets/project-data.js','/assets/ui-navigation.js','/assets/permission-options.js','/assets/permission-review.js','/assets/dashboard.js'].includes(pathname)) {
       res.setHeader('Content-Type','text/javascript; charset=utf-8');res.setHeader('X-Content-Type-Options','nosniff');
       return res.end(fs.readFileSync(path.join(__dirname,'../src',path.basename(pathname))));
     }

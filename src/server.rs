@@ -19,6 +19,7 @@ use std::time::Duration;
 const UI: &str = include_str!("ui.html");
 const MARKDOWN: &str = include_str!("vendor/markdown-it-15.0.3.min.js");
 const DASHBOARD_SCRIPT: &str = include_str!("dashboard.js");
+const PERMISSION_REVIEW: &str = include_str!("permission-review.js");
 const PERMISSION_OPTIONS: &str = include_str!("permission-options.js");
 const NAVIGATION: &str = include_str!("ui-navigation.js");
 const CHARTS: &str = include_str!("charts.js");
@@ -548,6 +549,7 @@ fn validate_request(method: &str, p: &[&str], q: &Query, b: &Value) -> R<()> {
                 | "markdown-NOTICES.txt"
                 | "charts.js"
                 | "project-data.js"
+                | "permission-review.js"
                 | "permission-options.js"
                 | "ui-navigation.js"
                 | "dashboard.js",
@@ -988,6 +990,7 @@ fn route(app: &Arc<App>, method: &str, p: &[&str], q: &Query, b: &Value) -> R<Re
         ("GET", []) => Reply::Html(UI),
         ("GET", ["assets", "markdown-it-15.0.3.min.js"]) => Reply::Script(MARKDOWN),
         ("GET", ["assets", "dashboard.js"]) => Reply::Script(DASHBOARD_SCRIPT),
+        ("GET", ["assets", "permission-review.js"]) => Reply::Script(PERMISSION_REVIEW),
         ("GET", ["assets", "permission-options.js"]) => Reply::Script(PERMISSION_OPTIONS),
         ("GET", ["assets", "ui-navigation.js"]) => Reply::Script(NAVIGATION),
         ("GET", ["assets", "charts.js"]) => Reply::Script(CHARTS),
