@@ -1041,7 +1041,21 @@ fn message_reply(
     actor: Option<i64>,
     source: Value,
     bounds: Option<(String, &Query)>,
+    inbox: bool,
 ) -> R<Reply> {
+    let delivered: Vec<(i64, i64)> = if inbox {
+        source["items"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|m| {
+                m["text"].is_string() && m["truncated"] != true && m["outside_membership"] != true
+            })
+            .filter_map(|m| Some((m["thread"].as_i64()?, m["id"].as_i64()?)))
+            .collect()
+    } else {
+        Vec::new()
+    };
     let evidence = crate::app::FetchEvidence::from_source(actor.unwrap_or(0), &source);
     let (response, evidence) = if let Some((resource, q)) = bounds {
         let response = record(app, source, q)?;
@@ -1050,13 +1064,22 @@ fn message_reply(
     } else {
         (source, evidence)
     };
-    Ok(if let Some(evidence) = evidence {
+    Ok(if evidence.is_some() || !delivered.is_empty() {
         let app = Arc::clone(app);
         Reply::Delivered(
             response,
             Box::new(move |ok| {
                 if ok {
-                    app.confirm_fetch(evidence)
+                    let fetched = match evidence {
+                        Some(evidence) => app.confirm_fetch(evidence),
+                        None => Ok(()),
+                    };
+                    let notified = if inbox {
+                        app.confirm_inbox_read(actor.unwrap_or(0), &delivered)
+                    } else {
+                        Ok(())
+                    };
+                    fetched.and(notified)
                 } else {
                     Ok(())
                 }
@@ -1625,7 +1648,13 @@ fn route(app: &Arc<App>, method: &str, p: &[&str], q: &Query, b: &Value) -> R<Re
             let actor = q.int("agent")?;
             let tid = id(t)?;
             let source = app.thread_page(tid, actor, page(q)?)?;
-            message_reply(app, actor, source, Some((format!("thread:{tid}"), q)))?
+            message_reply(
+                app,
+                actor,
+                source,
+                Some((format!("thread:{tid}"), q)),
+                false,
+            )?
         }
         ("GET", ["threads", t, "events"]) => {
             let (limit, bytes) = response_bounds(q, 50)?;
@@ -1650,6 +1679,7 @@ fn route(app: &Arc<App>, method: &str, p: &[&str], q: &Query, b: &Value) -> R<Re
                 actor,
                 app.messages_page(id(t)?, actor, page(q)?)?,
                 None,
+                false,
             )?
         }
         ("GET", ["threads", t, "messages", "context"]) => J(app.message_context_page(
@@ -1804,6 +1834,7 @@ fn route(app: &Arc<App>, method: &str, p: &[&str], q: &Query, b: &Value) -> R<Re
                 actor,
                 app.message_for_thread(mid, actor, q.int("thread")?)?,
                 Some((format!("message:{mid}"), q)),
+                false,
             )?
         }
         ("GET", ["inbox", a]) => {
@@ -1813,6 +1844,7 @@ fn route(app: &Arc<App>, method: &str, p: &[&str], q: &Query, b: &Value) -> R<Re
                 Some(agent),
                 app.inbox_page(agent, q.get("mark").as_deref().unwrap_or("new"), page(q)?)?,
                 None,
+                q.get("mark").as_deref().unwrap_or("new") == "new",
             )?
         }
         ("POST", ["marks"]) => {
@@ -2180,7 +2212,51 @@ fn folders(path: Option<&str>, hidden: bool, q: &Query) -> R<Value> {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
     use serde_json::{Value, json};
+
+    #[test]
+    fn failed_inbox_response_does_not_consume_message_notification() {
+        let home = std::env::temp_dir().join(format!(
+            "acom-inbox-delivery-{}",
+            crate::harness::new_uuid()
+        ));
+        let app = App::open(home.clone(), "http://127.0.0.1:0".into()).unwrap();
+        app.lock().db.execute_batch("INSERT INTO projects(id,path,name,created_at) VALUES(1,'/fixture','fixture',0);
+            INSERT INTO agents(id,project,name,task,harness,model,effort,state,launched_by,launched_at)
+                VALUES(1,1,'reader','fixture','codex','gpt-6-sol','medium','closed',0,0);
+            INSERT INTO threads(id,project,title,created_by,created_at) VALUES(1,1,'fixture',0,0);
+            INSERT INTO members(thread_id,agent_id) VALUES(1,1);
+            INSERT INTO messages(id,thread_id,sender,text,at) VALUES(1,1,0,'message body',1);").unwrap();
+        let notified = || {
+            app.lock()
+                .db
+                .query_row(
+                    "SELECT last_notified FROM members WHERE thread_id=1 AND agent_id=1",
+                    [],
+                    |r| r.get::<_, i64>(0),
+                )
+                .unwrap()
+        };
+        let read =
+            || match route(&app, "GET", &["inbox", "1"], &Query("mark=new"), &json!({})).unwrap() {
+                Reply::Delivered(value, after) => {
+                    assert_eq!(value["items"][0]["text"], "message body");
+                    after
+                }
+                _ => panic!("inbox with a complete body must confirm delivery"),
+            };
+        read()(false).unwrap();
+        assert_eq!(
+            notified(),
+            0,
+            "a failed response must leave the message pending"
+        );
+        read()(true).unwrap();
+        assert_eq!(notified(), 1);
+        drop(app);
+        std::fs::remove_dir_all(home).unwrap();
+    }
 
     #[test]
     fn route_contracts_reject_unknown_and_malformed_values() {

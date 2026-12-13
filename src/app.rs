@@ -5520,7 +5520,7 @@ impl App {
     ) -> R<(i64, Vec<(i64, String)>)> {
         message_search::validate_tags(tags)?;
         let mut st = self.lock();
-        let mid = st.atomic(|st| {
+        let (mid, members, mut wake_errors) = st.atomic(|st| {
             let project = Self::require_thread_read(st, tid, sender)?;
             if text.trim().is_empty() { return Err(bad("the message is empty")); }
             if Self::thread_closed(st, tid)? { return Err(conflict("this thread is closed to new messages")); }
@@ -5557,30 +5557,32 @@ impl App {
             }
             if sender>0 { st.db.execute("INSERT OR REPLACE INTO marks(agent_id,message_id,mark) VALUES(?1,?2,'handled')",params![sender,mid])?; }
             st.event(project,Some(sender),Some(tid),"message.sent",&who(sender),json!({"message":mid}))?;
-            Ok(mid)
+            // Resolve the audience and quiet routing before committing the send.
+            // A later read error must not turn a durable message into a failed POST.
+            let members: Vec<i64> = rows(
+                &st.db,
+                "SELECT agent_id a FROM members WHERE thread_id=?1 AND agent_id!=?2 AND agent_id>0 ORDER BY agent_id",
+                params![tid, sender],
+            )?
+            .iter()
+            .map(|r| r["a"].as_i64().unwrap())
+            .collect();
+            let mut wake_errors = HashMap::new();
+            for muted in rows(
+                &st.db,
+                "SELECT agent,source FROM quiet_messages WHERE message=?1",
+                [mid],
+            )? {
+                wake_errors.insert(
+                    muted["agent"].as_i64().unwrap(),
+                    format!(
+                        "quiet by {} preference. Available in inbox",
+                        muted["source"].as_str().unwrap()
+                    ),
+                );
+            }
+            Ok((mid, members, wake_errors))
         })?;
-        let members: Vec<i64> = rows(
-            &st.db,
-            "SELECT agent_id a FROM members WHERE thread_id=?1 AND agent_id!=?2 AND agent_id>0 ORDER BY agent_id",
-            params![tid, sender],
-        )?
-        .iter()
-        .map(|r| r["a"].as_i64().unwrap())
-        .collect();
-        let mut wake_errors = HashMap::new();
-        for muted in rows(
-            &st.db,
-            "SELECT agent,source FROM quiet_messages WHERE message=?1",
-            [mid],
-        )? {
-            wake_errors.insert(
-                muted["agent"].as_i64().unwrap(),
-                format!(
-                    "quiet by {} preference. Available in inbox",
-                    muted["source"].as_str().unwrap()
-                ),
-            );
-        }
         for &m in &members {
             if wake_errors.contains_key(&m) {
                 continue;
@@ -5607,10 +5609,30 @@ impl App {
                 not_woken.push((m, error));
                 continue;
             }
-            let state = st.agent(m)?.state;
+            let state = match st.agent(m) {
+                Ok(agent) => agent.state,
+                Err(error) => {
+                    not_woken.push((
+                        m,
+                        format!("message saved; recipient status unavailable: {}", error.1),
+                    ));
+                    continue;
+                }
+            };
             let why: Option<String> =
-                st.db
-                    .query_row("SELECT wake_why FROM agents WHERE id=?1", [m], |r| r.get(0))?;
+                match st
+                    .db
+                    .query_row("SELECT wake_why FROM agents WHERE id=?1", [m], |r| r.get(0))
+                {
+                    Ok(why) => why,
+                    Err(error) => {
+                        not_woken.push((
+                            m,
+                            format!("message saved; recipient status unavailable: {error}"),
+                        ));
+                        continue;
+                    }
+                };
             let reason = match state.as_str() {
                 "closed" => Some("closed. Messages wait until it is reopened".into()),
                 "paused" => Some("paused. Messages wait until it resumes".into()),
@@ -7992,36 +8014,27 @@ impl App {
             }
             Self::message_context(&st, item, Some(agent))?;
         }
-        let result = page.finish(&q)?;
-        if mark == "new" {
-            let delivered: Vec<&Value> = result["items"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter(|m| m["truncated"] != true && m["outside_membership"] != true)
-                .collect();
-            let ids = delivered
-                .iter()
-                .map(|m| m["id"].as_i64().unwrap().to_string())
-                .collect::<Vec<_>>()
-                .join(",");
-            if !ids.is_empty() {
-                let mut throughs = BTreeMap::new();
-                for m in delivered {
-                    let mid = m["id"].as_i64().unwrap();
-                    let tid = m["thread"].as_i64().unwrap();
-                    throughs
-                        .entry(tid)
-                        .and_modify(|v: &mut i64| *v = (*v).max(mid))
-                        .or_insert(mid);
-                }
-                for (tid, through) in throughs {
-                    let gap:Option<i64>=st.db.query_row(&format!("SELECT min(m.id) FROM messages m JOIN members b ON b.thread_id=m.thread_id AND b.agent_id=?1 WHERE m.thread_id=?2 AND m.sender<>?1 AND m.id>b.last_notified AND m.id<=?3 AND m.id NOT IN ({ids}) AND EXISTS(SELECT 1 FROM member_intervals i WHERE i.thread_id=m.thread_id AND i.agent_id=?1 AND m.id>i.start_after AND (i.end_after IS NULL OR m.id<=i.end_after))"),params![agent,tid,through],|r|r.get(0))?;
-                    st.db.execute("UPDATE members SET last_notified=max(last_notified,?3) WHERE agent_id=?1 AND thread_id=?2",params![agent,tid,gap.map_or(through,|id|id-1)])?;
-                }
-            }
+        page.finish(&q)
+    }
+
+    /// Confirm only complete inbox bodies after the HTTP response was written.
+    pub(crate) fn confirm_inbox_read(&self, agent: i64, delivered: &[(i64, i64)]) -> R<()> {
+        if delivered.is_empty() {
+            return Ok(());
         }
-        Ok(result)
+        let mut st = self.lock();
+        st.atomic(|st| {
+            let ids = delivered.iter().map(|(_,mid)|mid.to_string()).collect::<Vec<_>>().join(",");
+            let mut throughs = BTreeMap::new();
+            for &(tid, mid) in delivered {
+                throughs.entry(tid).and_modify(|v: &mut i64| *v=(*v).max(mid)).or_insert(mid);
+            }
+            for (tid, through) in throughs {
+                let gap: Option<i64> = st.db.query_row(&format!("SELECT min(m.id) FROM messages m JOIN members b ON b.thread_id=m.thread_id AND b.agent_id=?1 WHERE m.thread_id=?2 AND m.sender<>?1 AND m.id>b.last_notified AND m.id<=?3 AND m.id NOT IN ({ids}) AND EXISTS(SELECT 1 FROM member_intervals i WHERE i.thread_id=m.thread_id AND i.agent_id=?1 AND m.id>i.start_after AND (i.end_after IS NULL OR m.id<=i.end_after))"),params![agent,tid,through],|r|r.get(0))?;
+                st.db.execute("UPDATE members SET last_notified=max(last_notified,?3) WHERE agent_id=?1 AND thread_id=?2",params![agent,tid,gap.map_or(through,|id|id-1)])?;
+            }
+            Ok(())
+        })
     }
 
     // ---------- views ----------
@@ -8410,6 +8423,9 @@ impl App {
             || q.after.is_some_and(|x| x <= 0)
         {
             return Err(bad("use one positive before or after event ID"));
+        }
+        if q.agent.is_some_and(|id| id < 0) {
+            return Err(bad("agent must be 0 (user) or a positive agent ID"));
         }
         let st = self.lock();
         let project = Self::viewer_project(&st, project, viewer)?;
@@ -16315,6 +16331,47 @@ mod tests {
         assert_eq!(app.inbox(1, "new").unwrap()[0]["id"], mid);
         assert_eq!(app.lock().agent(1).unwrap().state, "idle");
         assert!(app.lock().procs.is_empty());
+    }
+
+    #[test]
+    fn a_postcommit_recipient_status_error_cannot_turn_a_saved_send_into_a_failure() {
+        let app = app_with_two_projects();
+        app.lock()
+            .db
+            .execute(
+                "UPDATE agents SET state='closed',wake_why=x'00' WHERE id=1",
+                [],
+            )
+            .unwrap();
+        let (tid, _) = app
+            .new_thread(0, Some(1), "delivery", &["1".into()], true, &[])
+            .unwrap();
+        let (mid, not_woken) = app.post(0, tid, "saved once").unwrap();
+        assert!(
+            not_woken
+                .iter()
+                .any(|(id, reason)| *id == 1 && reason.contains("message saved"))
+        );
+        assert_eq!(
+            app.lock()
+                .db
+                .query_row(
+                    "SELECT count(*) FROM messages WHERE thread_id=?1",
+                    [tid],
+                    |r| r.get::<_, i64>(0)
+                )
+                .unwrap(),
+            1
+        );
+        assert_eq!(app.message_for(mid, Some(1)).unwrap()["text"], "saved once");
+    }
+
+    #[test]
+    fn negative_history_agent_filter_is_rejected() {
+        let app = app_with_two_projects();
+        let mut q = history_query();
+        q.agent = Some(-1);
+        assert_eq!(app.history(Some(1), None, q).unwrap_err().0, 400);
     }
 
     #[test]
