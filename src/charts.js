@@ -144,15 +144,19 @@
     root.append(tools,note,feedback,panelsHost,editor,empty,summary);
     host.replaceChildren(root);
     let draft=null,gesture=null;
-    const observer=new ResizeObserver(entries=>{
-      if(destroyed)return;
-      for(const {target} of entries){
+    // Updating an SVG can change the observed viewport (including its
+    // scrollbars). Draw once after the current resize delivery has finished.
+    let resizeFrame=null;
+    const observer=new ResizeObserver(()=>{
+      if(destroyed||resizeFrame!=null)return;
+      resizeFrame=requestAnimationFrame(()=>{
+        resizeFrame=null;
+        if(destroyed)return;
         for(const panel of panels.values()){
-          if(panel.viewport===target&&target.clientWidth&&panel.viewportWidth!==target.clientWidth){
-            drawPanel(panel,panel.metric,panel.rows,panel.domain);
-          }
+          const width=panel.viewport.clientWidth;
+          if(width&&panel.viewportWidth!==width)drawPanel(panel,panel.metric,panel.rows,panel.domain);
         }
-      }
+      });
     });
 
     function clearDraft(){
@@ -438,7 +442,7 @@
       render(redraw);
     }
     update(initial);
-    return {update,get selecting(){return !!(draft||gesture);},destroy(){if(destroyed)return;destroyed=true;observer.disconnect();panels.clear();if(root.parentNode===host)root.remove();}};
+    return {update,get selecting(){return !!(draft||gesture);},destroy(){if(destroyed)return;destroyed=true;observer.disconnect();if(resizeFrame!=null)cancelAnimationFrame(resizeFrame);panels.clear();if(root.parentNode===host)root.remove();}};
   }
   function createPanel(host,options={}){
     const request=options.request;if(typeof request!=='function')throw new TypeError('Chart request callback is required');

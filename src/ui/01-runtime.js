@@ -354,6 +354,9 @@
     const setHTML = (node, value) => setContent(node, value, true);
     function clearContent(node) {
       // A reused view must not retain cached or queued content from its previous subject.
+      // WebKit can retain a non-collapsed selection in a closed dialog even
+      // after its children are gone. It must not defer the new subject.
+      if (hasSelectedText(node)) getSelection().removeAllRanges();
       deferredContent.delete(node);delete node._renderedHTML;node.replaceChildren();
     }
     const viewKey = node => node.nodeType === Node.ELEMENT_NODE ? node.dataset.part || (node.dataset.action && `action:${node.dataset.action}:${node.dataset.id}`) : null;

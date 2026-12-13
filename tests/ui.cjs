@@ -229,9 +229,17 @@ async function fixture(run) {
     const agent=data.agents.find(a=>a.id===id&&(!project||a.project===project)); if(agent)agent.locks=[];
     for(const lock of data.locks || [])if(lock.holder===id&&(!project||lock.project==null||lock.project===project))Object.assign(lock,{holder:null,holder_name:null,acquired_at:null,expires_at:null});
   };
+  let closing = false;
   const server = http.createServer(async (req, res) => {
     let raw = '';
-    for await (const chunk of req) raw += chunk;
+    try {
+      for await (const chunk of req) raw += chunk;
+    } catch (error) {
+      // Closing WebKit can cancel an in-flight background request. Never
+      // execute a partial body or hide a disconnect during the test itself.
+      if (closing && req.aborted && error.code === 'ECONNRESET') return;
+      throw error;
+    }
     const body = raw ? JSON.parse(raw) : null;
     const wireUrl=req.url,url = new URL(req.url,'http://localhost'), wireQuery=url.search;
     let pathname=url.pathname;
@@ -705,6 +713,7 @@ async function fixture(run) {
     await run(page, data);
     assert.deepEqual(errors, [], 'no uncaught page errors');
   } finally {
+    closing = true;
     await browser?.close();
     await new Promise(resolve => server.close(resolve));
   }
@@ -7722,8 +7731,12 @@ test('live agent updates preserve unrelated nodes, selected task text, focused c
   await manualPolling(page); await reloadPage(page);
   const task='[data-agent="10"] .agent-task';
   await page.locator(task).scrollIntoViewIfNeeded();
-  const selected=await selectText(page,task);
+  // WebKit clears an existing document selection on button focus. Establish
+  // both conditions before the refresh whose behavior is under test.
   await page.evaluate(()=>{window.retainedCard=document.querySelector('[data-agent="10"]');window.retainedOther=document.querySelector('[data-agent="9"]');window.retainedButton=document.querySelector('[data-agent="10"] [data-action=details]');window.retainedButton.focus({preventScroll:true});});
+  const selected=await selectText(page,task);
+  assert.match(selected,/Stable task 10/);
+  assert.equal(await page.evaluate(()=>document.activeElement===window.retainedButton),true);
   const top=await page.locator(task).evaluate(node=>node.getBoundingClientRect().top);
   Object.assign(data.agents[19],{status:'A status update that changes an earlier card. '.repeat(12),waiting:{started_at:1,expires_at:9999999999,remaining_secs:80}});
   Object.assign(data.agents[9],{total_tokens:2000,context:200});
