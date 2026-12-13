@@ -9625,3 +9625,42 @@ test('scheduling a launch uses the selected project and reset window, with cance
   assert.equal(data.requests.at(-1).body.at_reset,'five_hour');
   assert.equal(data.requests.at(-1).body.not_before,undefined);
 }));
+
+test('thread polling skips the hidden roster, locks and activity and catches up on return', async () => fixture(async (page,data) => {
+  data.agents=designAgents();
+  data.threads=[conversation([])];
+  await manualPolling(page);
+  await reloadPage(page);
+  await page.locator('[data-page=threads]').click();
+  await page.locator('[data-thread="1"]').click();
+  await page.locator('#message-form textarea').fill('Keep this draft');
+  data.getRequests.length=0;
+  data.agents[0].status='Work updated in the background';
+  data.locks=[{id:1,project:projectId(1),name:'Build machine',holder:null}];
+  data.activity=[{id:1,project:projectId(1),at:1720000001,actor:'user',what:'registered a new resource'}];
+  await page.evaluate(()=>refresh());
+  const hiddenReads=data.getRequests.filter(url=>/^\/(locks|global-locks|activity)\?|^\/agents\?.*category=/.test(url));
+  assert.deepEqual(hiddenReads,[]);
+  assert.equal(await page.locator('#message-form textarea').inputValue(),'Keep this draft');
+  await page.locator('[data-page=overview]').click();
+  await page.getByText('Work updated in the background',{exact:false}).first().waitFor();
+  assert.match(await page.locator('#locks').textContent(),/Build machine/);
+  assert.match(await page.locator('#activity').textContent(),/registered a new resource/);
+}));
+
+test('switching projects away and back while Overview is hidden restores all three lists',async()=>fixture(async(page,data)=>{
+  data.agents=designAgents();
+  data.locks=[{id:1,project:projectId(1),name:'Shared build',holder:null}];
+  data.activity=[{id:1,project:projectId(1),at:1720000001,actor:'user',what:'set up build'}];
+  await manualPolling(page);await reloadPage(page);
+  await page.locator('[data-page=application]').click();
+  for (const id of [2,1]) {
+    await page.locator('#project-select').selectOption(projectId(id));
+    await page.waitForFunction(id=>state.project.id===id && !refreshPending,projectId(id));
+  }
+  await page.locator('[data-page=overview]').click();
+  await page.waitForFunction(()=>!refreshPending);
+  assert.equal(await page.locator('#agents [data-agent]').count(),4);
+  assert.match(await page.locator('#locks').textContent(),/Shared build/);
+  assert.match(await page.locator('#activity').textContent(),/set up build/);
+}));

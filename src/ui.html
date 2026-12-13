@@ -1892,7 +1892,11 @@
           state.overviewRevision = overview.revision;
           state.revisions = overview.revisions;
         }
-        const collections = ['projects','configs','agents','threads','locks','activity',...($('#page-overview').classList.contains('active') ? ['global-locks'] : []),...(!agentSearchTimer && !allAgentPages && !$('#agent-panel-body').hidden ? ['agentBrowser'] : [])];
+        const collections = ['projects','configs','agents','threads'];
+        if ($('#page-overview').classList.contains('active')) {
+          collections.push('locks','global-locks','activity');
+          if (!agentSearchTimer && !allAgentPages && !$('#agent-panel-body').hidden) collections.push('agentBrowser');
+        }
         const results = await Promise.allSettled(collections.map(key => loadCollection(key)));
         panelErrors = results.flatMap((result,index)=>result.status === 'rejected' ? [`${collections[index] === 'agentBrowser' ? 'agent results' : collections[index]}: ${result.reason.message}`] : []);
         if (request !== state.overviewRequest) return;
@@ -1940,7 +1944,16 @@
       ]);
     }
 
-    function render() { renderProject(); renderUsage(); renderStats(); renderAgents(); renderLocks(); renderActivity(); renderThreads(); renderRestartResume(); renderStorage(); updatePaging(); syncHistoryPanels(); syncProjectDataPanel(); }
+    let renderedOverviewProject;
+    function renderOverviewPanels() {
+      renderedOverviewProject = state.selectedProject;
+      renderStats(); renderAgents(); renderLocks(); renderActivity();
+    }
+    function render() {
+      renderProject(); renderUsage();
+      if (renderedOverviewProject !== state.selectedProject || $('#page-overview').classList.contains('active')) renderOverviewPanels();
+      renderThreads(); renderRestartResume(); renderStorage(); updatePaging(); syncHistoryPanels(); syncProjectDataPanel();
+    }
     let projectDataPanel=null;
     function syncProjectDataPanel() {
       if(!window.acomProjectData?.mount)return;
@@ -1968,6 +1981,12 @@
     function setSelectedProject(project) {
       if (state.selectedProject !== project) {
         state.agentCounts=null; state.resourceCounts=null;
+        // A hidden page might not load again until after a round trip to this project.
+        // Invalidate its revision together with the items, including any outstanding request.
+        for (const key of ['agents','agentBrowser','threads','locks','global-locks','activity']) {
+          state[key] = [];
+          delete state.pages[key];
+        }
         pinnedStat=null; showStat(null);
         if (allAgentPages) stopLoadingAgents();
         setAgentsCollapsed(false);
@@ -2701,7 +2720,7 @@
     }
     function renderLocks() {
       $('#new-global-lock').disabled = !state.selectedProject;
-      if ($('#page-overview').classList.contains('active')) renderSharedLocks();
+      renderSharedLocks();
       const page = state.pages.locks?.scope === collectionPath('locks') ? state.pages.locks : null;
       setText($('#lock-count'), page?.total == null ? '' : fmt(page.total));
       if (!page || !state.locks.length) {
@@ -2798,7 +2817,7 @@
     function threadAgentName(id) {
       if (!Number.isSafeInteger(id) || id < 0) return 'unavailable';
       if (id === 0) return 'you';
-      const name = findAgent(id)?.name;
+      const name = state.agents.find(agent=>agent.id===id)?.name ?? state.agentBrowser.find(agent=>agent.id===id && agent.project===state.selectedProject)?.name;
       return name ? `#${id} ${name}` : `#${id}`;
     }
     function agentReference(id, label) {
@@ -5930,7 +5949,6 @@
       state.overviewRevision = null; state.settingsRevision = null;
       state.project = state.projects.find(p => p.id === state.selectedProject);
       clearTimeout(agentSearchTimer); agentSearchTimer = null;
-      for (const key of ['agents', 'agentBrowser', 'threads', 'locks', 'global-locks', 'activity']) state[key] = [];
       resetThread(); const navigation=$('#settings-jump'); navigation.remove(); $('#settings-form').replaceChildren(navigation); render(); await refresh();
     });
     $('#remove-project').addEventListener('click', async () => {
