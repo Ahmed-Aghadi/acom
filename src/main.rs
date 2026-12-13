@@ -210,8 +210,14 @@ User commands (they act on the project the current folder is in):
   usage-check claude|codex                Request a provider refresh (does not wait for new usage)
   storage read [--all-projects] / storage cleanup logs|native [--confirm] [--permanent]
   check-activity PATH / export-output FILE   Offline parser report / captured stdout
-  storage backups AGENT / storage recover AGENT SESSION NEW_DIRECTORY
-                                          List or extract verified provider-native session files
+  storage backups AGENT / storage revisions|changes AGENT SESSION [--after ID]
+                                          List saved native sessions, revisions or file changes
+  storage compare AGENT SESSION REVISION PATH [--before N --after N]
+                                          First-difference byte windows, at most 4 KiB on each side
+  storage recover AGENT SESSION NEW_DIRECTORY [--revision ID]
+                                          Verify and extract latest or a retained revision
+  storage prune AGENT SESSION THROUGH [--confirm --preview-token TOKEN]
+                                          Preview then explicitly remove old revisions, never latest
   metrics [--global] samples|series|latest|summary|maintain|reset ...
                                           Bounded history; maintenance previews until --confirm
   watch [--after ID] [--agents IDs --states STATES] [--messages --thread TID] [--lock NAME [--global]] [--timeout 60s]
