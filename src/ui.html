@@ -19,19 +19,21 @@
 
     :root {
       color-scheme: light;
-      --bg:#f7f8f8; --panel:#fff; --surface:#eff2f2; --sidebar:#fcfdfd;
-      --ink:#172328; --secondary:#3f5055; --muted:#55666c; --line:#dce3e4;
-      --accent:#00675e; --accent-soft:#dcf3ed; --primary:#006e61; --primary-hover:#005b51; --on-primary:#fff;
+      --bg:#f5f3ee; --panel:#fffefa; --surface:#efeee9; --sidebar:#faf9f5;
+      --ink:#202c29; --secondary:#3f534c; --muted:#5a6b64; --line:#dedfd8;
+      --accent:#126b5d; --accent-soft:#e0f0e7; --primary:#126b5d; --primary-hover:#0d594e; --on-primary:#fff;
+      --rail:#173b34; --rail-ink:#f1f7f1; --rail-muted:#bed2c7; --rail-hover:#2b5148; --rail-active:#d9eee2; --rail-active-ink:#15382f; --rail-line:#49685e;
       --warn:#89500b; --danger:#b32c41; --success:#126b4a; --info:#3c56a4;
       --shadow:0 1px 2px #122c3010; --overlay-shadow:0 12px 48px #07181f26;
       --mono:ui-monospace,SFMono-Regular,Consolas,monospace; --ease:cubic-bezier(.22,1,.36,1);
-      --workspace-gutter:clamp(24px,2.2vw,40px); --sidebar-width:232px;
+      --workspace-gutter:clamp(20px,2vw,36px); --sidebar-width:252px; --dock-height:calc(64px + env(safe-area-inset-bottom));
     }
     :root[data-theme="dark"] {
       color-scheme:dark;
-      --bg:#101213; --panel:#191c1e; --surface:#23282b; --sidebar:#141718;
-      --ink:#f0f5f6; --secondary:#c5cfd1; --muted:#a1afb4; --line:#30383b;
-      --accent:#76dfc8; --accent-soft:#183b35; --primary:#73dfc1; --primary-hover:#91ead2; --on-primary:#062f29;
+      --bg:#171d1c; --panel:#202827; --surface:#29332f; --sidebar:#1c2724;
+      --ink:#f0f3ed; --secondary:#d0dbd3; --muted:#afbeb4; --line:#3b4942;
+      --accent:#85dcc0; --accent-soft:#25463b; --primary:#86ddc1; --primary-hover:#a0ecd4; --on-primary:#102d25;
+      --rail:#102b25; --rail-ink:#f0f6ef; --rail-muted:#b6ccbf; --rail-hover:#24473a; --rail-active:#d3eadc; --rail-active-ink:#12382b; --rail-line:#3a5a4c;
       --warn:#f1be74; --danger:#ff959c; --success:#78dfaa; --info:#abbdff;
       --shadow:none; --overlay-shadow:0 16px 56px #0006;
     }
@@ -39,8 +41,8 @@
     [hidden] { display: none !important; }
     html { scroll-padding-top: 100px; scrollbar-gutter: stable; }
     html:has(dialog[open]), body:has(dialog[open]) { overflow: hidden; }
-    body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.5 Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; font-variant-numeric: tabular-nums; }
-    h1, h2, h3, h4, strong { font-weight: 600; }
+    body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.5 Inter, ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; font-variant-numeric: tabular-nums; }
+    h1, h2, h3, h4, strong { font-weight: 650; }
     button, input, select, textarea { font: inherit; }
     button { cursor: pointer; }
     button, a, input, select, textarea { -webkit-tap-highlight-color: transparent; }
@@ -51,55 +53,69 @@
     .app-shell { display: grid; grid-template-columns: var(--sidebar-width) minmax(0,1fr); min-height: 100dvh; }
     :root[data-sidebar-collapsed="true"] .app-shell { grid-template-columns: minmax(0,1fr); }
     :root[data-sidebar-collapsed="true"] .sidebar { display: none; }
-    .sidebar { position: sticky; top: 0; height: 100dvh; overflow-y: auto; display: flex; flex-direction: column; padding: 0 12px 14px; border-right: 1px solid var(--line); background: var(--sidebar); color: var(--ink); }
-    .brand-row { min-height:60px; display:flex; align-items:center; justify-content:space-between; margin-bottom:12px; padding:0 10px; }
+    .sidebar { position: sticky; top: 0; height: 100dvh; overflow-y: auto; display: flex; flex-direction: column; padding: 0 13px 18px; border-right: 1px solid var(--rail-line); background: var(--rail); color: var(--rail-ink); scrollbar-color:var(--rail-line) transparent; }
+    .brand-row { min-height:68px; display:flex; align-items:center; justify-content:space-between; margin-bottom:16px; padding:0 10px; border-bottom:1px solid var(--rail-line); }
     .sidebar-close { display:none; width:36px; padding:4px; border-color:transparent; font-size:20px; }
-    .brand { display:flex; align-items:center; gap:10px; font-size:23px; font-weight:700; letter-spacing:-.05em; }
-    .brand-mark { width:30px; height:30px; flex:none; color:var(--primary); }
+    .brand { display:flex; align-items:center; gap:10px; font-size:24px; font-weight:750; letter-spacing:-.065em; color:var(--rail-ink); }
+    .brand-mark { width:31px; height:31px; flex:none; color:#d9eee2; }
     .nav-scrim { display:none; }
-    .navigation .sidebar-label { margin-bottom:4px; }
+    .mobile-dock { display:none; }
+    .navigation .sidebar-label { margin-bottom:5px; }
     .sidebar-label, .eyebrow { font-size: 12px; font-weight: 500; }
-    .sidebar-label { margin:0 10px 8px; color:var(--muted); font-weight:600; }
-    .project-banner { margin:0 0 12px; padding:14px 0 8px; border-top:1px solid var(--line); min-width:0; }
-    .project-banner label { margin:0 6px; font-size:12px; font-weight:600; color:var(--muted); }
-    .project-banner select { padding:9px 8px; background:var(--panel); font-size:13px; color:var(--ink); }
-    .project-banner code { display:block; color:var(--muted); white-space:normal; overflow-wrap:anywhere; font-size:12px; }
-    .project-actions { display:flex; gap:4px; margin:0 4px; }
-    .sidebar button { background:transparent; color:var(--secondary); }
-    .sidebar button:hover { background:var(--surface); border-color:transparent; color:var(--ink); }
-    .project-actions button { padding:4px 6px; border-color:transparent; font-size:12px; min-height:32px; }
-    .project-actions button:first-child { color:var(--accent); }
-    .project-actions button:last-child { margin-left:auto; }
-    .navigation { display:grid; gap:3px; margin-bottom:12px; }
-    .installation-route :is(.project-banner, nav[aria-label="Project views"], .system-controls > .sidebar-label, [aria-label="Current project actions"], .top [data-open="launch-dialog"]) { display:none; }
-    .home-link { margin-bottom:14px; display:flex; align-items:center; gap:12px; padding:8px 12px; border-radius:6px; font-weight:500; color:var(--secondary); text-decoration:none; }
-    .home-link:hover { background:var(--surface); }
-    .home-link[aria-current="page"], .navigation button.active { background:var(--accent-soft); color:var(--accent); font-weight:600; }
-    .navigation button { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 36px; padding: 8px 12px; border: 1px solid transparent; text-align: left; font-weight: 500; color: var(--secondary); }
-    .navigation button.active > .icon { color: var(--accent); }
+    .sidebar-label { margin:0 11px 8px; color:var(--rail-muted); font-weight:700; letter-spacing:.08em; text-transform:uppercase; }
+    .project-banner { margin:0 0 24px; min-width:0; }
+    .project-banner label { display:block; margin:0 0 8px; font-size:12px; font-weight:700; letter-spacing:.08em; text-transform:uppercase; color:var(--rail-muted); }
+    .project-switcher-row { display:flex; align-items:flex-end; gap:7px; }
+    .project-switcher-row label { flex:1; min-width:0; margin:0; }
+    .sidebar .project-switcher-row button { flex:none; display:grid; place-items:center; width:42px; height:42px; padding:8px; border:1px solid var(--rail-line); color:var(--rail-ink); }
+    .project-select-wrap { display:block; position:relative; }
+    .project-select-wrap > .icon { position:absolute; right:12px; top:50%; transform:translateY(-50%); pointer-events:none; width:17px; color:var(--rail-muted); }
+    .project-banner select { width:100%; appearance:none; padding:10px 36px 10px 12px; border-color:var(--rail-line); background:var(--rail-hover); font-size:14px; font-weight:650; color:var(--rail-ink); }
+    .project-banner select:disabled { opacity:.6; }
+    .project-banner code { display:block; color:var(--rail-muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; font-size:12px; }
+    .project-actions { display:flex; gap:6px; margin-top:8px; }
+    .sidebar button { background:transparent; border-color:transparent; color:var(--rail-muted); }
+    .sidebar button:hover { background:var(--rail-hover); border-color:transparent; color:var(--rail-ink); }
+    .project-actions button { flex:1; padding:5px 7px; border:1px solid var(--rail-line); font-size:12px; min-height:34px; }
+    .project-actions button:first-child { color:var(--rail-ink); }
+    .project-actions button:last-child { color:var(--rail-muted); }
+    .rail-disclosure { margin:6px 0 0; border-top:1px solid var(--rail-line); }
+    .rail-disclosure > summary { display:flex; align-items:center; justify-content:space-between; width:100%; min-height:38px; padding:7px 10px; color:var(--rail-muted); font-size:12px; font-weight:650; }
+    .rail-disclosure > summary:hover { background:var(--rail-hover); color:var(--rail-ink); }
+    .rail-disclosure > summary::after { content:''; width:7px; height:7px; margin:-4px 4px 0 8px; border:solid currentColor; border-width:0 1.5px 1.5px 0; transform:rotate(45deg); transition:transform 160ms var(--ease); }
+    .rail-disclosure[open] > summary::after { transform:rotate(225deg); }
+    .navigation { display:grid; gap:3px; margin-bottom:13px; }
+    .installation-route :is(.project-banner, nav[aria-label="Project views"], .system-controls #project-bulk, .top [data-open="launch-dialog"]) { display:none; }
+    .home-link { margin-bottom:20px; display:flex; align-items:center; gap:12px; min-height:40px; padding:8px 12px; border-radius:8px; font-weight:600; color:var(--rail-muted); text-decoration:none; }
+    .home-link:hover { background:var(--rail-hover); color:var(--rail-ink); }
+    .home-link[aria-current="page"], .navigation button.active { background:var(--rail-active); color:var(--rail-active-ink); font-weight:700; }
+    .navigation button { display: flex; align-items: center; gap: 12px; width: 100%; min-height:40px; padding:8px 12px; border: 1px solid transparent; border-radius:8px; text-align: left; font-weight: 550; color: var(--rail-muted); }
+    .navigation button.active > .icon { color:var(--rail-active-ink); }
     .icon { width: 18px; height: 18px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
-    .navigation .pill, .home-link .pill { margin-left:auto; padding:2px 5px; font-size:12px; white-space:nowrap; }
-    :is(.home-link,.navigation button)[aria-current=page] .pill { color:var(--on-primary); background:var(--primary); }
-    .system-controls { margin-top:auto; padding:20px 4px 0; }
-    .system-menu { border-top:1px solid var(--line); margin-top:12px; padding-top:8px; }
-    .system-menu > summary { width:100%; cursor:pointer; color:var(--muted); font-size:12px; }
-    .system-controls .actions { display:grid; gap:6px; }
-    .system-controls button { display:flex; align-items:center; justify-content:space-between; text-align:left; gap:4px; padding:5px 8px; min-height:34px; font-size:12px; }
-    .system-controls button:hover { border-color:var(--muted); }
-    .system-controls > .actions { grid-template-columns:repeat(2,minmax(0,1fr)); }
-    .system-controls > .actions button { justify-content:center; flex-wrap:wrap; background:var(--panel); }
-    .system-controls > .actions span { font-variant-numeric:tabular-nums; }
+    .navigation .pill, .home-link .pill { margin-left:auto; padding:2px 5px; font-size:12px; white-space:nowrap; background:var(--rail-hover); color:var(--rail-ink); }
+    :is(.home-link,.navigation button)[aria-current=page] .pill { color:var(--rail-active-ink); background:#b7dfcd; }
+    .system-controls { margin-top:auto; padding:16px 2px 0; }
+    .system-menu { margin-top:0; }
+    .system-menu > summary { cursor:pointer; }
+    .system-controls .actions { display:grid; gap:6px; padding:3px 4px 8px; }
+    .system-controls button { display:flex; align-items:center; justify-content:space-between; text-align:left; gap:4px; padding:5px 8px; min-height:34px; font-size:12px; border:1px solid var(--rail-line); }
+    .system-controls button:hover { border-color:var(--rail-muted); }
+    .system-controls #project-bulk > .actions { grid-template-columns:repeat(2,minmax(0,1fr)); }
+    .system-controls #project-bulk > .actions button { justify-content:center; flex-wrap:wrap; }
+    .system-controls .actions span { font-variant-numeric:tabular-nums; }
     #resume-restart, #resume-project-restart { grid-column:1/-1; white-space:normal; }
-    .system-menu .actions { margin-top:8px; }
+    .system-menu .actions { margin-top:4px; }
     .workspace { min-width: 0; min-height: 100dvh; display: flex; flex-direction: column; }
-    .top { flex: none; min-height: 60px; display: flex; align-items: center; gap: 16px; padding: 8px var(--workspace-gutter); border-bottom: 1px solid var(--line); background: var(--panel); }
+    .top { flex: none; min-height: 60px; display: flex; align-items: center; gap: 14px; padding: 8px var(--workspace-gutter); border-bottom: 1px solid var(--line); background: var(--panel); }
     .breadcrumb { display: flex; align-items: center; gap:10px; min-width:0; color:var(--muted); font-size:14px; }
     #workspace-project { max-width: 28vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .breadcrumb strong { color:var(--ink); font-weight:600; }
+    .breadcrumb strong { color:var(--ink); font-weight:700; }
     .top .actions { margin-left:auto; align-items:center; }
     .top .icon-button { border-color:transparent; background:transparent; color:var(--secondary); }
     .top .icon-button:hover { background:var(--surface); }
-    .top .primary, .directory-add { font-weight:600; }
+    .top .primary { display:inline-flex; align-items:center; gap:5px; font-weight:650; }
+    .top .primary .icon { width:16px; height:16px; }
+    .directory-add { font-weight:600; }
     .top .actions { flex:none; }
     #jump-open { display:flex; align-items:center; gap:10px; margin-left:auto; width:clamp(240px,24vw,376px); min-height:36px; font-size:13px; font-weight:400; background:var(--bg); color:var(--muted); }
     #jump-open kbd { margin-left:auto; padding:1px 6px; border-radius:4px; background:var(--panel); border:1px solid var(--line); font:inherit; font-size:12px; }
@@ -753,8 +769,10 @@
     .details dd { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: start; gap: 8px; }
     .detail-value { min-width: 0; }
     .copy-line { display: flex; align-items: start; gap: 8px; min-width: 0; }
-    .project-banner .copy-line { margin:6px 4px 0 10px; align-items:center; gap:2px; }
+    .project-banner .copy-line { margin:5px 4px 0; align-items:center; gap:2px; }
     .project-banner .copy-line code { flex: 1; min-width: 0; margin: 0; }
+    .project-banner button.copy-button { color:var(--rail-muted); }
+    .project-banner button.copy-button:hover { color:var(--rail-ink); }
     button.copy-button { display: inline-grid; place-items: center; flex: none; width: 28px; min-height: 28px; padding: 4px; color: var(--muted); background: transparent; border-color: transparent; }
     .copy-button .icon { width: 16px; height: 16px; }
     .coordination-warning { margin: 12px 0; padding: 12px; border: 1px solid var(--warn); border-radius: 8px; overflow-wrap: anywhere; }
@@ -878,15 +896,29 @@
     }
     @media (max-width: 800px) {
       :root { --workspace-gutter: 16px; }
-      html { scroll-padding-top: 14px; }
+      html { scroll-padding-top: 14px; scroll-padding-bottom:var(--dock-height); }
       .app-shell { display: block; }
       .sidebar-close { display:inline-grid; place-items:center; }
       .brand-row { min-height:44px; }
       .sidebar { position:fixed; inset:0 auto 0 0; z-index:42; width:min(310px,calc(100% - 44px)); height:100dvh; padding:16px; overflow:auto; overscroll-behavior:contain; box-shadow:var(--overlay-shadow); }
       :root[data-sidebar-collapsed="false"] { overflow:hidden; }
-      :root[data-sidebar-collapsed="false"] .nav-scrim { display:block; position:fixed; inset:0; z-index:41; background:#090e1870; }
+      :root[data-sidebar-collapsed="false"] .nav-scrim { display:block; position:fixed; inset:0; z-index:41; background:#0b221bc2; }
+      .mobile-dock { position:fixed; inset:auto 0 0; z-index:30; display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); align-items:stretch; height:var(--dock-height); padding:4px 6px max(4px,env(safe-area-inset-bottom)); border-top:1px solid var(--line); background:var(--panel); box-shadow:0 -5px 20px #152d1e0d; }
+      .mobile-dock :is(a,button) { position:relative; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:2px; min-width:0; min-height:52px; padding:4px 1px; border:0; border-radius:7px; background:transparent; color:var(--muted); font-size:11px; font-weight:650; line-height:1.2; text-align:center; text-decoration:none; }
+      .mobile-dock :is(a,button):hover { background:var(--surface); color:var(--ink); }
+      .mobile-dock :is(a,button):focus-visible { outline-offset:-2px; }
+      .mobile-dock :is(a,button)[aria-current=page], .mobile-dock #mobile-more.contains-current { color:var(--accent); }
+      .mobile-dock :is(a,button)[aria-current=page]::before, .mobile-dock #mobile-more.contains-current::before { content:""; position:absolute; inset:-5px 18% auto; height:3px; border-radius:0 0 3px 3px; background:var(--accent); }
+      .mobile-dock .icon { width:19px; height:19px; stroke-width:1.8; }
+      .dock-glyph { position:relative; line-height:0; }
+      .dock-badge { position:absolute; top:-6px; left:13px; display:grid; place-items:center; min-width:16px; height:16px; padding:0 3px; border-radius:10px; background:var(--primary); color:var(--on-primary); font-size:10px; line-height:1; }
+      .installation-route .mobile-dock [data-dock-page] { display:none; }
+      .installation-route .mobile-dock { grid-template-columns:repeat(2,minmax(0,1fr)); }
       .top { gap:8px; }
-      main { padding-top: 20px; padding-bottom: 24px; }
+      main { padding-top:20px; padding-bottom:calc(24px + var(--dock-height)); }
+      body:has(#page-threads.active) .workspace { height:calc(100dvh - var(--dock-height)); }
+      body:has(#page-threads.active) main { padding-bottom:14px; }
+      .toast { bottom:calc(var(--dock-height) + 12px); }
       .usage-bar { display: block; } .usage-heading { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; margin-bottom: 12px; }
       .usage { gap: 16px; }
       .page-heading { margin-bottom: 20px; }
@@ -920,9 +952,10 @@
       .top { min-height:52px; gap:4px; padding:6px 10px; }
       .top .actions { gap:4px; }
       .top .primary { padding:7px 10px; }
-      .breadcrumb { display:grid; gap:0; line-height:1.25; font-size:12px; }
-      #workspace-project { max-width:100%; }
-      .breadcrumb > span:nth-child(2), .installation-route #workspace-project { display:none; } .top .live { margin-left: 0; } .top .actions { margin-left: auto; }
+      .breadcrumb { display:grid; gap:0; line-height:1.15; font-size:13px; }
+      #workspace-project { display:block; max-width:85px; font-size:11px; }
+      .breadcrumb > span:nth-child(2), .installation-route #workspace-project { display:none; }
+      .top .live { margin-left: 0; } .top .actions { margin-left: auto; }
       .top .live { gap: 4px; }
       .top .icon-button { width: 32px; padding: 6px; }
       .usage { grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; }
@@ -947,6 +980,14 @@
       .connection-banner { align-items: start; padding: 12px; }
       .history-list .event { grid-template-columns: minmax(0,1fr); gap: 4px; }
     }
+    @media (max-width: 350px) {
+      .breadcrumb { display:flex; font-size:14px; }
+      #workspace-project { display:none; }
+    }
+    @media (max-width: 800px) and (max-height: 600px) {
+      body:has(#page-threads.active .thread-layout.conversation-open) .mobile-dock { display:none; }
+      body:has(#page-threads.active .thread-layout.conversation-open) .workspace { height:100dvh; }
+    }
     @media (prefers-reduced-motion: reduce) { *, *:before, *:after { transition: none !important; animation: none !important; scroll-behavior: auto !important; } }
 
     .section-tabs { display:flex; flex-wrap:wrap; gap:4px; padding:8px 0; border-bottom:1px solid var(--line); }
@@ -957,7 +998,7 @@
     [role=tabpanel]:focus-visible { outline-offset:-3px; }
     summary { width:fit-content; max-width:100%; min-height:36px; padding:6px 8px; border-radius:6px; }
     summary:hover { background:var(--surface); }
-    .utility-navigation { margin-top:4px; padding-top:12px; border-top:1px solid var(--line); }
+    .utility-navigation { margin-top:8px; padding-top:14px; border-top:1px solid var(--rail-line); }
     .navigation button:not(:has(svg)) { padding-left:42px; }
     .settings-jump { margin:0 -24px; padding:8px 24px; background:var(--panel); }
     .config-selection { display:grid; grid-template-columns:minmax(0,1fr); padding:16px 0; gap:12px; }
@@ -1102,18 +1143,21 @@
   <a class="skip-link" href="#main-content">Skip to workspace</a>
   <div class="app-shell">
     <aside class="sidebar" id="workspace-sidebar" aria-label="Workspace navigation">
-      <div class="brand-row"><div class="brand"><svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="9" fill="currentColor"/><path fill="var(--on-primary)" d="M5 24 14 7h5l-9 17zm9 0 6.6-12.5L27 24h-5l-1.5-3-1.5 3z"/></svg>acom</div><button class="sidebar-close" data-sidebar-toggle aria-controls="workspace-sidebar" aria-label="Hide sidebar" title="Hide sidebar">×</button></div>
+      <div class="brand-row"><div class="brand"><svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="9" fill="currentColor"/><path fill="#15382f" d="M5 24 14 7h5l-9 17zm9 0 6.6-12.5L27 24h-5l-1.5-3-1.5 3z"/></svg>acom</div><button class="sidebar-close" data-sidebar-toggle aria-controls="workspace-sidebar" aria-label="Hide sidebar" title="Hide sidebar"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5l14 14M19 5 5 19"/></svg></button></div>
       <a href="/" class="home-link" id="all-projects-link"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h7l2 2h9v12H3zM5 3h6l2 2h6"/></svg>All projects<span id="unread-total" class="pill unread" hidden></span></a>
       <div class="project-banner">
-        <label>Project <select id="project-select" aria-label="Project"></select></label>
+        <div class="project-switcher-row"><label>Project <span class="project-select-wrap"><select id="project-select" aria-label="Project"></select><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></span></label><button type="button" data-open="project-dialog" aria-label="Add project" title="Add project"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button></div>
         <button class="small" data-more="projects" hidden>More projects</button>
         <div class="copy-line"><code id="project-path">Connecting…</code><button type="button" class="copy-button" data-copy-target="project-path" data-copy-label="Project path" aria-label="Copy project path" title="Copy project path" disabled><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h3"/></svg></button></div>
-        <div class="project-actions"><button data-open="project-dialog">Add project</button><button id="remove-project">Remove</button></div>
+        <details class="rail-disclosure" id="project-management"><summary>Manage project</summary>
+        <div class="project-actions"><button id="remove-project">Remove project</button></div>
+        </details>
       </div>
       <nav class="navigation" aria-label="Project views">
+        <p class="sidebar-label">Workspace</p>
         <button class="active" data-page="overview" aria-current="page"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>Overview</button>
         <button data-page="threads"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 11.5a8.4 8.4 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.4 8.4 0 0 1-3.8-.9L3 21l1.9-5.7a8.4 8.4 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.4 8.4 0 0 1 3.8-.9H13a8.5 8.5 0 0 1 8 8v.5z"/></svg>Threads <span id="project-unread" class="pill unread" hidden></span></button>
-        <button data-page="settings"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m10 3-.6 2.4-2 .9L5 5.7l-2 3.5 1.8 1.7v2.2L3 14.8l2 3.5 2.4-.6 2 .9L10 21h4l.6-2.4 2-.9 2.4.6 2-3.5-1.8-1.7v-2.2L21 9.2l-2-3.5-2.4.6-2-.9L14 3z"/><circle cx="12" cy="12" r="3"/></svg>Settings</button>
+        <button data-page="settings"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m10 3-.6 2.4-2 .9L5 5.7l-2 3.5 1.8 1.7v2.2L3 14.8l2 3.5 2.4-.6 2 .9L10 21h4l.6-2.4 2-.9 2.4.6 2-3.5-1.8-1.7v-2.2L21 9.2l-2-3.5-2.4.6-2-.9L14 3z"/><circle cx="12" cy="12" r="3"/></svg>Project settings</button>
         <button data-page="usage"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4v16h16M7 15l4-5 4 2 5-7"/></svg>Usage history</button>
       </nav>
       <nav class="navigation utility-navigation" aria-label="Installation views">
@@ -1123,13 +1167,13 @@
         <button data-page="storage"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16v13H4zM3 3h18v4H3zM9 11h6"/></svg>Storage &amp; archives</button>
       </nav>
       <div class="system-controls">
-        <p class="sidebar-label">Current project</p>
+        <details class="rail-disclosure" id="project-bulk"><summary>Project actions</summary>
         <div class="actions" aria-label="Current project actions">
           <button id="pause-project" disabled>Pause<span class="visually-hidden"> project</span> <span id="pause-project-count">(checking)</span></button>
           <button id="resume-project" disabled>Resume<span class="visually-hidden"> project</span> <span id="resume-project-count">(checking)</span></button>
           <button id="resume-project-restart" disabled>Resume restart-paused <span id="restart-project-count">(checking)</span></button>
-        </div>
-        <details class="system-menu" id="system-menu"><summary>All-project actions</summary>
+        </div></details>
+        <details class="rail-disclosure system-menu" id="system-menu"><summary>All-project actions</summary>
         <div class="actions">
           <button id="pause-all" title="All projects; stop processes, then release every held lock" disabled>Pause all <span id="pause-all-count">(checking · all projects)</span></button>
           <button id="resume-all" title="All projects" disabled>Resume all <span id="resume-all-count">(checking · all projects)</span></button>
@@ -1146,7 +1190,7 @@
         <div class="breadcrumb"><span id="workspace-project">Workspace</span><span aria-hidden="true">/</span><strong id="current-view">Overview</strong></div>
         <button type="button" id="jump-open" aria-label="Jump to a view or setting" aria-keyshortcuts="Control+k Meta+k" title="Jump to a view or setting (Ctrl or ⌘ K)" aria-haspopup="dialog"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/></svg><span>Jump to…</span><kbd>Ctrl K</kbd></button>
         <div class="actions"><div class="live" role="status"><span class="dot" id="live-dot"></span><span id="live-text">connecting</span></div>
-        <button class="icon-button" id="theme-toggle" aria-label="Switch to dark theme" title="Switch to dark theme"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.9 13a9 9 0 1 1-9.9-9.9A7 7 0 0 0 20.9 13z"/></svg></button><button class="primary" data-open="launch-dialog" disabled><span aria-hidden="true">＋ </span>Launch</button></div>
+        <button class="icon-button" id="theme-toggle" aria-label="Switch to dark theme" title="Switch to dark theme"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.9 13a9 9 0 1 1-9.9-9.9A7 7 0 0 0 20.9 13z"/></svg></button><button class="primary" data-open="launch-dialog" disabled><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Launch</button></div>
       </header>
       <section id="startup-hold" class="startup-hold" aria-label="Startup hold" hidden>
         <div role="status"><strong>Startup hold</strong><span class="meta" id="startup-hold-status"></span></div>
@@ -1343,6 +1387,13 @@
   </main>
     </div>
   </div>
+  <nav class="mobile-dock" aria-label="Quick views">
+    <a href="/" id="mobile-all-projects-link" aria-label="All projects"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h7l2 2h9v12H3zM5 3h6l2 2h6"/></svg><span>Projects</span></a>
+    <button type="button" data-dock-page="overview" aria-current="page"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg><span>Overview</span></button>
+    <button type="button" data-dock-page="threads"><span class="dock-glyph"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 11.5a8.4 8.4 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.4 8.4 0 0 1-3.8-.9L3 21l1.9-5.7a8.4 8.4 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.4 8.4 0 0 1 3.8-.9H13a8.5 8.5 0 0 1 8 8v.5z"/></svg><span id="dock-thread-unread" class="dock-badge" hidden></span></span><span>Threads</span></button>
+    <button type="button" data-dock-page="usage"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4v16h16M7 15l4-5 4 2 5-7"/></svg><span>Usage</span></button>
+    <button type="button" id="mobile-more" aria-controls="workspace-sidebar" aria-expanded="false"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg><span>More</span></button>
+  </nav>
 
   <dialog id="global-lock-dialog" aria-labelledby="global-lock-title"><form id="global-lock-form">
     <h2 id="global-lock-title">Create a cross-project lock</h2>
@@ -1830,6 +1881,11 @@
     applyTheme(stored('acom:theme'));
     applyMessageLayout(stored('acom:message-layout'));
     let sidebarPreference = stored('acom:sidebar-collapsed');
+    const mobileMore = document.getElementById('mobile-more');
+    let sidebarReturnFocus = document.getElementById('sidebar-toggle');
+    function focusSidebarOpener() {
+      (sidebarReturnFocus.getClientRects().length ? sidebarReturnFocus : document.getElementById('sidebar-toggle')).focus({preventScroll:true});
+    }
     function applySidebar(collapsed, persist = false) {
       const sidebar = document.getElementById('workspace-sidebar');
       const hadFocus = sidebar.contains(document.activeElement);
@@ -1837,6 +1893,8 @@
       document.documentElement.dataset.sidebarCollapsed = String(collapsed);
       document.querySelector('.workspace').inert = drawer;
       document.querySelector('.skip-link').inert = drawer;
+      document.querySelector('.mobile-dock').inert = drawer;
+      mobileMore.setAttribute('aria-expanded', String(drawer));
       if (drawer) {
         sidebar.setAttribute('role','dialog');
         sidebar.setAttribute('aria-modal','true');
@@ -1851,17 +1909,29 @@
         button.setAttribute('aria-label', collapsed ? 'Show sidebar' : 'Hide sidebar');
         button.title = collapsed ? 'Show sidebar' : 'Hide sidebar';
       });
-      if (collapsed && hadFocus) document.getElementById('sidebar-toggle').focus({preventScroll:true});
+      if (collapsed && hadFocus) focusSidebarOpener();
       if (drawer) sidebar.querySelector('.sidebar-close').focus({preventScroll:true});
       if (persist && !compactNavigation.matches) {
         sidebarPreference = String(collapsed);
         if (!storeValue('acom:sidebar-collapsed', sidebarPreference)) toast('Sidebar preference applies to this tab, but browser storage is unavailable.', true);
       }
     }
-    document.querySelectorAll('[data-sidebar-toggle]').forEach(button => button.addEventListener('click', () => applySidebar(document.documentElement.dataset.sidebarCollapsed !== 'true', true)));
+    document.querySelectorAll('[data-sidebar-toggle]').forEach(button => button.addEventListener('click', () => {
+      const opening = document.documentElement.dataset.sidebarCollapsed === 'true';
+      if (opening) sidebarReturnFocus = button;
+      applySidebar(!opening, true);
+    }));
+    mobileMore.addEventListener('click', () => {
+      sidebarReturnFocus = mobileMore;
+      applySidebar(false);
+    });
+    document.querySelectorAll('[data-dock-page]').forEach(button => button.addEventListener('click', () => {
+      clearEntryHash();
+      document.querySelector(`.sidebar [data-page="${button.dataset.dockPage}"]`).click();
+    }));
     document.querySelector('.nav-scrim').addEventListener('click', () => {
       applySidebar(true);
-      document.getElementById('sidebar-toggle').focus({preventScroll:true});
+      focusSidebarOpener();
     });
     document.getElementById('workspace-sidebar').addEventListener('keydown', event => {
       if (!compactNavigation.matches) return;
@@ -1879,6 +1949,14 @@
     });
     compactNavigation.addEventListener('change', event => applySidebar(event.matches || sidebarPreference === 'true'));
     applySidebar(document.documentElement.dataset.sidebarCollapsed === 'true');
+    function syncMobileDock(page) {
+      document.querySelectorAll('[data-dock-page]').forEach(button => {
+        if (button.dataset.dockPage === page) button.setAttribute('aria-current', 'page');
+        else button.removeAttribute('aria-current');
+      });
+      mobileMore.classList.toggle('contains-current', !!page && !['overview','threads','usage'].includes(page));
+    }
+    syncMobileDock(installationRoute ? null : 'overview');
     const reading = new Set();
     const waitingReceipts = new WeakMap(), waitingClocks = new Map();
     let serverClock = null;
@@ -2675,6 +2753,9 @@
       setText($('#unread-total'), `${fmt(unread)} unread`);
       $('#project-unread').hidden = !p?.unread;
       setText($('#project-unread'), p?.unread ? `${fmt(p.unread)} unread` : '');
+      $('#dock-thread-unread').hidden = !p?.unread;
+      setText($('#dock-thread-unread'), p?.unread ? fmt(p.unread) : '');
+      $('#dock-thread-unread').setAttribute('aria-label', p?.unread ? `${fmt(p.unread)} unread` : '');
       document.title = `${unread ? `(${unread}) ` : ''}${p ? `${p.name || `Project #${p.id}`} · acom` : 'acom'}`;
       const url = new URL(location.href);
       if (p) url.searchParams.set('project', p.id); else url.searchParams.delete('project');
@@ -6402,6 +6483,7 @@
         });
         document.querySelectorAll('.page').forEach(x => x.classList.toggle('active', x.id === `page-${page.dataset.page}`));
         setText($('#current-view'), page.dataset.page==='application'?'Application settings':page.dataset.page==='storage'?'Storage & archives':page.dataset.page==='settings'?'Project settings':page.dataset.page==='usage'?'Usage history':page.textContent.trim().split(' ')[0]);
+        syncMobileDock(page.dataset.page);
         window.scrollTo({top:$(`#page-${page.dataset.page}`)._scrollTop||0,behavior:'instant'});
         if (compactNavigation.matches) { applySidebar(true); $('#main-content').focus({preventScroll:true}); }
         if (page.dataset.page === 'threads' && state.selectedThread) { restoreThreadScroll(); await refreshThread(false); }
@@ -7502,10 +7584,10 @@
     if(/Mac|iPhone|iPad/.test(navigator.platform))$('#jump-open kbd').textContent='⌘ K';
     window.acomNavigation.jumpMenu($('#jump-open'),$('#jump-dialog'),openDialog,jumpDestinations());
 
-    $('#all-projects-link').addEventListener('click', event => {
+    document.querySelectorAll('#all-projects-link,#mobile-all-projects-link').forEach(link => link.addEventListener('click', event => {
       if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
       if ((state.editor?.dirty || serverSettings.dirty) && !confirm('Discard unsaved settings?')) event.preventDefault();
-    });
+    }));
     if (installationRoute) {
       $('.dashboard-directory').before($('#usage').closest('.usage-bar'));
       renderUsage();
@@ -7514,6 +7596,7 @@
       $('[data-page="overview"]').classList.remove('active');
       $('[data-page="overview"]').removeAttribute('aria-current');
       $('#all-projects-link').setAttribute('aria-current','page');
+      $('#mobile-all-projects-link').setAttribute('aria-current','page');
       setText($('#current-view'), 'All projects');
       document.title = 'All projects · acom';
     } else {

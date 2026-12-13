@@ -722,6 +722,8 @@ async function visibleControl(page,selector) {
 }
 const openLaunch = page => page.locator('[data-open="launch-dialog"]').click();
 const openSidebar = async page => { if(await page.locator('#sidebar-toggle').getAttribute('aria-expanded')==='false')await page.locator('#sidebar-toggle').click(); };
+const openProjectManagement = async page => { await openSidebar(page); if(!await page.locator('#project-management').evaluate(node=>node.open))await page.locator('#project-management > summary').click(); };
+const openProjectBulk = async page => { await openSidebar(page); if(!await page.locator('#project-bulk').evaluate(node=>node.open))await page.locator('#project-bulk > summary').click(); };
 const openGlobalActions = async page => { await openSidebar(page); if (!await page.locator('#system-menu').evaluate(menu=>menu.open)) await page.locator('#system-menu > summary').click(); };
 const openThreadDetails = async page => {
   await page.locator('#thread-details').waitFor({state:'attached'});
@@ -1660,6 +1662,7 @@ test('add the first project from the dashboard and return there after removal', 
   await (await visibleControl(page,'#project-form [name=path]')).fill('/projects/new');
   await page.locator('#project-form button.primary').click();
   await page.waitForURL(url=>url.searchParams.get('project')===projectId(3));
+  await openProjectManagement(page);
   await page.getByText('/projects/new',{exact:true}).first().waitFor();
   page.once('dialog', dialog => dialog.accept());
   await page.locator('#remove-project').click();
@@ -1674,6 +1677,7 @@ test('a delayed project removal preserves another project selection and unsaved 
   const pending = new Promise(resolve => { started = resolve; });
   await page.route(`**/projects/${projectId(1)}/remove`, async route => { started(); await gate; await route.continue(); });
   try {
+    await openProjectManagement(page);
     await page.locator('#remove-project').click();
     await pending;
     await page.locator('#project-select').selectOption(projectId(2));
@@ -1700,6 +1704,7 @@ test('project removal remains single-flight through polling and unlocks after fa
     await route.fulfill({status:409,contentType:'application/json',body:JSON.stringify({error:'Project changed; try again after inspecting it'})});
   });
   try {
+    await openProjectManagement(page);
     await page.locator('#remove-project').click();
     await pending;
     await page.evaluate(() => refresh());
@@ -1820,7 +1825,7 @@ test('project identity and settings fit a narrow screen', async () => fixture(as
   data.projects[0].path = '/projects/' + 'long-folder-name-'.repeat(10);
   await page.setViewportSize({ width: 390, height: 844 });
   await reloadPage(page);
-  await openSidebar(page);
+  await openProjectManagement(page);
   assert.ok(await page.locator('#project-select').evaluate(node=>node.clientWidth>=140));
   assert.ok(await page.locator('.project-actions button').first().evaluate(node=>node.clientWidth>=60));
   await page.locator('[data-page=settings]').click();
@@ -2311,6 +2316,7 @@ test('a project with no enabled harness cannot launch', async () => fixture(asyn
 
 test('polling cannot unlock project controls during a settings save', async () => fixture(async (page, data) => {
   data.writeDelay = 2400;
+  await openProjectManagement(page);
   await page.locator('[data-page=settings]').click();
   await (await visibleControl(page,'[data-limit=active] [name=hard]')).fill('9');
   await page.locator('[form=settings-form]').click();
@@ -4471,6 +4477,7 @@ test('copy controls preserve exact project paths and agent detail values across 
   data.projects[0].path = '/projects/example with "quotes" & spaces';
   data.agents = [{id:1,project:projectId(1),name:'Reviewer',state:'paused',pause_reason:'limit',task,status:'Waiting for usage',history_path:'/sessions/a "review".jsonl'}];
   await reloadPage(page); await page.context().grantPermissions(['clipboard-read','clipboard-write']);
+  await openProjectManagement(page);
   assert.equal(await page.locator('[data-copy-target="project-path"]').count(),1);
   await page.locator('[data-copy-target="project-path"]').click();
   await page.waitForFunction(()=>document.querySelector('#toast').textContent==='Project path copied');
@@ -6221,6 +6228,8 @@ test('current-project bulk counts ignore search and paging, reset on project swi
   await manualPolling(page); await reloadPage(page);
   assert.equal(await page.locator('#system-menu').evaluate(menu=>menu.open),false,'global controls start collapsed');
   assert.equal(await page.locator('#pause-all').isVisible(),false);
+  assert.equal(await page.locator('#pause-project').isVisible(),false);
+  await openProjectBulk(page);
   assert.equal(await page.locator('#pause-project').isVisible(),true);
   const counts=async()=>Promise.all(['pause-project-count','resume-project-count','restart-project-count'].map(id=>page.locator(`#${id}`).textContent()));
   assert.deepEqual(await counts(),['(2)','(2)','(1)']);
@@ -6262,6 +6271,7 @@ test('current-project Pause, Resume and restart-only Resume confirm their projec
   data.agents=[{id:1,project:projectId(1),state:'working'},{id:2,project:projectId(2),state:'idle'},{id:3,project:projectId(1),state:'done'},{id:4,project:projectId(1),state:'paused',pause_reason:'restart'},{id:5,project:projectId(1),state:'paused',pause_reason:'user'},{id:6,project:projectId(2),state:'paused',pause_reason:'restart'}];
   data.locks=[{id:1,project:projectId(1),name:'mine',holder:1},{id:2,project:projectId(2),name:'elsewhere',holder:2}];
   await manualPolling(page); await reloadPage(page);
+  await openProjectBulk(page);
   const confirmations=[];
   page.on('dialog',dialog=>{confirmations.push(dialog.message());return confirmations.length===1?dialog.dismiss():dialog.accept();});
   await page.locator('#pause-project').click();
@@ -6284,6 +6294,7 @@ test('current-project Pause, Resume and restart-only Resume confirm their projec
 
 test('project bulk actions capture their scope across project switches and lock both scopes until completion', async () => fixture(async (page,data) => {
   await manualPolling(page); await reloadPage(page);
+  await openProjectBulk(page);
   page.on('dialog',dialog=>dialog.accept());
   for(const [button,endpoint,initial] of [['pause-project','pause-all','idle'],['resume-project','resume-all','paused'],['resume-project-restart','resume-restart','paused']]) {
     data.agents=[{id:1,project:projectId(1),state:initial,pause_reason:'restart'},{id:2,project:projectId(2),state:initial,pause_reason:'restart'}];
@@ -6310,7 +6321,7 @@ test('project bulk actions capture their scope across project switches and lock 
 test('failed project bulk requests unlock both scopes without retrying or changing agents', async () => fixture(async (page,data) => {
   data.agents=[{id:1,project:projectId(1),state:'paused',pause_reason:'restart'},{id:2,project:projectId(2),state:'paused',pause_reason:'restart'}];
   data.resumeRestartError='Scoped resume unavailable';
-  await manualPolling(page); await reloadPage(page); await openGlobalActions(page);
+  await manualPolling(page); await reloadPage(page); await openProjectBulk(page); await openGlobalActions(page);
   page.on('dialog',dialog=>dialog.accept());
   await page.locator('#resume-project-restart').click();
   await page.waitForFunction(()=>!bulkAction&&document.querySelector('#toast').textContent==='Scoped resume unavailable');
@@ -7010,7 +7021,7 @@ test('manual lifecycle actions each confirm once by default and cancellation nev
 }));
 
 test('all six bulk lifecycle controls confirm captured unfiltered scope once and can be canceled', async () => fixture(async (page,data) => {
-  await manualPolling(page); await reloadPage(page);
+  await manualPolling(page); await reloadPage(page); await openProjectBulk(page);
   for (const button of ['pause-project','resume-project','resume-project-restart','pause-all','resume-all','resume-restart']) {
     const pause=button.startsWith('pause'),scoped=button.includes('project');
     data.agents=[{id:1,project:projectId(1),name:'Visible',state:pause?'working':'paused',pause_reason:'restart'},{id:2,project:projectId(1),name:'Hidden by search',state:pause?'idle':'paused',pause_reason:'restart'},{id:3,project:projectId(2),state:pause?'done':'paused',pause_reason:'restart'}];
@@ -7056,6 +7067,7 @@ test('confirmation preference applies immediately across projects, persists inde
 test('disabling lifecycle confirmations bypasses each individual and bulk control, not launch limit warnings', async () => fixture(async (page,data) => {
   await manualPolling(page); await reloadPage(page);
   await page.locator('[data-page=settings]').click(); await (await visibleControl(page,'#confirm-agent-actions')).uncheck(); await page.locator('[data-page=overview]').click();
+  await openProjectBulk(page);
   let prompts=0; page.on('dialog',dialog=>{prompts++;dialog.dismiss();});
   for(const [initial,action] of [['working','pause'],['paused','resume'],['crashed','resume'],['idle','close'],['closed','reopen']]) {
     data.agents=[{id:1,project:projectId(1),state:initial,pause_reason:'user'}]; await page.evaluate(()=>refresh());
@@ -10595,4 +10607,61 @@ test('installation directory gives an actionable project scan across themes and 
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),true,`${theme} ${width}px empty directory fits`);
     if(process.env.ACOM_UI_SCREENSHOT_DIR)await page.screenshot({path:path.join(process.env.ACOM_UI_SCREENSHOT_DIR,`directory-empty-${theme}-${width}.png`),fullPage:true});
   }
+}));
+
+test('workspace rail keeps primary routes visible and project administration folded', async()=>fixture(async(page)=>{
+  await manualPolling(page);await page.setViewportSize({width:1440,height:900});await reloadPage(page);
+  const rail=page.locator('#workspace-sidebar');
+  assert.equal(await rail.isVisible(),true);
+  assert.ok(await rail.evaluate(node=>getComputedStyle(node).backgroundColor!==getComputedStyle(document.body).backgroundColor),'the project rail has a distinct surface');
+  for(const route of ['overview','threads','usage'])assert.equal(await rail.locator(`[data-page=${route}]`).isVisible(),true);
+  assert.equal(await page.locator('#project-management').evaluate(node=>node.open),false);
+  assert.equal(await page.locator('#project-bulk').evaluate(node=>node.open),false);
+  await page.locator('#project-management > summary').click();
+  assert.equal(await page.locator('#remove-project').isVisible(),true);
+  await page.locator('#project-bulk > summary').click();
+  assert.equal(await page.locator('#pause-project').isVisible(),true);
+  await page.locator('#system-menu > summary').click();
+  assert.equal(await page.locator('#pause-all').isVisible(),true);
+}));
+
+test('phone dock switches primary views and More preserves drawer keyboard access', async()=>fixture(async(page,data)=>{
+  data.threads=[conversation([])];await manualPolling(page);await page.setViewportSize({width:390,height:844});await reloadPage(page);
+  const dock=page.locator('.mobile-dock');
+  assert.equal(await dock.isVisible(),true);
+  assert.equal(await page.locator('#workspace-project').isVisible(),true,'the selected project remains identifiable on a phone');
+  for(const route of ['overview','threads','usage'])assert.equal(await dock.locator(`[data-dock-page=${route}]`).isVisible(),true);
+  await dock.locator('[data-dock-page=threads]').click();
+  assert.equal(await page.locator('#page-threads').evaluate(node=>node.classList.contains('active')),true);
+  assert.equal(await dock.locator('[data-dock-page=threads]').getAttribute('aria-current'),'page');
+  await dock.locator('#mobile-more').click();
+  const drawer=page.getByRole('dialog',{name:'Workspace navigation'});
+  assert.equal(await drawer.isVisible(),true);
+  assert.equal(await dock.evaluate(node=>node.inert),true);
+  await page.keyboard.press('Escape');
+  assert.equal(await page.locator('#mobile-more').evaluate(node=>node===document.activeElement),true);
+  assert.equal(await dock.evaluate(node=>node.inert),false);
+  await dock.locator('#mobile-more').click();
+  assert.equal(await drawer.locator('#project-select').isVisible(),true,'More keeps the project switcher reachable');
+  await drawer.locator('[data-page=settings]').click();
+  assert.equal(await dock.locator('#mobile-more').evaluate(node=>node.classList.contains('contains-current')),true,'secondary views are represented in the dock');
+  await dock.locator('[data-dock-page=usage]').click();
+  assert.equal(await page.locator('#page-usage').evaluate(node=>node.classList.contains('active')),true);
+  await page.setViewportSize({width:320,height:568});
+  await dock.locator('[data-dock-page=threads]').click();
+  await page.locator('[data-thread="1"]').click();
+  await page.locator('#message-form button').waitFor();
+  assert.equal(await dock.isVisible(),false,'the dock yields reading space in a short conversation');
+  const clearance=await page.evaluate(()=>({
+    composer:document.querySelector('#message-form button').getBoundingClientRect().bottom,
+    viewport:innerHeight,
+  }));
+  assert.ok(clearance.composer<=clearance.viewport,`composer must remain in the viewport: ${JSON.stringify(clearance)}`);
+  await page.locator('#back-to-threads').click();
+  assert.equal(await dock.isVisible(),true,'Back restores primary navigation');
+  await dock.locator('#mobile-all-projects-link').click();
+  await page.waitForURL(url=>!url.searchParams.has('project'));
+  assert.equal(await dock.locator('#mobile-all-projects-link').getAttribute('aria-current'),'page');
+  assert.equal(await dock.locator('[data-dock-page=overview]').isVisible(),false,'project routes are hidden until a project is selected');
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
 }));
