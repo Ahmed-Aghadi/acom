@@ -2696,7 +2696,8 @@ async function dashboardLayouts(page, state) {
     if (state === 'populated') {
       const row = page.locator('#dashboard-rows tr').first();
       assert.equal(await row.evaluate(node => getComputedStyle(node).display), layout === 'desktop' ? 'table-row' : 'flex');
-      assert.equal(await row.locator('a[href$="#agents-crashed"]').isVisible(), true);
+      assert.equal(await row.locator('a:not(.dashboard-next-action)[href$="#agents-crashed"]').isVisible(), true);
+      assert.equal(await row.locator('.dashboard-next-action[href$="#agents-crashed"]').isVisible(), true);
     }
     if (process.env.ACOM_SCREENSHOT_DIR) {
       fs.mkdirSync(process.env.ACOM_SCREENSHOT_DIR, { recursive: true });
@@ -2746,7 +2747,7 @@ async function browserDashboardChecks(browser, url, home, first, second) {
     await search.fill('');
     const projectRow = rows.filter({has:page.locator(`.dashboard-name[href="/?project=${first}"]`)});
     for (const [category,count] of [['all',3],['working',0],['idle',1],['paused',0],['crashed',1]]) {
-      await projectRow.locator(`a[href$="#agents-${category}"]`).click();
+      await projectRow.locator(`a:not(.dashboard-next-action)[href$="#agents-${category}"]`).click();
       await page.locator(`[data-agent-filter="${category}"][aria-pressed="true"]`).first().waitFor({state:'attached'});
       await page.locator('#agent-count').filter({hasText:category==='all'?/^3$/:`Showing ${count} of ${count} matches · 3 total`}).waitFor();
       assert.equal(new URL(page.url()).searchParams.get('project'),first);
@@ -2762,7 +2763,7 @@ async function browserDashboardChecks(browser, url, home, first, second) {
     await page.locator('#thread-list').getByText('No unread messages in this project',{exact:true}).waitFor();
     assert.equal(await page.locator('[data-thread-filter="unread"]').getAttribute('aria-pressed'),'true');
     await page.goBack();
-    await rows.locator('a[href$="' + second + '"]').click();
+    await rows.locator('.dashboard-name[href$="' + second + '"]').click();
     await page.locator('#page-overview').waitFor();
     assert.equal(new URL(page.url()).searchParams.get('project'), second);
   } finally {
@@ -3002,6 +3003,7 @@ async function browserChecks(url, api, first, second, defaults, mineId, home) {
       await page.goto(url + '/?project=' + id);
       await page.waitForFunction(id => document.querySelector('#project-select').value === id, id);
       page.once('dialog', d => d.accept());
+      await page.locator('#project-management > summary').click();
       await page.locator('#remove-project').click();
       await page.waitForURL(url + '/');
       await page.locator('#dashboard-title').waitFor();
