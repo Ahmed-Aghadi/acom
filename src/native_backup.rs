@@ -11,10 +11,14 @@ use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Component, Path, PathBuf};
+use std::time::{Duration, Instant};
 
 const CHUNK: usize = 512 * 1024;
 const MAX_FILES: usize = 16_384;
 const MAX_SESSION: u64 = 32 * 1024 * 1024 * 1024;
+const CHANGE_RETRIES: usize = 3;
+const CHANGE_RETRY_DELAY: Duration = Duration::from_millis(50);
+const CHANGE_RETRY_BUDGET: Duration = Duration::from_millis(750);
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS sessions(id INTEGER PRIMARY KEY, session TEXT NOT NULL UNIQUE,
  provider TEXT NOT NULL, project TEXT NOT NULL, version TEXT, transcript TEXT NOT NULL,
@@ -415,6 +419,22 @@ fn capture(store: &Path, source: &Source<'_>, finished: bool) -> io::Result<()> 
     Ok(())
 }
 
+fn retry_changed_capture(mut attempt: impl FnMut() -> io::Result<()>) -> io::Result<()> {
+    let started = Instant::now();
+    for _ in 1..CHANGE_RETRIES {
+        match attempt() {
+            Err(e)
+                if e.kind() == io::ErrorKind::WouldBlock
+                    && started.elapsed() < CHANGE_RETRY_BUDGET =>
+            {
+                std::thread::sleep(CHANGE_RETRY_DELAY);
+            }
+            result => return result,
+        }
+    }
+    attempt()
+}
+
 pub fn capture_session(
     home: &Path,
     agent: i64,
@@ -449,7 +469,7 @@ pub fn capture_session(
         project,
     };
     app::private_directory(&home.join("native"))?;
-    capture(&path(home, agent), &source, finished)
+    retry_changed_capture(|| capture(&path(home, agent), &source, finished))
 }
 
 fn read_db(store: &Path) -> io::Result<Option<Connection>> {
@@ -934,6 +954,225 @@ mod tests {
             fs::read(f.extract("last-good").join(&f.main)).unwrap(),
             data
         );
+    }
+
+    #[test]
+    fn changed_source_is_retried_without_publishing_an_incoherent_snapshot() {
+        let f = Fixture::new("codex");
+        let main = f.provider_home.join(&f.main);
+        fs::write(&main, b"previous good transcript").unwrap();
+        f.capture(true).unwrap();
+        let store = path(&f.home, 1);
+        let source = Source {
+            root: File::open(&f.provider_home).unwrap(),
+            provider: f.provider,
+            session: "test-session",
+            main: &f.main,
+            project: "/example",
+        };
+        let expected = source_files(&source).unwrap()[&f.main];
+        fs::write(&main, b"provider changed this transcript during capture").unwrap();
+        let mut attempts = 0;
+        retry_changed_capture(|| {
+            attempts += 1;
+            if attempts == 1 {
+                let mut db = db_at(&store, true)?;
+                let tx = sql(db.transaction())?;
+                let sid: i64 = sql(tx.query_row("SELECT id FROM sessions", [], |r| r.get(0)))?;
+                let error = capture_file(&tx, sid, &source, &f.main, expected).unwrap_err();
+                drop(tx);
+                assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+                assert_eq!(
+                    fs::read(f.extract("previous").join(&f.main)).unwrap(),
+                    b"previous good transcript"
+                );
+                Err(error)
+            } else {
+                f.capture(true)
+            }
+        })
+        .unwrap();
+        assert_eq!(attempts, 2);
+        validate_snapshot(&store).unwrap();
+        assert_eq!(
+            fs::read(f.extract("current").join(&f.main)).unwrap(),
+            b"provider changed this transcript during capture"
+        );
+    }
+
+    #[test]
+    fn changed_sidecar_rolls_back_earlier_file_updates_before_retry() {
+        let f = Fixture::new("claude");
+        let main = f.provider_home.join(&f.main);
+        let sidecar = Path::new(&f.main)
+            .with_extension("")
+            .join("tool-results/output");
+        fs::create_dir_all(f.provider_home.join(&sidecar).parent().unwrap()).unwrap();
+        fs::write(&main, b"previous main").unwrap();
+        fs::write(f.provider_home.join(&sidecar), b"previous sidecar").unwrap();
+        f.capture(true).unwrap();
+        let store = path(&f.home, 1);
+        let source = Source {
+            root: File::open(&f.provider_home).unwrap(),
+            provider: f.provider,
+            session: "test-session",
+            main: &f.main,
+            project: "/example",
+        };
+        fs::write(&main, b"new main").unwrap();
+        fs::write(f.provider_home.join(&sidecar), b"intermediate sidecar").unwrap();
+        let expected = source_files(&source).unwrap();
+        fs::write(f.provider_home.join(&sidecar), b"final sidecar").unwrap();
+        let mut attempts = 0;
+        retry_changed_capture(|| {
+            attempts += 1;
+            if attempts == 1 {
+                let mut db = db_at(&store, true)?;
+                let tx = sql(db.transaction())?;
+                let sid: i64 = sql(tx.query_row("SELECT id FROM sessions", [], |r| r.get(0)))?;
+                assert!(capture_file(&tx, sid, &source, &f.main, expected[&f.main])?);
+                let error = capture_file(
+                    &tx,
+                    sid,
+                    &source,
+                    sidecar.to_str().unwrap(),
+                    expected[sidecar.to_str().unwrap()],
+                )
+                .unwrap_err();
+                assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+                drop(tx);
+                let previous = f.extract("previous-after-rollback");
+                assert_eq!(fs::read(previous.join(&f.main)).unwrap(), b"previous main");
+                assert_eq!(
+                    fs::read(previous.join(&sidecar)).unwrap(),
+                    b"previous sidecar"
+                );
+                Err(error)
+            } else {
+                f.capture(true)
+            }
+        })
+        .unwrap();
+        assert_eq!(attempts, 2);
+        validate_snapshot(&store).unwrap();
+        let current = f.extract("current-after-retry");
+        assert_eq!(fs::read(current.join(&f.main)).unwrap(), b"new main");
+        assert_eq!(fs::read(current.join(&sidecar)).unwrap(), b"final sidecar");
+    }
+
+    #[test]
+    fn changing_agent_retry_does_not_disturb_an_independent_stable_capture() {
+        let changing = Fixture::new("codex");
+        let stable = Fixture::new("codex");
+        fs::write(
+            changing.provider_home.join(&changing.main),
+            b"changing previous",
+        )
+        .unwrap();
+        fs::write(stable.provider_home.join(&stable.main), b"stable previous").unwrap();
+        changing.capture(true).unwrap();
+        stable.capture(true).unwrap();
+        let source = Source {
+            root: File::open(&changing.provider_home).unwrap(),
+            provider: changing.provider,
+            session: "test-session",
+            main: &changing.main,
+            project: "/example",
+        };
+        let expected = source_files(&source).unwrap()[&changing.main];
+        fs::write(
+            changing.provider_home.join(&changing.main),
+            b"changing final",
+        )
+        .unwrap();
+        fs::write(stable.provider_home.join(&stable.main), b"stable final").unwrap();
+        let barrier = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            let unstable_job = scope.spawn(|| {
+                let mut attempts = 0;
+                retry_changed_capture(|| {
+                    attempts += 1;
+                    if attempts == 1 {
+                        barrier.wait();
+                        let mut db = db_at(&path(&changing.home, 1), true)?;
+                        let tx = sql(db.transaction())?;
+                        let sid: i64 =
+                            sql(tx.query_row("SELECT id FROM sessions", [], |r| r.get(0)))?;
+                        let error =
+                            capture_file(&tx, sid, &source, &changing.main, expected).unwrap_err();
+                        drop(tx);
+                        Err(error)
+                    } else {
+                        changing.capture(true)
+                    }
+                })
+                .unwrap();
+                attempts
+            });
+            let stable_job = scope.spawn(|| {
+                barrier.wait();
+                stable.capture(true).unwrap();
+            });
+            assert_eq!(unstable_job.join().unwrap(), 2);
+            stable_job.join().unwrap();
+        });
+        let changing_store = path(&changing.home, 1);
+        let stable_store = path(&stable.home, 1);
+        validate_snapshot(&changing_store).unwrap();
+        validate_snapshot(&stable_store).unwrap();
+        assert_eq!(
+            fs::read(changing.extract("changing-recovered").join(&changing.main)).unwrap(),
+            b"changing final"
+        );
+        assert_eq!(
+            fs::read(stable.extract("stable-recovered").join(&stable.main)).unwrap(),
+            b"stable final"
+        );
+    }
+
+    #[test]
+    fn capture_retries_only_changed_source_and_preserves_last_good_snapshot_on_exhaustion() {
+        let f = Fixture::new("codex");
+        fs::write(f.provider_home.join(&f.main), b"good transcript").unwrap();
+        f.capture(true).unwrap();
+        let mut attempts = 0;
+        let error = retry_changed_capture(|| {
+            attempts += 1;
+            Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "source still changing",
+            ))
+        })
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(attempts, CHANGE_RETRIES);
+        assert_eq!(
+            fs::read(f.extract("after-exhaustion").join(&f.main)).unwrap(),
+            b"good transcript"
+        );
+        attempts = 0;
+        let error = retry_changed_capture(|| {
+            attempts += 1;
+            Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "not a source change",
+            ))
+        })
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(attempts, 1);
+        attempts = 0;
+        let error = retry_changed_capture(|| {
+            attempts += 1;
+            std::thread::sleep(CHANGE_RETRY_BUDGET);
+            Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "slow source change",
+            ))
+        })
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(attempts, 1);
     }
 
     #[test]

@@ -899,6 +899,34 @@ fn apply(app: &Arc<App>, id: i64, harness: &str, asked: &str, ev: Event) {
     }
 }
 
+#[derive(Default)]
+struct BackupReport {
+    last_error: String,
+    last_report: Option<Instant>,
+    consecutive: u32,
+}
+impl BackupReport {
+    fn failure(&mut self, error: &std::io::Error, finished: bool, now: Instant) -> Option<u32> {
+        self.consecutive = self.consecutive.saturating_add(1);
+        let message = error.to_string();
+        let report = finished
+            || message != self.last_error
+            || self
+                .last_report
+                .is_none_or(|at| now.duration_since(at) >= Duration::from_secs(300));
+        self.last_error = message;
+        if report {
+            self.last_report = Some(now);
+            Some(self.consecutive)
+        } else {
+            None
+        }
+    }
+    fn reset(&mut self) {
+        *self = Self::default();
+    }
+}
+
 /// Some harnesses write usage to a file instead of stdout. Read it while the turn runs.
 /// On a resumed session the file already holds earlier turns, so start at its end.
 fn follow_side_file(
@@ -913,7 +941,7 @@ fn follow_side_file(
     let (mut path, mut pos) = initial.map_or((None, 0), |(p, pos)| (Some(p), pos));
     let mut partial = Vec::new();
     let mut backup_at = None;
-    let mut backup_error = String::new();
+    let mut backup_report = BackupReport::default();
     let project_path = app.lock().project(1).ok().map(|(_, path)| path);
     'follow: loop {
         let finished = done.load(Ordering::SeqCst);
@@ -938,6 +966,7 @@ fn follow_side_file(
             pos = 0;
             partial.clear();
             backup_at = None;
+            backup_report.reset();
         }
         if path.is_none() {
             path = session
@@ -997,12 +1026,18 @@ fn follow_side_file(
                 path.as_deref(),
                 finished,
             ) {
-                Ok(()) => backup_error.clear(),
-                Err(e) if e.to_string() != backup_error => {
-                    backup_error = e.to_string();
-                    app.report_agent_error(id, format_args!("native backup: {e}"));
+                Ok(()) => backup_report.reset(),
+                Err(e) => {
+                    if let Some(consecutive) = backup_report.failure(&e, finished, Instant::now()) {
+                        app.report_agent_error(
+                            id,
+                            format_args!(
+                                "native backup: {e} ({consecutive} consecutive failed captures{})",
+                                if finished { ", final attempt" } else { "" }
+                            ),
+                        );
+                    }
                 }
-                Err(_) => {}
             }
         }
         if finished {
@@ -1085,6 +1120,36 @@ mod tests {
     use super::*;
     use crate::app::now;
     use std::sync::Mutex;
+
+    #[test]
+    fn native_backup_failures_report_first_periodic_and_final_attempts() {
+        let mut report = BackupReport::default();
+        let start = Instant::now();
+        let changed = std::io::Error::new(std::io::ErrorKind::WouldBlock, "source changed");
+        assert_eq!(report.failure(&changed, false, start), Some(1));
+        assert_eq!(
+            report.failure(&changed, false, start + Duration::from_secs(30)),
+            None
+        );
+        assert_eq!(
+            report.failure(&changed, false, start + Duration::from_secs(301)),
+            Some(3)
+        );
+        assert_eq!(
+            report.failure(&changed, true, start + Duration::from_secs(302)),
+            Some(4)
+        );
+        report.reset();
+        assert_eq!(
+            report.failure(&changed, false, start + Duration::from_secs(303)),
+            Some(1)
+        );
+        let denied = std::io::Error::new(std::io::ErrorKind::PermissionDenied, "read denied");
+        assert_eq!(
+            report.failure(&denied, false, start + Duration::from_secs(304)),
+            Some(2)
+        );
+    }
 
     #[test]
     fn native_lines_resume_partial_reads_and_retry_delivery_without_skipping() {
