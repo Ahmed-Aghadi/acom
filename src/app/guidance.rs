@@ -232,16 +232,20 @@ fn with_additions(mut base: String, additions: Vec<Addition>) -> String {
 pub(super) fn compose(st: &St, id: i64, occasion: Occasion, base: String) -> R<String> {
     let a = st.agent(id)?;
     // A fresh conversation gets a full launch briefing alongside its wake or resume.
-    let alongside_launch = matches!(occasion, Occasion::Resume | Occasion::Wake)
-        && st.db.query_row(
-            "SELECT session_started=0 OR session_id IS NULL FROM agents WHERE id=?1",
-            [id],
-            |r| r.get::<_, bool>(0),
-        )?;
+    let alongside_launch = fresh_session(st, id, occasion)?;
     Ok(with_additions(
         base,
         additions(st, a.project, Some(&a), occasion, alongside_launch)?,
     ))
+}
+
+fn fresh_session(st: &St, id: i64, occasion: Occasion) -> R<bool> {
+    Ok(matches!(occasion, Occasion::Resume | Occasion::Wake)
+        && st.db.query_row(
+            "SELECT session_started=0 OR session_id IS NULL FROM agents WHERE id=?1",
+            [id],
+            |r| r.get::<_, bool>(0),
+        )?)
 }
 
 fn launch_text(st: &St, project: i64, a: Option<&Agent>) -> R<String> {
@@ -308,28 +312,45 @@ impl App {
         if a.is_some_and(|a| a.project != project) {
             return Err(bad("agent is not in this project"));
         }
+        let alongside_launch = a
+            .map(|a| fresh_session(&st, a.id, occasion))
+            .transpose()?
+            .unwrap_or(false);
+        let launch = if alongside_launch {
+            launch_text(&st, project, a)?
+        } else {
+            String::new()
+        };
         let base = match occasion {
             Occasion::Launch => launch_text(&st, project, a)?,
             Occasion::Compact => COMPACT.into(),
-            Occasion::Wake => String::new(),
-            Occasion::Resume => interruption(
-                " at [interruption time]",
-                "[recorded reason]",
-                "[resume time]",
+            Occasion::Wake => launch,
+            Occasion::Resume => format!(
+                "{launch}\n{}",
+                interruption(
+                    " at [interruption time]",
+                    "[recorded reason]",
+                    "[resume time]"
+                )
             ),
         };
-        let additions = additions(&st, project, a, occasion, false)?;
+        let mut extras = if alongside_launch {
+            additions(&st, project, a, Occasion::Launch, false)?
+        } else {
+            Vec::new()
+        };
+        extras.extend(additions(&st, project, a, occasion, alongside_launch)?);
         let mut text = base;
         if occasion != Occasion::Compact {
             text.push_str("\n[Pending updates and current coordination summary, when present]");
-            if matches!(occasion, Occasion::Wake | Occasion::Resume) {
+            if matches!(occasion, Occasion::Wake | Occasion::Resume) && !alongside_launch {
                 let config = a
                     .map(|a| format!("{} / {} / effort {}", a.harness, a.model, a.effort))
                     .unwrap_or_else(|| "[Current provider / model / effort]".into());
                 text = continued(&text, &config, &st.limits_text(Some(project))?);
             }
         }
-        Ok(json!({"builtin":text.trim(),"additions":additions}))
+        Ok(json!({"builtin":text.trim(),"additions":extras}))
     }
 
     pub fn prompt_rules(&self, project: i64) -> R<Value> {

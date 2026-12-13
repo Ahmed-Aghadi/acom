@@ -890,6 +890,7 @@ CREATE TABLE IF NOT EXISTS agent_failures (agent_id INTEGER PRIMARY KEY, details
 CREATE TABLE IF NOT EXISTS agent_log_state (agent_id INTEGER PRIMARY KEY, last_output_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS account_cursor(id INTEGER PRIMARY KEY CHECK(id=1), event_id INTEGER NOT NULL);
 INSERT OR IGNORE INTO account_cursor VALUES(1,0);
+CREATE TABLE IF NOT EXISTS pending_config_changes(config INTEGER PRIMARY KEY, previous TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS agent_continuations (agent_id INTEGER PRIMARY KEY, text TEXT NOT NULL, blocked TEXT, attempted INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS agent_handoffs (agent_id INTEGER PRIMARY KEY, request TEXT NOT NULL, blocked TEXT, attempted INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS agent_starts (agent_id INTEGER PRIMARY KEY, predecessor INTEGER NOT NULL, blocked TEXT, attempted INTEGER NOT NULL DEFAULT 0);
@@ -13062,6 +13063,58 @@ mod tests {
                 guidance::compose(&st, 1, event, String::new())
                     .unwrap()
                     .matches("shared instruction")
+                    .count(),
+                1
+            );
+        }
+    }
+
+    #[test]
+    fn fresh_wake_and_resume_previews_include_the_launch_briefing_once() {
+        let app = app_with_two_projects();
+        let current = app.prompt_rules(1).unwrap();
+        app.set_prompt_rules(
+            1,
+            current["version"].as_str().unwrap(),
+            serde_json::from_value(json!([{"occasions":["launch","wake","resume"],
+                "audience":{"type":"agents","ids":[1]},"text":"One shared note"}]))
+            .unwrap(),
+        )
+        .unwrap();
+        for occasion in [Occasion::Wake, Occasion::Resume] {
+            let fresh = app.guidance_preview(1, Some(1), occasion).unwrap();
+            assert!(fresh["builtin"].as_str().unwrap().contains("## Your task"));
+            assert_eq!(
+                fresh["additions"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|v| v["text"] == "One shared note")
+                    .count(),
+                1
+            );
+        }
+        app.lock()
+            .db
+            .execute(
+                "UPDATE agents SET session_started=1,session_id='existing' WHERE id=1",
+                [],
+            )
+            .unwrap();
+        for occasion in [Occasion::Wake, Occasion::Resume] {
+            let continued = app.guidance_preview(1, Some(1), occasion).unwrap();
+            assert!(
+                !continued["builtin"]
+                    .as_str()
+                    .unwrap()
+                    .contains("## Your task")
+            );
+            assert_eq!(
+                continued["additions"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|v| v["text"] == "One shared note")
                     .count(),
                 1
             );

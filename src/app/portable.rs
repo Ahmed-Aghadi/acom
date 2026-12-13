@@ -299,6 +299,7 @@ pub(crate) fn prepare_import(
         UPDATE agent_retries SET handled=1,blocked='Imported snapshot; recovery is suspended until an explicit owner action';
         UPDATE scheduled_launches SET state='canceled',reason='Imported snapshot',request=NULL WHERE state IN ('queued','starting');
         DELETE FROM agent_continuations; DELETE FROM agent_handoffs; DELETE FROM agent_starts;
+        DELETE FROM pending_config_changes;
         DELETE FROM active_recording_origin; DELETE FROM message_chunk_ranges;
         UPDATE subscription_updates SET delivered=1 WHERE delivered=0 AND subscription IN
             (SELECT id FROM subscriptions WHERE json_extract(watch,'$.lock.global')=1);

@@ -19,6 +19,8 @@ CREATE TABLE IF NOT EXISTS global.usage_observations (
  resets_at INTEGER, at INTEGER NOT NULL, PRIMARY KEY(provider,win));
 CREATE TABLE IF NOT EXISTS global.account_events (
  id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, details TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS global.config_change_events ON account_events(json_extract(details,'$.details.config'),id)
+ WHERE json_extract(details,'$.kind')='config.changed';
 CREATE INDEX IF NOT EXISTS global.shared_lock_scope_events ON account_events(json_extract(details,'$.details.name'),id)
  WHERE json_extract(details,'$.kind')='shared-lock.projects-changed';
 CREATE UNIQUE INDEX IF NOT EXISTS global.shared_lock_canceled_tickets ON account_events(json_extract(details,'$.details.ticket'))
@@ -230,19 +232,52 @@ pub(super) fn sync(st: &St) -> R<()> {
                 continue;
             }
             if kind == "config.changed" {
-                let applied: bool = st.db.query_row("SELECT EXISTS(SELECT 1 FROM projects WHERE id=?1 AND config=?2 AND custom IS NULL)",params![project,event["details"]["config"].as_i64()],|r|r.get(0))?;
+                let config = details["config"]
+                    .as_i64()
+                    .ok_or_else(|| Fail(500, "invalid shared config identity".into()))?;
+                let previous: Settings = serde_json::from_value(details["previous"].clone())
+                    .map_err(|e| Fail(500, format!("invalid previous config settings: {e}")))?;
+                previous.check().map_err(|e| Fail(500, e.1))?;
+                let applied: bool = st.db.query_row("SELECT EXISTS(SELECT 1 FROM projects WHERE id=?1 AND config=?2 AND custom IS NULL)",params![project,config],|r|r.get(0))?;
                 if applied {
-                    let previous: Settings =
-                        serde_json::from_value(event["details"]["previous"].clone())
-                            .map_err(|e| Fail(500, e.to_string()))?;
-                    App::rules_changed(st, project, &previous)?;
-                    st.event(
-                        project,
-                        None,
-                        None,
-                        "project.rules",
-                        "acom",
-                        json!({"reason":"saved configuration changed"}),
+                    st.db.execute("INSERT OR IGNORE INTO pending_config_changes(config,previous) VALUES(?1,?2)",
+                        params![config,json!(previous).to_string()])?;
+                    let later: bool = st.db.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM global.account_events WHERE id>?1
+                          AND json_extract(details,'$.kind')='config.changed'
+                          AND json_extract(details,'$.details.config')=?2)",
+                        params![row["id"].as_i64(), config],
+                        |r| r.get(0),
+                    )?;
+                    if !later {
+                        let baseline: String = st.db.query_row(
+                            "SELECT previous FROM pending_config_changes WHERE config=?1",
+                            [config],
+                            |r| r.get(0),
+                        )?;
+                        let baseline: Settings = serde_json::from_str(&baseline).map_err(|e| {
+                            Fail(500, format!("invalid pending config settings: {e}"))
+                        })?;
+                        if baseline != st.settings_for(Some(project)) {
+                            App::rules_changed(st, project, &baseline)?;
+                            st.event(
+                                project,
+                                None,
+                                None,
+                                "project.rules",
+                                "acom",
+                                json!({"reason":"saved configuration changed"}),
+                            )?;
+                        }
+                        st.db.execute(
+                            "DELETE FROM pending_config_changes WHERE config=?1",
+                            [config],
+                        )?;
+                    }
+                } else {
+                    st.db.execute(
+                        "DELETE FROM pending_config_changes WHERE config=?1",
+                        [config],
                     )?;
                 }
                 continue;
@@ -466,6 +501,126 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.root);
         }
+    }
+
+    #[test]
+    fn replaying_multiple_config_edits_reports_only_the_effective_change() {
+        let f = Fixture::new();
+        let id = f.create("idle");
+        let first = Settings::default();
+        let mut middle = first.clone();
+        middle.auto_resume = false;
+        let mut last = middle.clone();
+        last.done_closes = false;
+        let before = f.notices(id);
+        let st = f.app.lock();
+        for (previous, current) in [(&first, &middle), (&middle, &last)] {
+            st.db
+                .execute(
+                    "UPDATE global.configs SET settings=?1 WHERE id=?2",
+                    params![json!(current).to_string(), f.config],
+                )
+                .unwrap();
+            st.db.execute(
+                "INSERT INTO global.account_events(at,details) VALUES(1,?1)",
+                [json!({"kind":"config.changed","details":{"config":f.config,"previous":previous}}).to_string()],
+            ).unwrap();
+        }
+        sync(&st).unwrap();
+        assert_eq!(
+            st.db
+                .query_row(
+                    "SELECT count(*) FROM notices WHERE agent_id=?1",
+                    [id],
+                    |r| r.get::<_, i64>(0)
+                )
+                .unwrap(),
+            before + 1
+        );
+        assert_eq!(
+            st.db
+                .query_row(
+                    "SELECT count(*) FROM events WHERE kind='project.rules'",
+                    [],
+                    |r| r.get::<_, i64>(0)
+                )
+                .unwrap(),
+            1
+        );
+    }
+
+    #[test]
+    fn replay_coalescing_survives_a_page_boundary_and_reopen() {
+        let f = Fixture::new();
+        let id = f.create("idle");
+        let original = Settings::default();
+        let mut changed = original.clone();
+        changed.auto_resume = false;
+        {
+            let st = f.app.lock();
+            for (previous, current) in [(&original, &changed), (&changed, &original)] {
+                st.db
+                    .execute(
+                        "UPDATE global.configs SET settings=?1 WHERE id=?2",
+                        params![json!(current).to_string(), f.config],
+                    )
+                    .unwrap();
+                st.db.execute("INSERT INTO global.account_events(at,details) VALUES(1,?1)",
+                    [json!({"kind":"config.changed","details":{"config":f.config,"previous":previous}}).to_string()]).unwrap();
+                if current == &changed {
+                    for _ in 0..257 {
+                        st.db.execute("INSERT INTO global.account_events(at,details) VALUES(1,?1)",
+                            [json!({"kind":"usage.observed","details":{"provider":"codex","window":"primary","before_used":10,"used":20}}).to_string()]).unwrap();
+                    }
+                }
+            }
+        }
+        f.app.sync_accounts().unwrap();
+        assert_eq!(f.notices(id), 0);
+        assert_eq!(
+            f.app
+                .lock()
+                .db
+                .query_row("SELECT count(*) FROM pending_config_changes", [], |r| r
+                    .get::<_, i64>(0))
+                .unwrap(),
+            1
+        );
+        let reopened = App::open(f.root.clone(), "http://127.0.0.1:1".into()).unwrap();
+        reopened.sync_accounts().unwrap();
+        assert_eq!(
+            reopened
+                .lock()
+                .db
+                .query_row("SELECT count(*) FROM pending_config_changes", [], |r| r
+                    .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            reopened
+                .lock()
+                .db
+                .query_row(
+                    "SELECT count(*) FROM notices WHERE agent_id=?1",
+                    [id],
+                    |r| r.get::<_, i64>(0)
+                )
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            reopened
+                .lock()
+                .db
+                .query_row(
+                    "SELECT count(*) FROM events WHERE kind='project.rules'",
+                    [],
+                    |r| r.get::<_, i64>(0)
+                )
+                .unwrap(),
+            0
+        );
     }
 
     #[test]
