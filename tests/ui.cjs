@@ -10371,3 +10371,62 @@ test('installation Issues opens the exact project, agent and retained backup eve
   assert.doesNotMatch(await panel.innerText(),/other-session/);
   assert.match(await panel.innerText(),/--revision 9 .*first-session/);
 }));
+
+test('Overview leads with full-project attention and opens its filtered task directory',async()=>fixture(async(page,data)=>{
+  data.pageLimit=1;
+  data.agents=[
+    {id:1,project:projectId(1),name:'Paused review',state:'paused',pause_reason:'manual',task:'Review the draft'},
+    {id:2,project:projectId(1),name:'Active work',state:'working',status:'Checking results'},
+    {id:3,project:projectId(1),name:'Failed work',state:'crashed',problem:'Needs another model'},
+  ];
+  await manualPolling(page);await reloadPage(page);
+  const attention=page.locator('#overview-attention');
+  assert.match(await attention.locator('#attention-title').textContent(),/2 agents need review/);
+  assert.equal(await attention.getAttribute('data-state'),'review');
+  const action=page.locator('#review-attention');
+  assert.equal(await action.getAttribute('aria-controls'),'agents');
+  await page.locator('#toggle-agents').click();
+  assert.equal(await page.locator('#agent-panel-body').isVisible(),false);
+  await action.click();
+  await page.waitForFunction(()=>state.agentFilter==='attention'&&state.pages.agentBrowser?.total===2);
+  assert.equal(await page.locator('#agent-panel-body').isVisible(),true);
+  assert.equal(await page.locator('#agent-search').evaluate(node=>document.activeElement===node),true);
+  assert.match(await page.locator('#agent-count').textContent(),/2 matches.*3 total/);
+  await page.locator('#agent-search').fill('Failed');
+  assert.match(await attention.locator('#attention-description').textContent(),/current search still applies/);
+  await action.click();
+  assert.equal(await page.locator('#agent-search').inputValue(),'Failed');
+  await page.waitForFunction(()=>state.agentFilter==='attention'&&state.pages.agentBrowser?.total===1);
+  data.agents=[{id:4,project:projectId(1),name:'Quiet worker',state:'idle',task:'Awaiting review'}];
+  await page.evaluate(()=>refresh());
+  assert.equal(await attention.getAttribute('data-state'),'clear');
+  assert.match(await attention.locator('#attention-title').textContent(),/No agents need review/);
+  assert.equal(await action.isVisible(),false);
+}));
+
+test('Overview keeps the directory and resource panels usable across roster sizes, themes and widths',async()=>fixture(async(page,data)=>{
+  await manualPolling(page);
+  const sampledAgents=[
+    {id:1,project:projectId(1),name:'Release review',state:'working',status:'Checking the release notes and final checks',harness:'codex',model:'gpt-6.1-sol',effort:'high',context:32000,turns:7},
+    {id:2,project:projectId(1),name:'Documentation',state:'idle',task:'Review onboarding copy for the next release',harness:'claude',model:'claude-sonnet-5-5',effort:'medium',context:12000,turns:4},
+    {id:3,project:projectId(1),name:'Build checks',state:'crashed',problem:'The latest build stopped before verification completed',harness:'codex',model:'gpt-6.1-sol',effort:'high',context:19000,turns:3},
+    {id:4,project:projectId(1),name:'Access review',state:'paused',pause_reason:'manual',task:'Check who can publish the release',harness:'claude',model:'claude-sonnet-5-5',effort:'medium',context:8000,turns:2},
+  ];
+  for(const populated of [true,false])for(const theme of ['light','dark'])for(const [label,width] of [['desktop',1440],['phone',390],['compact',320]]){
+    data.agents=populated?sampledAgents:[];
+    data.locks=populated?[{id:1,project:projectId(1),name:'release-review',about:'Coordinate final checks',holder:1,holder_name:'Release review',acquired_at:Date.now()/1000-120,expires_at:Date.now()/1000+480}]:[];
+    data['global-locks']=populated?[{id:1,name:'shared-catalog',about:'Review shared catalog updates',holder:null,max_ttl:900}]:[];
+    data.activity=populated?[{id:1,project:projectId(1),at:Date.now()/1000-120,actor:'Agent #1',what:'started final review'}]:[];
+    data.usage=populated?[{provider:'codex',win:'five_hour',used_pct:42,resets_at:Date.now()/1000+3600}]:[];
+    await page.setViewportSize({width,height:900});await page.emulateMedia({colorScheme:theme});await reloadPage(page);
+    assert.equal(await page.locator('#overview-title').isVisible(),true);
+    assert.equal(await page.locator('#agent-search').isVisible(),true);
+    assert.equal(await page.locator('#page-overview').evaluate(node=>node.scrollWidth<=node.clientWidth+1),true,`${label} Overview fits its content`);
+    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),true,`${label} page has no horizontal overflow`);
+    const panels=await page.locator('#page-overview').evaluate(node=>['#overview-attention','.roster','.overview-support'].map(selector=>node.querySelector(selector)?.getBoundingClientRect().top));
+    assert.ok(panels.every(Number.isFinite)&&panels[0]<panels[1]&&panels[1]<panels[2],`attention, directory and resources follow task order: ${panels}`);
+    assert.equal(await page.locator('#overview-attention').getAttribute('data-state'),populated?'review':'clear');
+    assert.equal(await page.locator('.overview-support').evaluate(node=>getComputedStyle(node).gridTemplateColumns.split(' ').length),label==='desktop'?2:1);
+    if(process.env.ACOM_UI_SCREENSHOT_DIR)await page.screenshot({path:path.join(process.env.ACOM_UI_SCREENSHOT_DIR,`overview-${populated?'populated':'empty'}-${theme}-${label}.png`),fullPage:true});
+  }
+}));

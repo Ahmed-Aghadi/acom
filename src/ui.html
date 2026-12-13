@@ -160,31 +160,44 @@
     .mark { position: absolute; top: 0; bottom: 0; z-index: 1; width: 1px; background: var(--panel); box-shadow: 0 0 0 1px var(--muted); }
     .fill.warn { background: var(--warn); } .fill.hard { background: var(--danger); }
     .visually-hidden { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
-    .stats { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); margin-bottom:20px; background:var(--panel); border-radius:12px; border:1px solid var(--line); box-shadow:var(--shadow); }
-    .stat { position:relative; min-width:0; }
-    .stat + .stat { border-left:1px solid var(--line); }
-    .stat-label { color:var(--muted); font-size:13px; }
-    .stat > summary { display:grid; grid-template-columns:auto minmax(0,1fr); align-items:center; gap:0 14px; min-height:74px; padding:12px 20px; width:100%; cursor:pointer; list-style:none; }
-    .stat .icon { grid-row:1/3; width:24px; height:24px; color:var(--muted); }
+    .overview-heading { display:flex; align-items:end; justify-content:space-between; gap:16px; margin:2px 0 20px; }
+    .overview-heading .eyebrow, .directory-title .eyebrow, .overview-attention .eyebrow { text-transform:uppercase; letter-spacing:.1em; font-weight:700; font-size:11px; }
+    .overview-heading .page-description { margin-top:4px; }
+    .stats { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:12px; margin-bottom:16px; }
+    .stat { position:relative; min-width:0; background:var(--panel); border:1px solid var(--line); border-radius:10px; box-shadow:var(--shadow); }
+    .stat-label { grid-column:1; grid-row:1; color:var(--muted); font-size:12px; }
+    .stat > summary { display:grid; grid-template-columns:minmax(0,1fr) auto; grid-template-rows:auto 1fr; align-items:start; gap:10px 8px; min-height:96px; padding:15px 18px; width:100%; cursor:pointer; list-style:none; }
+    .stat .icon { grid-column:2; grid-row:1; width:20px; height:20px; color:var(--muted); }
     .stat.has-value:first-child .icon { color:var(--success); }
     .stat.has-value:nth-child(3) .icon { color:var(--accent); }
     .stat > summary::-webkit-details-marker { display:none; }
     .stat > summary:hover .stat-label, .stat[open] .stat-label { text-decoration:underline dotted; text-underline-offset:3px; }
     .stat-note { position:absolute; z-index:5; top:100%; left:0; transform:translateX(min(0px,calc(var(--stat-room,100vw) - 100%))); width:max-content; max-width:min(236px,calc(100vw - 48px)); padding:8px 12px; border:1px solid var(--line); border-radius:6px; color:var(--ink); background:var(--panel); box-shadow:var(--overlay-shadow); font-size:13px; white-space:normal; user-select:text; }
-    .stat-value { font-size:22px; font-weight:650; letter-spacing:-.03em; line-height:1.25; overflow-wrap:anywhere; }
+    .stat-value { grid-column:1/3; grid-row:2; align-self:end; font-size:29px; font-weight:650; letter-spacing:-.045em; line-height:1.1; overflow-wrap:anywhere; }
     .stat-total { color:var(--muted); font-size:.72em; letter-spacing:0; font-weight:450; margin-left:2px; }
     .agent-paging { display:flex; align-items:center; flex-wrap:wrap; gap:8px; padding:12px 20px; }
+    .stat.attention.has-value { border-color:var(--warn); }
     .stat.attention.has-value :is(.icon,.stat-value) { color:var(--warn); }
-    @media (max-width:1100px) {
-      .stat > summary { padding:10px 14px; gap:2px 8px; }
-      .stat .icon { width:19px; height:19px; }
-    }
-    @media (max-width:680px), (min-width:801px) and (max-width:960px) {
-      .stat .icon { display:none; }
-      .stat > summary { grid-template-columns:minmax(0,1fr); }
-    }
-    .grid { display: grid; grid-template-columns:minmax(0,1fr) clamp(280px,23%,380px); gap:20px; align-items: start; }
-    .stack { display:grid; gap:20px; min-width: 0; }
+    .overview-lead { display:grid; grid-template-columns:minmax(0,1.5fr) minmax(340px,1fr); gap:16px; align-items:stretch; margin-bottom:20px; }
+    .overview-attention { display:flex; align-items:flex-start; gap:16px; min-width:0; padding:20px; border:1px solid var(--line); border-radius:12px; background:var(--panel); box-shadow:var(--shadow); }
+    .overview-attention[data-state="review"] { border-color:var(--warn); background:var(--panel); }
+    .attention-mark { display:grid; place-items:center; flex:none; width:36px; height:36px; border-radius:9px; color:var(--accent); background:var(--accent-soft); }
+    .overview-attention[data-state="review"] .attention-mark { color:var(--warn); background:var(--surface); }
+    .attention-mark .icon { width:20px; height:20px; }
+    .attention-copy { min-width:0; flex:1; }
+    .attention-copy .eyebrow { margin:0 0 4px; }
+    .attention-copy h2 { margin:0; font-size:18px; letter-spacing:-.025em; line-height:1.3; }
+    .attention-copy p:last-child { margin:6px 0 0; color:var(--secondary); font-size:13px; line-height:1.45; }
+    #review-attention { display:inline-flex; align-items:center; gap:6px; flex:none; align-self:center; color:var(--accent); border-color:var(--line); background:var(--panel); }
+    #review-attention .icon { width:15px; height:15px; }
+    #page-overview .usage-bar { display:flex; flex-direction:column; justify-content:center; padding:16px 18px; }
+    #page-overview .usage-heading { margin-bottom:6px; }
+    #page-overview .usage { grid-template-columns:repeat(2,minmax(0,1fr)); gap:2px 12px; }
+    #page-overview .meter-label { margin-bottom:4px; }
+    #page-overview .meter .meta { font-size:11px; line-height:1.3; }
+    .overview-support { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px; align-items:start; margin-top:20px; }
+    .overview-locks { grid-column:1/-1; }
+    .overview-support .activity { max-height:360px; }
     .panel { min-width: 0; overflow: hidden; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); box-shadow: var(--shadow); }
     .panel-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-height: 56px; padding: 12px 20px; border-bottom: 1px solid var(--line); }
     .panel-head h2 { margin:0; font-size:16px; font-weight:600; letter-spacing:-.015em; }
@@ -192,40 +205,35 @@
     .panel-head button { margin-left: auto; }
     .panel-head .panel-caption { margin-left: auto; color: var(--muted); font-size: 12px; }
     .roster { container-type:inline-size; }
-    .roster > .panel-head { padding:12px 18px 0; border:0; }
+    .roster > .panel-head { padding:15px 18px; border-bottom:1px solid var(--line); }
     .roster > .panel-head h2 { font-size:18px; }
+    .directory-title { display:flex; align-items:baseline; flex-wrap:wrap; gap:4px 10px; }
+    .directory-title .eyebrow { margin:0; }
     .roster-options { display:flex; gap:4px; margin-left:auto; }
     .roster-options button { display:flex; align-items:center; gap:6px; background:transparent; color:var(--secondary); border-color:transparent; }
     .roster-options button:hover { background:var(--surface); }
     #row-details[aria-pressed=true] { color:var(--accent); background:var(--accent-soft); }
     #toggle-agents { justify-content:center; width:32px; padding:4px; }
     #toggle-agents[aria-expanded=false] .icon { transform:rotate(180deg); }
-    .roster:has(#agent-panel-body[hidden]) > .panel-head { padding-bottom:12px; }
-    .agent-toolbar { display:flex; align-items:center; flex-wrap:wrap; gap:10px; position:relative; padding:12px 18px 14px; border-bottom:1px solid var(--line); }
-    .agent-toolbar > .search-field { flex:1 1 200px; min-width:0; margin-right:92px; }
+    .agent-toolbar { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:10px 14px; align-items:start; padding:14px 18px; border-bottom:1px solid var(--line); background:var(--panel); }
+    .agent-toolbar > .search-field { grid-column:1; min-width:0; }
     .agent-toolbar > .search-field input { background:var(--bg); }
-    .agent-toolbar > :is(.filter-chips,.filter-scope-note,.inline-error,.agent-filters[open]) { flex-basis:100%; margin:0; }
+    .agent-toolbar > :is(.filter-chips,.filter-scope-note,.inline-error,.agent-filters[open]) { grid-column:1/-1; margin:0; }
     .agent-toolbar .filter-actions { padding:0; gap:2px; }
     .agent-toolbar .filter-actions button { display:inline-flex; align-items:center; gap:6px; max-width:100%; padding:5px 8px; white-space:nowrap; }
     .agent-toolbar .filter-actions button:hover { background:var(--surface); color:var(--ink); }
     .agent-toolbar .filter-actions [data-agent-count] { min-width:1ch; font-weight:600; }
-    .state-shortcuts { width:100%; display:flex; gap:6px; flex-wrap:wrap; align-items:start; }
+    .state-shortcuts { grid-column:1/-1; display:flex; gap:6px; flex-wrap:wrap; align-items:start; }
     .state-shortcuts details { min-width:0; }
     .state-shortcuts details > summary { min-height:32px; padding:6px 8px; color:var(--muted); font-size:12px; line-height:20px; cursor:pointer; }
     .state-shortcuts details[open] > summary, .state-shortcuts details:has([aria-pressed=true]) > summary { background:var(--accent-soft); color:var(--accent); }
     .state-shortcuts details[open] { flex-basis:100%; }
     .state-shortcuts details[open] > .filter-actions { margin-top:6px; }
     .compact-agent-view { display:none; }
-    .agent-filters { margin:0; }
-    .agent-filters:not([open]) { position:absolute; top:0; right:0; }
-    @container (min-width:840px) {
-      .agent-toolbar:not(:has(#agent-states[open])) { display:grid; grid-template-columns:minmax(0,max-content) minmax(300px,1fr); column-gap:18px; }
-      .agent-toolbar > .search-field { grid-column:2; grid-row:1; }
-      .state-shortcuts { grid-column:1; grid-row:1; width:auto; }
-      .agent-toolbar > :is(.agent-filters[open],.inline-error,.filter-chips,.filter-scope-note) { grid-column:1/-1; }
-    }
-    .agent-filters > summary { position:absolute; top:12px; right:18px; width:82px; max-width:none; padding:8px 12px; background:var(--panel); border:1px solid var(--line); line-height:20px; }
-    .agent-filters[open] { border-top:1px solid var(--line); }
+    .agent-filters { grid-column:2; grid-row:1; margin:0; }
+    .agent-filters > summary { width:auto; padding:8px 12px; background:var(--panel); border:1px solid var(--line); border-radius:8px; line-height:20px; }
+    .agent-filters[open] { grid-row:auto; padding:12px; border:1px solid var(--line); border-radius:8px; background:var(--bg); }
+    .agent-filters[open] > summary { width:max-content; max-width:100%; }
     .agent-filters summary { cursor:pointer; color:var(--secondary); font-size:13px; }
     .search-field { position: relative; display: block; }
     .search-field .icon { position: absolute; top: 12px; left: 12px; color: var(--muted); width: 16px; height: 16px; }
@@ -287,28 +295,29 @@
     .empty-symbol { display: grid; place-items: center; width: 40px; height: 40px; margin: 0 auto 12px; color: var(--muted); }
     .empty strong { display: block; margin-bottom: 4px; color: var(--ink); font-size: 14px; font-weight: 500; }
     .empty p { max-width: 330px; margin: 4px auto 0; font-size: 13px; }
-    button.group-title { display:flex; align-items:center; gap:8px; width:100%; text-align:left; padding:7px 18px; color:var(--secondary); font-size:13px; font-weight:600; background:var(--surface); border:0; border-radius:0; border-bottom:1px solid var(--line); overflow-wrap:anywhere; }
+    button.group-title { display:flex; align-items:center; gap:8px; width:100%; text-align:left; padding:9px 18px; color:var(--secondary); font-size:12px; font-weight:700; letter-spacing:.025em; background:var(--surface); border:0; border-radius:0; border-bottom:1px solid var(--line); overflow-wrap:anywhere; }
     button.group-title:hover { color:var(--accent); }
     button.group-title:focus-visible { outline-offset:-3px; }
     .group-title .icon { width:15px; height:15px; stroke-width:2; }
     .group-title[aria-expanded=false] .icon { transform:rotate(-90deg); }
     .group-count { color:var(--muted); font-weight:400; font-size:12px; }
-    .agent { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1.25fr) auto; gap:8px 18px; padding:15px 18px; align-items:start; border-bottom:1px solid var(--line); }
+    .agent { display:grid; grid-template-columns:minmax(160px,.85fr) minmax(0,1.8fr) auto; gap:8px 22px; padding:16px 18px; align-items:start; border-bottom:1px solid var(--line); }
     .agent:last-child { border-bottom:0; }
-    .agent:hover { background:var(--bg); }
-    .agent-name { display:flex; align-items:center; flex-wrap:wrap; gap:4px 8px; margin-bottom:4px; }
-    .agent-name > span:first-child { overflow-wrap:anywhere; font-weight:600; font-size:15px; }
-    .agent-name .pill { background:transparent; padding:0; font-weight:500; }
+    .agent:hover { background:var(--surface); }
+    .agent-name { display:flex; align-items:center; flex-wrap:wrap; gap:4px 8px; margin-bottom:5px; }
+    .agent-name > span:first-child { overflow-wrap:anywhere; font-weight:650; font-size:15px; }
+    .agent-name .pill { padding:2px 6px; font-size:11px; font-weight:600; }
     .agent-name .pill::before { content:''; display:block; width:6px; height:6px; border-radius:50%; background:currentColor; flex:none; }
     .agent .meta { font-size:12px; white-space:normal; overflow-wrap:anywhere; }
     .agent-id { color:var(--muted); font:12px/1.5 var(--mono); }
-    .agent .agent-task { color:var(--ink); margin-bottom:4px; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; font-size:14px; line-height:1.5; }
-    .agent-usage { display:flex; flex-wrap:wrap; gap:0 12px; }
-    .agent-buttons { display:flex; flex-wrap:wrap; justify-content:flex-end; align-items:center; gap:4px; max-width:204px; }
+    .agent .agent-task { color:var(--ink); margin-bottom:9px; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; font-size:14px; line-height:1.45; }
+    .agent-task-label { display:inline; color:var(--muted); font-size:11px; font-weight:700; letter-spacing:.045em; text-transform:uppercase; }
+    .agent-usage { display:flex; flex-wrap:wrap; gap:3px 12px; padding-top:7px; border-top:1px solid var(--line); }
+    .agent-buttons { display:flex; flex-wrap:wrap; justify-content:flex-end; align-items:center; gap:4px; max-width:220px; }
     .agent-buttons [data-action=another-model] { order:1; }
     .agent-buttons button { background:transparent; }
     .agent-buttons button:hover { background:var(--surface); }
-    .agent-buttons button[data-action=details] { color:var(--accent); border-color:transparent; font-weight:600; }
+    .agent-buttons button[data-action=details] { color:var(--accent); border-color:var(--line); font-weight:600; }
     .agent-buttons .quick-action { display:inline-flex; align-items:center; justify-content:center; gap:5px; }
     .agent-buttons .quick-action .icon { width:16px; height:16px; }
     .agent-buttons .quick-action:not(:hover) { color:var(--secondary); }
@@ -318,7 +327,7 @@
     }
     #agents:not(.expanded-rows) [data-part=launch] { display:none; }
     #agents.expanded-rows .agent-task { display:block; }
-    #agents.expanded-rows .agent-buttons { max-width:246px; }
+    #agents.expanded-rows .agent-buttons { max-width:260px; }
     @container (max-width:740px) {
       .agent { grid-template-columns:minmax(0,1fr) auto; gap:6px 12px; }
       .agent [data-part=body] { grid-column:1/-1; }
@@ -328,11 +337,12 @@
     @container (max-width:500px) {
       .agent { grid-template-columns:minmax(0,1fr); gap:10px; padding:14px; }
       .agent-buttons { grid-column:1; grid-row:auto; justify-content:flex-start; max-width:none; }
-      .agent-toolbar { padding-inline:14px; }
+      .agent-toolbar { padding:12px 14px; }
       .roster > .panel-head { padding-inline:14px; }
       .roster-options > button { margin:0; }
       #agent-count:not(.simple-count) { order:1; flex:0 0 100%; }
       #row-details .icon { display:none; }
+      .agent-usage { padding-top:6px; }
     }
     .pill { display: inline-flex; align-items: center; gap: 4px; padding: 2px 6px; border-radius: 4px; background: var(--surface); color: var(--muted); font-size: 12px; font-weight: 400; letter-spacing: 0; }
     .pill.working { color: var(--success); }
@@ -693,7 +703,6 @@
     .project-banner .copy-line code { flex: 1; min-width: 0; margin: 0; }
     button.copy-button { display: inline-grid; place-items: center; flex: none; width: 28px; min-height: 28px; padding: 4px; color: var(--muted); background: transparent; border-color: transparent; }
     .copy-button .icon { width: 16px; height: 16px; }
-    .agent-task-label { color: var(--muted); font-weight: 400; }
     .coordination-warning { margin: 12px 0; padding: 12px; border: 1px solid var(--warn); border-radius: 8px; overflow-wrap: anywhere; }
     #permission-review { width:min(660px,94vw); }
     #permission-review .meta, .permission-presets .meta, .grant-source { overflow-wrap:anywhere; white-space:normal; }
@@ -797,9 +806,21 @@
     @media (max-width: 1200px) {
       :root { --sidebar-width: 224px; --workspace-gutter: 20px; }
       .sidebar { padding-left: 12px; padding-right: 12px; }
-      .grid { grid-template-columns: minmax(0,1fr); } .activity { max-height: 320px; }
+      .activity { max-height: 320px; }
       .usage { grid-template-columns: repeat(4,minmax(0,1fr)); }
       .thread-layout { grid-template-columns: 272px minmax(0,1fr); }
+    }
+    @media (max-width: 1050px) {
+      .overview-lead { grid-template-columns:minmax(0,1fr); }
+      #page-overview .usage { grid-template-columns:repeat(4,minmax(0,1fr)); }
+    }
+    @media (max-width: 700px) {
+      .overview-support { grid-template-columns:minmax(0,1fr); }
+      #page-overview .usage { grid-template-columns:repeat(2,minmax(0,1fr)); }
+      .overview-attention { display:grid; grid-template-columns:36px minmax(0,1fr); gap:10px 12px; }
+      .attention-mark { grid-column:1; grid-row:1; }
+      .attention-copy { grid-column:2; grid-row:1; }
+      #review-attention { grid-column:2; grid-row:2; justify-self:start; }
     }
     @media (max-width: 800px) {
       :root { --workspace-gutter: 16px; }
@@ -841,15 +862,16 @@
       .top .live { gap: 4px; }
       .top .icon-button { width: 32px; padding: 6px; }
       .usage { grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; }
-      .stats { grid-template-columns:repeat(2,minmax(0,1fr)); margin-bottom:12px; }
-      .stat > summary { min-height:58px; padding:8px 12px; gap:2px; }
-      .stat-value { font-size:18px; }
+      .overview-heading { margin-bottom:16px; }
+      .stats { grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; margin-bottom:12px; }
+      .stat > summary { min-height:78px; padding:11px 12px; gap:4px; }
+      .stat-value { font-size:23px; }
       .stat-label { font-size:12px; }
-      .stat:nth-child(odd) { border-left:0; }
-      .stat:nth-child(n+3) { border-top:1px solid var(--line); }
+      .overview-attention { padding:15px; }
+      .overview-lead { gap:12px; margin-bottom:16px; }
       .panel-head { padding:12px 16px; }
       .state-shortcuts { display:none; }
-      .compact-agent-view { display:flex; align-items:center; width:100%; gap:10px; }
+      .compact-agent-view { display:flex; grid-column:1/-1; grid-row:2; align-items:center; width:100%; gap:10px; }
       .compact-agent-view select { flex:1; }
       .form-grid { grid-template-columns: minmax(0,1fr); }
       .limit-row { grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: 12px; } .limit-row strong { grid-column: 1/-1; }
@@ -979,8 +1001,8 @@
       .settings-panel.save-pending .settings-save-state { flex:1; margin:0; max-width:none; text-align:left; }
     }
     @media(max-width:480px) {
-      .agent-toolbar > .search-field { flex:1 1 auto; min-width:0; margin-right:88px; }
-      .agent-filters > summary { right:14px; }
+      .agent-toolbar > .search-field { min-width:0; }
+      .agent-filters > summary { min-height:36px; }
       .limit-row { grid-template-columns:minmax(0,1fr) minmax(0,1fr); }
       .limit-heading { display:none; }
       .limit-caption { display:block; }
@@ -1078,13 +1100,19 @@
     </section>
 
     <section class="page active" id="page-overview" aria-labelledby="overview-title">
-      <h1 class="visually-hidden" id="overview-title">Project overview</h1>
+      <div class="overview-heading"><div><p class="eyebrow">Project operations</p><h1 id="overview-title">Overview</h1><p class="page-description">Review what needs a decision, then find each agent and its task.</p></div></div>
       <div class="stats" id="workspace-stats" aria-label="Project summary"></div>
-      <div class="grid">
-        <div class="stack">
-          <section class="panel roster">
+      <div class="overview-lead">
+        <section class="overview-attention" id="overview-attention" aria-labelledby="attention-title" data-state="loading">
+          <div class="attention-mark" id="attention-icon" aria-hidden="true"></div>
+          <div class="attention-copy"><p class="eyebrow">Operational attention</p><h2 id="attention-title" aria-live="polite">Checking agent state…</h2><p id="attention-description">The project summary will appear here.</p></div>
+          <button type="button" class="small" id="review-attention" aria-controls="agents" hidden>Review agents <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14m-6-6 6 6-6 6"/></svg></button>
+        </section>
+        <section class="usage-bar" aria-label="Account usage"><div class="usage-heading"><strong>Account usage</strong><span>Shared across projects</span></div><div class="usage" id="usage"></div></section>
+      </div>
+      <section class="panel roster" aria-labelledby="agent-directory-title">
             <div class="panel-head">
-              <h2>Agents</h2><span class="count" id="agent-count"></span>
+              <div class="directory-title"><p class="eyebrow">Task directory</p><h2 id="agent-directory-title">Agents</h2></div><span class="count" id="agent-count"></span>
               <div class="roster-options">
                 <button type="button" class="small" id="row-details" aria-pressed="false" aria-controls="agents" title="Show full previews, launch times and action labels"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 5h16M4 10h10M4 15h16M4 20h10"/></svg>Row details</button>
                 <button type="button" class="small" id="toggle-agents" aria-controls="agent-panel-body" aria-label="Collapse agents" aria-expanded="true" title="Collapse agents"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="m6 15 6-6 6 6"/></svg></button>
@@ -1107,26 +1135,23 @@
             <div id="agents"></div>
             <div class="agent-paging" hidden><button class="small" data-more="agentBrowser" hidden>Load more agents</button><button class="small" id="load-all-agents" hidden>Load all agents</button><span class="meta" id="agent-load-progress" role="status"></span></div>
             </div>
-          </section>
-          <section class="panel">
-            <div class="panel-head"><h2>Project locks</h2><span class="count" id="lock-count"></span></div>
-            <div id="locks"></div>
-            <button class="small" data-more="locks" hidden>Load more locks</button>
-          </section>
-          <section class="panel" id="global-lock-panel" aria-labelledby="global-lock-heading">
-            <div class="panel-head"><h2 id="global-lock-heading">Global locks</h2><span class="count" id="global-lock-count"></span><button type="button" class="small" id="new-global-lock">Create shared lock</button></div>
-            <div class="global-lock-list" id="global-lock-list"></div>
-            <button type="button" class="small" data-more="global-locks" hidden>Load more shared locks</button>
-          </section>
-        </div>
-        <div class="stack overview-rail">
-          <section class="usage-bar" aria-label="Account usage"><div class="usage-heading"><strong>Account usage</strong><span>Shared across projects</span></div><div class="usage" id="usage"></div></section>
-          <section class="panel">
-            <div class="panel-head"><h2>Recent activity</h2></div>
-            <div class="activity" id="activity" role="region" aria-label="Project activity" tabindex="0"></div>
-            <button class="small" data-more="activity" hidden>Load older activity</button>
-          </section>
-        </div>
+      </section>
+      <div class="overview-support">
+        <section class="panel overview-locks">
+          <div class="panel-head"><h2>Project locks</h2><span class="count" id="lock-count"></span></div>
+          <div id="locks"></div>
+          <button class="small" data-more="locks" hidden>Load more locks</button>
+        </section>
+        <section class="panel" id="global-lock-panel" aria-labelledby="global-lock-heading">
+          <div class="panel-head"><h2 id="global-lock-heading">Global locks</h2><span class="count" id="global-lock-count"></span><button type="button" class="small" id="new-global-lock">Create shared lock</button></div>
+          <div class="global-lock-list" id="global-lock-list"></div>
+          <button type="button" class="small" data-more="global-locks" hidden>Load more shared locks</button>
+        </section>
+        <section class="panel overview-activity">
+          <div class="panel-head"><h2>Recent activity</h2></div>
+          <div class="activity" id="activity" role="region" aria-label="Project activity" tabindex="0"></div>
+          <button class="small" data-more="activity" hidden>Load older activity</button>
+        </section>
       </div>
     </section>
 
@@ -2288,7 +2313,7 @@
     let renderedOverviewProject;
     function renderOverviewPanels() {
       renderedOverviewProject = state.selectedProject;
-      renderStats(); renderAgents(); renderLocks(); renderActivity();
+      renderStats(); renderAttention(); renderAgents(); renderLocks(); renderActivity();
     }
     function render() {
       renderProject(); renderUsage();
@@ -2469,6 +2494,26 @@
         setText($('.stat-note',root.children[index]),note);
       });
     }
+    function renderAttention() {
+      const total = state.agentCounts?.all, count = state.agentCounts?.attention;
+      const attention = $('#overview-attention'), review = $('#review-attention');
+      const status = count == null || total == null ? 'loading' : count > 0 ? 'review' : 'clear';
+      attention.dataset.state = status;
+      setHTML($('#attention-icon'),svgIcon(status === 'review' ? 'warning' : status === 'clear' ? 'check' : 'agents'));
+      setText($('#attention-title'),status === 'loading' ? 'Checking agent state…' : count > 0
+        ? `${fmt(count)} ${count === 1 ? 'agent needs' : 'agents need'} review`
+        : total === 0 ? 'No agents launched yet' : 'No agents need review');
+      setText($('#attention-description'),status === 'loading' ? 'The project summary will appear here.' : count > 0
+        ? `Paused, crashed, stopping, and queued agents are included. Open the filtered directory to review each task.${state.agentSearch ? ' Your current search still applies.' : ''}`
+        : total === 0 ? 'Launch an agent to begin work in this project.'
+        : 'No paused, crashed, stopping, or queued agents are recorded in this project.');
+      review.hidden = status !== 'review';
+    }
+    $('#review-attention').addEventListener('click',()=>{
+      setAgentsCollapsed(false);
+      void selectAgentCategory('attention');
+      $('#agent-search').focus();
+    });
     function syncLaunchHold() {
       const target = $('#launch-project-select');
       const held = state.startupHold?.project_held && target.value === state.selectedProject;
@@ -2875,6 +2920,7 @@
       clearTimeout(agentSearchTimer); agentSearchTimer = null;
       filterContextRevision++;
       state.agentSearch = text; $('#agent-search').value = text;
+      renderAttention();
       return refreshAgentBrowser();
     }
     function renderAgents() {
@@ -3032,6 +3078,8 @@
       const startDisabled = held ? ' disabled title="Allow starts in this project first."' : disabled;
       if (a.truncated) return `<div class="agent" data-agent="${a.id}"><div class="agent-name">Agent #${a.id}</div>${stopping}${waiting}${diagnostics}<div class="meta">Details exceed the preview budget.${replacement}</div>${a.token_usage_state ? agentTokenSummary(a) : ''}<div class="agent-buttons"><button class="small" data-action="details" data-id="${a.id}">Details</button></div></div>`;
       const task = a.task_preview ?? a.task, problemText = a.problem_preview ?? a.problem;
+      const summary = a.status || task;
+      const taskMarkup = summary ? `<div data-part="task" class="meta agent-task" title="${esc(`${a.status ? 'Status' : 'Task'}: ${summary}`)}"><span class="agent-task-label">${a.status ? 'Status' : 'Task'}: </span>${esc(summary)}</div>` : '';
       const unavailable = a.model_unavailable || /model.*(not supported|not available|not found)|not supported.*account/i.test(problemText || '');
       const action = (kind, title, label) => {
         const full = starting ? `${label} replacement` : label;
@@ -3054,7 +3102,7 @@
       const recovery = !starting && a.pause_reason === 'limit' ? `<div class="meta wait-reason">${state.startupHold?.project_held ? 'Startup hold is active in this project.' : state.settings?.auto_resume ? 'Auto-resume is on: waiting for confirmed usage and an active slot.' : 'Auto-resume is off: resume manually when ready.'}</div>` : '';
       return `<div class="agent" data-agent="${a.id}">
         <div data-part="identity"><div class="agent-name"><span>${esc(a.name)}</span><span class="pill ${starting && a.state === 'done' ? 'waiting' : esc(a.state)}">${starting && a.state === 'done' ? 'queued' : esc(agentStateLabel(a))}</span>${queued}</div><div class="meta"><span class="agent-id">#${a.id}</span> · ${esc(a.harness)} / ${esc(a.model)} / ${esc(a.effort)}</div></div>
-        <div data-part="body"><div data-part="task" class="meta agent-task" title="${esc(`${a.status ? 'Status' : 'Task'}: ${a.status || task}`)}"><span class="agent-task-label">${a.status ? 'Status' : 'Task'}: </span>${esc(a.status || task)}</div><div data-part="notices">${stopping}${waiting}${diagnostics}${replacement}${problem}${recovery}${waitReason}</div><div class="agent-usage" data-part="usage"><div data-part="context" class="meta">context ${tokenCount(a.context)} · ${fmt(a.turns)} ${a.turns===1?'turn':'turns'}</div>${agentTokenSummary(a)}</div><div data-part="launch" class="meta">launched by ${who(a.launched_by)} at ${when(a.launched_at)}</div></div>
+        <div data-part="body">${taskMarkup}<div data-part="notices">${stopping}${waiting}${diagnostics}${replacement}${problem}${recovery}${waitReason}</div><div class="agent-usage" data-part="usage"><div data-part="context" class="meta">context ${tokenCount(a.context)} · ${fmt(a.turns)} ${a.turns===1?'turn':'turns'}</div>${agentTokenSummary(a)}</div><div data-part="launch" class="meta">launched by ${who(a.launched_by)} at ${when(a.launched_at)}</div></div>
         <div data-part="buttons" class="agent-buttons"><button class="small" data-action="details" data-id="${a.id}">Details</button>${buttons}${hold}${close}</div>
       </div>`;
     }
@@ -6987,6 +7035,7 @@
       filterContextRevision++;
       if (allAgentPages) stopLoadingAgents();
       state.agentSearch = $('#agent-search').value;
+      renderAttention();
       clearTimeout(agentSearchTimer);
       agentSearchTimer = setTimeout(() => { agentSearchTimer = null; refreshAgentBrowser(); }, 200);
       renderAgents(); updatePaging();
