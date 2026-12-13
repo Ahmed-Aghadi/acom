@@ -16,7 +16,7 @@ const { spawn, spawnSync } = require('node:child_process');
 const binary = process.env.ACOM_BINARY || path.resolve(__dirname, '../target/debug/acom');
 const {scoped,projectHome,attachGlobal}=require('./fixture-workspace.cjs');
 const startupDiagnostic={type:'item.completed',item:{id:'item_0',type:'error',message:'`--dangerously-bypass-hook-trust` is enabled. Enabled hooks may run without review for this invocation.'}};
-const resumeWarning="Commands may be partial; unsaved work may be lost. Check what finished before repeating work. Old commands, background tasks and monitors stopped—don't wait for them. Previous locks released; reacquire required locks before protected work.";
+const resumeWarning="Commands may be partial. Unsaved work may be lost. Don't wait for old tools or monitors. Check outputs and external jobs before retrying. Previous locks released. Reacquire required locks before protected work.";
 function assertResumeWarning(prompt,guidance) {
   assert.equal(prompt.split(resumeWarning).length-1,1,'the mandatory interruption warning is delivered exactly once');
   assert.match(prompt,/\[acom\] Previous turn interrupted[^\n]*\. Resumed at \d\d:\d\d(?: after an error)?\./);

@@ -97,7 +97,7 @@ What agents are told, and when:
 
 - **At launch**, the first prompt is a full briefing: its ID, name, group, project (name and folder), task, who launched it, harness/model/effort, the current limits and usage, what happens when it runs `acom done`, and the guide (below).
 - **During a turn**, pending changes: new messages; a limit or rule you changed; a soft or hard limit reached; a lock it lost.
-- **At each continued turn**, pending updates and wake or resume guidance, followed by fresh limits, usage and finishing rules. Interrupted work also gets a warning about partial commands and stopped background tasks. This includes explicit Reopen and crash recovery, even if the agent missed rule-change notices.
+- **At each continued turn**, pending updates and wake or resume guidance, followed by fresh limits, usage and finishing rules. Interrupted work also gets a warning to check partial commands and verify external jobs. This includes explicit Reopen and crash recovery, even if the agent missed rule-change notices.
 - **Any time**, `acom me` shows its full picture and `acom limits` shows all limits and usage.
 
 Agent Details and individual agent responses include `launch_count` for direct launches and `predecessor` for a permanent replacement. The links use the same `launched_by:ID` search as the CLI. Retrying the same identity starts another turn without increasing this count.
@@ -192,7 +192,7 @@ A supervised acquisition uses `run:true` on acquire and receives a fresh `run_id
 
 An agent waiting in `lock acquire --wait` when it's paused leaves the queue.
 
-**Resuming.** The agent gets a prompt saying when it was interrupted and resumed, that commands may have only partially executed and unsaved work may be lost, that its old commands, background tasks and monitors are gone (so it doesn't wait for them), which locks it lost while paused ("You no longer hold lock `install`: you were paused at 14:02. Acquire it again if you still need it."), and a summary of what's new.
+**Resuming.** The agent gets a prompt saying when it was interrupted and resumed, that commands may have only partially executed and unsaved work may be lost, to verify outputs and external jobs before retrying, to avoid waiting on old tools and monitors, which locks it lost while paused ("You no longer hold lock `install`: you were paused at 14:02. Acquire it again if you still need it."), and a summary of what's new.
 
 **Cleanup and locks.** Lock expiry, acquisition and release are serialized under the server mutex. A stopping agent's locks remain reserved while cleanup runs, including after their TTL passes; manual Free is refused until its tools stop. Cleanup failures remain visible and are retried, without allowing another agent to enter protected work. Lost locks are recorded when they are released, and resuming tells the agent to acquire required locks again.
 
