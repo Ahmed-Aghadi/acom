@@ -3413,7 +3413,11 @@ test('failed sends keep persistent drafts and successful sends clear only the su
   assert.equal(await page.locator('#message-form textarea').inputValue(), 'Unsent message');
   data.messageFailure = false;
   await page.locator('#message-form button').click();
-  await page.waitForFunction(() => document.querySelector('#message-form textarea').value === '');
+  // Clearing the input precedes the post-send thread refresh. Wait for the
+  // persisted row so reloading cannot abort WebKit's in-flight metadata read.
+  await page.waitForFunction(() => document.querySelector('#message-form textarea').value === ''
+    && state.thread?.messages.some(row => row.id > 0 && row.text === 'Unsent message')
+    && !threadLoading && refreshPending === 0);
   await reloadPage(page); await page.locator('[data-page=threads]').click();
   await page.locator('[data-thread="1"]').click();
   assert.equal(await page.locator('#message-form textarea').inputValue(), '');
