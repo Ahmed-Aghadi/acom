@@ -520,7 +520,7 @@ mod cli_tests {
             json: _,
             server: _,
             project: _,
-            cmd: Cmd::Subscribe { watch },
+            cmd: Cmd::Subscribe { watch, .. },
         } = Cli::try_parse_from([
             "acom",
             "subscribe",
@@ -554,7 +554,7 @@ mod cli_tests {
                 json: _,
                 server: _,
                 project: _,
-                cmd: Cmd::Subscribe { watch },
+                cmd: Cmd::Subscribe { watch, .. },
             } = Cli::try_parse_from(["acom", "subscribe", "--agents", ids]).unwrap()
             else {
                 panic!("expected subscribe")
@@ -1651,6 +1651,9 @@ enum Cmd {
         watch: WatchArgs,
     },
     Subscribe {
+        /// Alert on peer context crossing strictly above this token count.
+        #[arg(long,requires="agents",conflicts_with_all=["states","status_text","after","usage","lock"],value_parser=clap::value_parser!(i64).range(1..))]
+        context_above: Option<i64>,
         #[command(flatten)]
         watch: WatchArgs,
     },
@@ -3502,8 +3505,14 @@ fn main() {
                 acknowledge(n);
             }
         }
-        Cmd::Subscribe { watch } => {
+        Cmd::Subscribe {
+            watch,
+            context_above,
+        } => {
             let mut body = watch.body().unwrap_or_else(|error| die(error));
+            if let Some(n) = context_above {
+                body["context_above"] = json!(n);
+            }
             body["agent"] = json!(me());
             let value = post("/subscriptions", body);
             print_subscription_registration(&value, false);

@@ -1083,3 +1083,16 @@ test('queued launches survive restart, respect identity and start at most once a
     assert.equal(db(c=>c.prepare('SELECT count(*) n FROM agents').get().n),5);
   });
 });
+
+test('persistent context subscriptions use the peer snapshot and reject ambiguous filters',async()=>{
+  await isolated(async({db,denied,cli})=>{
+    db(c=>c.exec("UPDATE agents SET state='working' WHERE id<=2; INSERT INTO context_observations(agent_id,value,observed_at) VALUES(2,'101',unixepoch())"));
+    const p=cli(['--json','subscribe','--agents','2','--context-above','100'],1);
+    assert.equal(p.status,0,p.stderr);
+    assert.equal(JSON.parse(p.stdout).watch.context_above,100);
+    for(const invalid of [{context_above:0},{states:['done']},{after:0},{timeout:10},{agents:[1]}])
+      await denied('POST','/subscriptions',{agent:1,agents:[2],context_above:100,...invalid});
+    assert.equal(db(c=>c.prepare('SELECT count(*) n FROM subscriptions').get().n),1);
+    assert.equal(db(c=>c.prepare('SELECT count(*) n FROM subscription_updates').get().n),1);
+  });
+});

@@ -18,6 +18,7 @@ impl App {
         due: Option<i64>,
         window: Option<String>,
     ) -> R<Value> {
+        options.authorize(by, None)?;
         if req.done || req.force || req.ack_crashes || due.is_some() == window.is_some() {
             return Err(bad(
                 "use exactly one of --not-before or --at-reset on an ordinary launch without force, handoff or crash acknowledgement",
@@ -106,6 +107,7 @@ impl App {
         let result=st.atomic(|st|{
             let raw:String=st.db.query_row("SELECT request FROM scheduled_launches WHERE id=?1 AND state='queued'",[id],|r|r.get(0))?;
             let (req,options):(LaunchReq,LaunchOptions)=serde_json::from_str(&raw).map_err(|_|bad("invalid scheduled request"))?;
+            options.authorize(by,None)?;
             let (agent,warnings)=self.prepare_launch(st,by,None,Some(1),req,LaunchMode::Scheduled)?;
             options.install(st,agent,by,None)?;
             st.db.execute("UPDATE scheduled_launches SET state='starting',request=NULL,assigned=?2,reason=NULL WHERE id=?1",params![id,agent])?;

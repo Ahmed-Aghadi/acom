@@ -78,6 +78,12 @@ For example, `{"tags":["review"],"senders":[2,3]}` matches the review tag from e
 
 Preferences have two independent fields, e.g. `{"guidance":{"occasions":["launch","compact"],"text":"Check the handoff."},"wake":{"tags":["review"]}}`. A true replacement keeps the preferences. New helpers start with their own rules. Grant initial guidance or wakes separately from editing either later. Delegated edits cannot overwrite your instructions or wake rules.
 
+### Scheduling and attribution
+
+In Launch, choose a local time or wait for a provider window to roll over with confirmed capacity. The CLI accepts `--not-before UNIX_SECONDS` or `--at-reset WINDOW` on ordinary launches. The queue pins the selected model and effort. Permissions and limits are checked again before starting. Inspect `acom launches` for delays and use `acom cancel-launch ID` while queued. A launch ID is separate from the assigned agent ID.
+
+In Usage history → Turn accounting, or `acom cost --by turn`, inspect usage by turn, agent, model, group or project. A missing report lowers coverage. Corrections to cumulative counts can reduce the total. Save a dated observation with `acom model-note --provider PROVIDER --model ID --effective UNIX_SECONDS --weight NUMBER --note TEXT`. It is visible to project agents. Estimates multiply reported millions of tokens by the weight effective at turn start. Omit the weight to end an estimate. This cannot infer subscription charges or the fraction spent outside acom.
+
 ### Observe events without agent turns
 
 ```sh
@@ -230,6 +236,8 @@ Applied filter chips open the visual editor; complex expressions remain one chip
 CLI scalar flags `--group`, `--provider`, `--model`, `--effort`, `--state` and `--pause-reason` select one exact value, including any literal comma, and AND with the entire search expression. For example, `acom agents --group 'Security review' --search 'state:idle OR pause_reason:limit'` restricts both alternatives to that group. Do not specify the same field in both a flag and the query. Queries allow up to 4,096 UTF-8 bytes, 64 leaf conditions, 128 supplied field values and 32 nested groups/negations. Filters apply before pagination and are retained in continuation hints; they never narrow project/global lifecycle actions.
 
 ## Waits and subscriptions
+
+A persistent `acom subscribe --agents all --context-above N` counts context tokens. It issues one summary for current working, idle and paused matches, then watches for new upward crossings. To watch a subset, give comma-separated IDs. This alert is independent of compaction and usage limits.
 
 Agents can wait during a turn or arrange a later wake-up:
 

@@ -99,6 +99,8 @@ acom watch --agents all --states crashed,done --timeout 5m
 
 Initial grants are optional and saved before the agent starts. [Project permissions](docs/usage.md#project-permissions) previews one-time changes and live rules for groups or all agents. Groups are self-selected. [Peer wake rules](docs/usage.md#message-wakes-and-instructions) let agents stay idle through routine messages while keeping them in the inbox. `watch` observes retained events without consuming agent notifications. Configuration management, permission edits, project-scoped bulk controls, usage checks, storage and metrics are also available from the CLI. See [owner workflows](docs/usage.md#owner-cli) for setup, resumable watches and JSON file formats. `acom <command> --help` describes options, and `acom api` prints the HTTP API reference for users/developers offline. Launched agents use agent CLI commands only, never direct HTTP calls or user commands.
 
+Agents can monitor peer context with `acom subscribe --agents all --context-above 100000`. This reports current matches once and subsequent upward crossings. The threshold is independent of project compaction settings.
+
 ## Scheduled launches
 
 In **Launch**, choose a local start time or the next confirmed reset for one provider window. Open **Scheduled launches** there to inspect or cancel requests. On the CLI use `launch --not-before UNIX_SECONDS` or `launch --at-reset WINDOW`, then `acom launches` and `acom cancel-launch ID`. A request reserves no capacity. A hold, stale usage or an active limit can delay the start.

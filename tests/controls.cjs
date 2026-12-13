@@ -186,7 +186,7 @@ test('bulk grants saved in Details authorize only the chosen scope', {skip: !pro
     await page.locator('#agent-tabs').getByText('Configuration', {exact:true}).click();
     await page.locator('#agent-permissions > summary').click();
     const scope=page.locator('#permission-rules [data-scope="launched"]');
-    await scope.getByLabel('All actions and states').check();
+    await scope.getByLabel('All lifecycle actions and states').check();
     await scope.locator('[data-action-row=close]').getByLabel('paused',{exact:true}).uncheck();
     assert.equal(db.prepare('SELECT COUNT(*) AS n FROM control_grants').get().n, 0);
     await page.locator('#permission-save').click();

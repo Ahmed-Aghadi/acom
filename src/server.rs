@@ -483,6 +483,7 @@ fn wait_options(b: &Value) -> R<WaitOptions> {
         })
         .transpose()?;
     Ok(WaitOptions {
+        context_above: opt_int(b, "context_above"),
         message_tag: opt_text(b, "message_tag"),
         lock: b
             .get("lock")
@@ -660,7 +661,7 @@ fn validate_request(method: &str, p: &[&str], q: &Query, b: &Value) -> R<()> {
         ("POST", ["agents", _, "done"] | ["hook", _]) => ("", "", ""),
         ("POST", ["wait", _]) => (WATCH, "", "timeout"),
         ("POST", ["wait", _, "ack"]) => ("delivery_id", "", ""),
-        ("POST", ["subscriptions"]) => (WATCH, "", "agent timeout"),
+        ("POST", ["subscriptions"]) => (WATCH, "", "agent timeout context_above"),
         ("POST", ["subscriptions", _, "cancel"]) => ("agent", "", ""),
         ("POST", ["threads"]) => (
             "agent project title members include_user watch private joinable",
@@ -798,7 +799,7 @@ fn validate_body_value(method: &str, p: &[&str], key: &str, value: &Value) -> R<
         "renew" | "run_id" => value
             .as_str()
             .is_some_and(|s| crate::workspace::validate_uuid(s).is_ok()),
-        "not_before" => value.as_i64().is_some_and(|v| v > 0),
+        "context_above" | "not_before" => value.as_i64().is_some_and(|v| v > 0),
         "timeout" | "wait" => value.as_u64().is_some(),
         "ttl" => value.as_u64().is_some_and(|n| n > 0),
         "force" | "done" | "ack_crashes" | "private" | "joinable" | "include_user" | "joined"

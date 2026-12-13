@@ -15,6 +15,7 @@ CREATE TABLE IF NOT EXISTS subscriptions (
  mode TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'active', watch TEXT NOT NULL,
  created_at INTEGER NOT NULL, deadline INTEGER, cursor INTEGER NOT NULL,
  completed_at INTEGER, completion TEXT);
+CREATE INDEX IF NOT EXISTS context_watch ON subscriptions(json_extract(watch,'$.context_above')) WHERE state='active' AND json_valid(watch) AND json_extract(watch,'$.context_above') IS NOT NULL;
 CREATE INDEX IF NOT EXISTS subscriptions_owner ON subscriptions(agent,state,id);
 CREATE TABLE IF NOT EXISTS subscription_updates (
  id INTEGER PRIMARY KEY AUTOINCREMENT, subscription INTEGER NOT NULL, agent INTEGER NOT NULL,
@@ -132,6 +133,19 @@ pub(super) fn normalize_usage(st: &St, watch: &UsageWatch) -> R<UsageWatch> {
 }
 
 pub(super) fn normalize_watch(db: &Connection, owner: i64, mut watch: AgentWatch) -> R<AgentWatch> {
+    if let Some(limit) = watch.context_above
+        && (limit <= 0
+            || watch.agents.is_none()
+            || !watch.states.is_empty()
+            || watch.status_text
+            || watch.usage.is_some()
+            || watch.lock.is_some()
+            || watch.message_tag.is_some())
+    {
+        return Err(bad(
+            "use a positive token threshold and peer IDs alone for context watches",
+        ));
+    }
     if let Some(tag) = &watch.message_tag {
         message_search::validate_tags(std::slice::from_ref(tag))?;
     }
@@ -176,6 +190,9 @@ pub(super) fn normalize_watch(db: &Connection, owner: i64, mut watch: AgentWatch
     }
     watch.states.sort();
     watch.states.dedup();
+    if watch.context_above.is_some() {
+        return Ok(watch);
+    }
     if watch.states.is_empty()
         || watch
             .states
@@ -319,6 +336,7 @@ pub(super) fn validate_archive(db: &Connection) -> R<()> {
                     || deadline.is_some()
                     || state == "resolved"
                     || (watch.agents.is_none() && watch.usage.is_none() && watch.lock.is_none())))
+            || (mode == "once" && watch.context_above.is_some())
             || (mode == "once"
                 && !deadline.is_some_and(|at| {
                     at.checked_sub(created)
@@ -466,6 +484,60 @@ pub(super) fn initial_usage(st: &St, watch: &UsageWatch) -> R<Option<Value>> {
         "summary":format!("{} {}: last observed usage {}%{}{}",watch.provider,watch.window,used,if missing {"; window absent from latest status"}else{""},if watch.condition=="reset-due" {"; estimated reset is due, recovery is not confirmed"}else{""})})))
 }
 
+fn initial_context(
+    st: &St,
+    subscription: i64,
+    owner: i64,
+    watch: &AgentWatch,
+    limit: i64,
+) -> R<()> {
+    let peers = serde_json::to_string(&watch.agents).map_err(|_| bad("invalid peers"))?;
+    let matches=rows(&st.db,"SELECT a.id,c.value FROM context_observations c JOIN agents a ON a.id=c.agent_id
+        WHERE a.id<>?1 AND a.state IN ('working','idle','paused') AND CAST(c.value AS INTEGER)>?2
+          AND (json_type(?3)='text' OR a.id IN (SELECT value FROM json_each(?3))) ORDER BY a.id LIMIT 11",params![owner,limit,peers])?;
+    if !matches.is_empty() {
+        let examples = matches
+            .iter()
+            .take(10)
+            .map(|r| format!("#{} ({})", r["id"], r["value"].as_str().unwrap_or("?")))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let rest = if matches.len() > 10 { " and more" } else { "" };
+        enqueue(
+            st,
+            &row(st, subscription)?,
+            "initial-context",
+            json!({"kind":"context","summary":format!("Last reported context above {limit} tokens: {examples}{rest}")}),
+        )?;
+    }
+    Ok(())
+}
+
+pub(super) fn context_crossing(st: &St, peer: i64, tokens: u64) -> R<()> {
+    let Some(high) = i64::try_from(tokens).ok() else {
+        return Err(bad("context count out of range"));
+    };
+    let before = metric_history::context_value(st, peer)?.unwrap_or(0);
+    if tokens <= before {
+        return Ok(());
+    }
+    let matches=rows(&st.db,"SELECT id,agent,project,mode,json_extract(watch,'$.context_above') AS threshold
+        FROM subscriptions WHERE state='active' AND agent<>?1 AND json_valid(watch) AND json_extract(watch,'$.context_above') IS NOT NULL
+        AND json_extract(watch,'$.context_above')>=?2 AND json_extract(watch,'$.context_above')<?3
+        AND (json_type(watch,'$.agents')='text' OR ?1 IN (SELECT value FROM json_each(watch,'$.agents')))",params![peer,before,high])?;
+    for sub in matches {
+        let limit = &sub["threshold"];
+        let key = format!("context:{peer}:{}", ceiling(st)?);
+        enqueue(
+            st,
+            &sub,
+            &key,
+            json!({"kind":"context","agent":peer,"tokens":tokens,"threshold":limit,"summary":format!("Agent #{peer} context crossed above {limit} tokens ({tokens})")}),
+        )?;
+    }
+    Ok(())
+}
+
 fn enqueue(st: &St, sub: &Value, key: &str, cause: Value) -> R<()> {
     let id = sub["id"].as_i64().unwrap();
     let agent = sub["agent"].as_i64().unwrap();
@@ -575,6 +647,9 @@ pub(super) fn process(st: &St) -> R<()> {
         }
         let watch: AgentWatch = serde_json::from_str(sub["watch"].as_str().unwrap())
             .map_err(|_| bad("invalid saved subscription"))?;
+        if watch.context_above.is_some() {
+            continue;
+        }
         let deadline = sub["deadline"].as_i64();
         if sub["mode"] == "once" {
             let message = st.next_message(owner, deadline, watch.message_tag.as_deref())?;
@@ -896,7 +971,11 @@ impl App {
         if options.message_tag.is_some() && timeout.is_none() {
             return Err(bad("message_tag requires a one-shot wait"));
         }
+        if options.context_above.is_some() && timeout.is_some() {
+            return Err(bad("context watches require persistent subscribe"));
+        }
         let watch = watch.unwrap_or(AgentWatch {
+            context_above: None,
             message_tag: None,
             agents: None,
             states: Vec::new(),
@@ -919,6 +998,9 @@ impl App {
             st.db.execute("INSERT INTO subscriptions(agent,project,mode,watch,created_at,deadline,cursor) VALUES(?1,?2,?3,?4,?5,?6,?7)",params![id,project,mode,json!(watch).to_string(),created,timeout.map(|s|created+s as i64),options.after.unwrap_or(through)])?;
             let subscription=st.db.last_insert_rowid();
             st.event(project,Some(id),None,"subscription.created",&who(id),json!({"subscription":subscription,"mode":mode,"deadline":timeout.map(|s|created+s as i64)}))?;
+            if let Some(limit)=watch.context_above{
+                initial_context(st,subscription,id,&watch,limit)?;
+            }
             if let Some(lock)=&watch.lock && let Some(cause)=st.initial_lock(project,lock)? {
                 enqueue(st,&row(st,subscription)?,"initial-lock",cause)?;
             }

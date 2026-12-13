@@ -3662,7 +3662,7 @@
     $('#agent-diagnostics').addEventListener('toggle',()=>{if($('#agent-diagnostics').open&&selectedAgent!=null)loadAgentDiagnostics(selectedAgent,agentRequest);});
     function subscriptionCondition(item) {
       const watch = item.watch || {}, parts = [];
-      if (watch.agents) parts.push(`${watch.agents === 'all' ? 'all project agents' : `agents ${watch.agents.map(id=>`#${id}`).join(', ')}`} · ${watch.states?.length ? `states: ${watch.states.join(', ')}` : 'state changes'}${watch.status_text ? ' · status text' : ''}`);
+      if (watch.agents) parts.push(`${watch.agents === 'all' ? 'all project agents' : `agents ${watch.agents.map(id=>`#${id}`).join(', ')}`} · ${watch.context_above ? `context above ${fmt(watch.context_above)} tokens` : watch.states?.length ? `states: ${watch.states.join(', ')}` : 'state changes'}${watch.status_text ? ' · status text' : ''}`);
       if (watch.lock) parts.push(`${watch.lock.global?'Global lock':'Project lock'} ${watch.lock.name} available`);
       if (watch.usage) { const usage=watch.usage, condition=usage.condition==='reset-due' ? 'estimated reset due (unconfirmed)' : `${usage.condition} ${usage.percent}%`; parts.push(`${usage.provider} / ${usage.window}: ${condition}`); }
       if (!parts.length) parts.push(item.mode === 'once' ? 'Own notifications' : 'Event subscription');

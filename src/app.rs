@@ -33,21 +33,24 @@ enum LaunchMode {
     Scheduled,
 }
 impl LaunchOptions {
+    fn authorize(&self, by: i64, via: Option<i64>) -> R<()> {
+        if self.launch_guidance.is_some() && (by != 0 || via.is_some_and(|v| v > 0)) {
+            return Err(Fail(403, "only the user can set launch guidance".into()));
+        }
+        if self.grants.is_some() && (by != 0 || via.is_some_and(|id| id > 0)) {
+            return Err(Fail(
+                403,
+                "only the user can grant launch permissions".into(),
+            ));
+        }
+        Ok(())
+    }
     fn install(self, st: &St, id: i64, by: i64, via: Option<i64>) -> R<()> {
         let LaunchOptions {
             grants,
             launch_guidance,
             preferences,
         } = self;
-        if launch_guidance.is_some() && (by != 0 || via.is_some_and(|v| v > 0)) {
-            return Err(Fail(403, "only the user can set launch guidance".into()));
-        }
-        if grants.is_some() && (by != 0 || via.is_some_and(|id| id > 0)) {
-            return Err(Fail(
-                403,
-                "only the user can grant launch permissions".into(),
-            ));
-        }
         if let Some(grants) = grants {
             controls::initial_grants(st, id, grants)?;
         }
@@ -664,6 +667,7 @@ pub enum WaitAgents {
 
 #[derive(Clone, Debug, Default)]
 pub struct WaitOptions {
+    pub context_above: Option<i64>,
     pub message_tag: Option<String>,
     pub agents: Option<WaitAgents>,
     pub states: Option<Vec<String>>,
@@ -684,6 +688,8 @@ pub struct LockWatch {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct AgentWatch {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    context_above: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     message_tag: Option<String>,
     agents: Option<WaitAgents>,
@@ -2520,6 +2526,7 @@ impl App {
         options: LaunchOptions,
     ) -> R<(i64, Vec<String>)> {
         let mut st = self.lock();
+        options.authorize(by, via)?;
         let handoff = req.done;
         let was_done = if by > 0 {
             st.agent(by)?.done_req
@@ -4331,6 +4338,17 @@ impl App {
         if let Some(lock) = &options.lock {
             st.lock_available(st.agent(id)?.project, lock)?;
         }
+        if options.context_above.is_some()
+            && (options.agents.is_none()
+                || options.states.is_some()
+                || options.status_text
+                || options.after.is_some()
+                || options.usage.is_some()
+                || options.lock.is_some()
+                || options.message_tag.is_some())
+        {
+            return Err(bad("context_above requires --agents without other filters"));
+        }
         if options.agents.is_none() {
             if options.states.is_some() || options.status_text || options.after.is_some() {
                 return Err(bad("states, status_text and after require watched agents"));
@@ -4339,6 +4357,7 @@ impl App {
                 || options.lock.is_some()
                 || options.message_tag.is_some())
             .then(|| AgentWatch {
+                context_above: None,
                 agents: None,
                 states: Vec::new(),
                 status_text: false,
@@ -4351,11 +4370,15 @@ impl App {
             &st.db,
             id,
             AgentWatch {
+                context_above: options.context_above,
                 agents: options.agents.clone(),
-                states: options
-                    .states
-                    .clone()
-                    .unwrap_or_else(|| STATES.iter().map(|state| (*state).to_string()).collect()),
+                states: if options.context_above.is_some() {
+                    Vec::new()
+                } else {
+                    options.states.clone().unwrap_or_else(|| {
+                        STATES.iter().map(|state| (*state).to_string()).collect()
+                    })
+                },
                 status_text: options.status_text,
                 usage,
                 lock: options.lock.clone(),
@@ -5837,6 +5860,7 @@ impl App {
                 "UPDATE agents SET context_warned=?2 WHERE id=?1",
                 params![id, over],
             )?;
+            subscriptions::context_crossing(st, id, tokens)?;
             metric_history::record_context(st, id, tokens)?;
             Ok(())
         })?;
@@ -10171,6 +10195,47 @@ mod tests {
         }
     }
 
+    #[test]
+    fn context_watch_counts_strict_crossings_and_an_initial_high_only_once() {
+        let app = watch_app();
+        let watch = WaitOptions {
+            context_above: Some(10),
+            ..watch_options()
+        };
+        app.record_context(3, 11).unwrap();
+        app.subscribe(1, None, watch.clone()).unwrap();
+        let count = || {
+            app.lock()
+                .db
+                .query_row(
+                    "SELECT count(*) FROM subscription_updates WHERE agent=1",
+                    [],
+                    |r| r.get::<_, i64>(0),
+                )
+                .unwrap()
+        };
+        assert_eq!(count(), 1);
+        app.record_context(3, 12).unwrap();
+        app.record_context(1, 12).unwrap();
+        app.record_context(3, 10).unwrap();
+        assert_eq!(count(), 1);
+        app.record_context(3, 12).unwrap();
+        app.record_context(3, 12).unwrap();
+        assert_eq!(count(), 2);
+        assert!(app.subscribe(1, Some(2), watch.clone()).is_err());
+        assert!(
+            app.subscribe(
+                1,
+                None,
+                WaitOptions {
+                    after: Some(0),
+                    ..watch
+                }
+            )
+            .is_err()
+        );
+    }
+
     fn event_ceiling(app: &App) -> i64 {
         app.lock()
             .db
@@ -10286,6 +10351,7 @@ mod tests {
                 .contains("text after recovery")
         );
         let changed = WaitOptions {
+            context_above: None,
             message_tag: None,
             lock: None,
             agents: Some(WaitAgents::All("all".into())),
