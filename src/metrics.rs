@@ -935,26 +935,40 @@ impl Metrics {
             items: Vec::new(),
             next: None,
         };
+        let mut item_bytes = 0;
+        let empty_page_bytes = max_bytes
+            .map(|_| encode(&page).map(|json| json.len()))
+            .transpose()?;
         for sample in raw.into_iter().take(query.limit) {
             let next = (page.items.len() + 1 < candidate_count).then(|| Cursor {
                 after_id: sample.id,
                 ..cursor.clone()
             });
-            page.items.push(sample);
-            let previous = std::mem::replace(&mut page.next, next);
-            if let Some(max_bytes) = max_bytes
-                && encode(&page)?.len() > max_bytes
-            {
-                page.items.pop();
-                page.next = previous;
-                if page.items.is_empty() {
-                    return Err(
-                        "one metric envelope exceeds max_bytes; increase the response budget"
-                            .into(),
-                    );
+            if let Some(max_bytes) = max_bytes {
+                let sample_bytes = encode(&sample)?.len();
+                let next_bytes = next
+                    .as_ref()
+                    .map(encode)
+                    .transpose()?
+                    .map_or(4, |json| json.len());
+                let candidate_item_bytes =
+                    item_bytes + sample_bytes + usize::from(!page.items.is_empty());
+                // The empty page contains `null` for next; replace those four bytes.
+                let candidate_bytes =
+                    empty_page_bytes.unwrap() + candidate_item_bytes + next_bytes - 4;
+                if candidate_bytes > max_bytes {
+                    if page.items.is_empty() {
+                        return Err(
+                            "one metric envelope exceeds max_bytes; increase the response budget"
+                                .into(),
+                        );
+                    }
+                    break;
                 }
-                break;
+                item_bytes = candidate_item_bytes;
             }
+            page.items.push(sample);
+            page.next = next;
         }
         tx.commit().map_err(error)?;
         Ok(page)
@@ -2120,6 +2134,98 @@ mod tests {
             [1, 2, 3]
         );
         assert_eq!(metrics.query(&query()).unwrap().items.len(), 4);
+    }
+
+    #[test]
+    fn bounded_pages_fit_exact_json_budget_and_keep_every_sample() {
+        let mut metrics = metrics();
+        for at in (10..=100).step_by(10) {
+            put(&mut metrics, at, Some(at as u64));
+        }
+        let mut q = query();
+        q.limit = 2;
+        let two = metrics.query(&q).unwrap();
+        assert_eq!(two.items.len(), 2);
+        let exact_budget = encode(&two).unwrap().len();
+        assert!(exact_budget >= 512);
+        assert_eq!(
+            metrics.query_bounded(&q, exact_budget).unwrap().items,
+            two.items
+        );
+        assert_eq!(
+            metrics
+                .query_bounded(&q, exact_budget - 1)
+                .unwrap()
+                .items
+                .len(),
+            1
+        );
+
+        q.limit = 10;
+        let mut ids = Vec::new();
+        loop {
+            let page = metrics.query_bounded(&q, exact_budget).unwrap();
+            assert!(encode(&page).unwrap().len() <= exact_budget);
+            ids.extend(page.items.iter().map(|sample| sample.id));
+            let Some(next) = page.next else { break };
+            q.cursor = Some(next);
+        }
+        assert_eq!(ids, (1..=10).collect::<Vec<_>>());
+    }
+
+    #[test]
+    #[ignore]
+    fn benchmark_bounded_page_size_accounting() {
+        use std::time::Instant;
+
+        let mut metrics = metrics();
+        put(&mut metrics, 10, Some(10));
+        let sample = metrics.query(&query()).unwrap().items.remove(0);
+        let samples = vec![sample; 150];
+        let next = Cursor {
+            store_id: metrics.store_id.clone(),
+            epoch: 0,
+            upper_id: 150,
+            after_id: 150,
+            query: "sample".into(),
+            to: 1_000,
+        };
+        let runs = 10;
+        let old_start = Instant::now();
+        let mut old_bytes = 0;
+        for _ in 0..runs {
+            let mut page = Page {
+                items: Vec::new(),
+                next: Some(next.clone()),
+            };
+            for sample in &samples {
+                page.items.push(sample.clone());
+                old_bytes += encode(&page).unwrap().len();
+            }
+        }
+        let old_elapsed = old_start.elapsed();
+        let new_start = Instant::now();
+        let mut new_bytes = 0;
+        for _ in 0..runs {
+            let mut page = Page {
+                items: Vec::new(),
+                next: Some(next.clone()),
+            };
+            let mut item_bytes = 0;
+            for (index, sample) in samples.iter().enumerate() {
+                let sample_json = encode(sample).unwrap();
+                let next_json = encode(&next).unwrap();
+                item_bytes += sample_json.len() + usize::from(index > 0);
+                new_bytes += sample_json.len() + next_json.len();
+                std::hint::black_box(item_bytes + next_json.len());
+                page.items.push(sample.clone());
+            }
+            std::hint::black_box(page);
+        }
+        let new_elapsed = new_start.elapsed();
+        println!(
+            "150-row bounded page, {runs} runs: repeated whole-page JSON {old_bytes} bytes in {old_elapsed:?}; incremental JSON {new_bytes} bytes in {new_elapsed:?}"
+        );
     }
 
     #[test]
