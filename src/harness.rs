@@ -188,7 +188,7 @@ pub fn command(l: &Launch) -> (Command, Option<String>) {
 
 /// Events from one line of the harness's stdout.
 #[cfg(test)]
-fn parse_line(harness: &str, line: &str) -> Vec<Event> {
+pub(crate) fn parse_line(harness: &str, line: &str) -> Vec<Event> {
     let Ok(v) = serde_json::from_str::<Value>(line) else {
         return vec![];
     };
