@@ -906,3 +906,78 @@ test('send --reopen requires a named member and current authorization before sav
     assert.equal(db(c=>c.prepare('SELECT count(*) n FROM reopen_requests').get().n),0);
   });
 });
+
+test('quiet peer messages preserve waits and inbox, user messages and matching tags still deliver', async () => {
+  await isolated(async ({cli, api, denied, db, create}) => {
+    const {id:thread}=await create({members:['1','2']});
+    const run=(args,agent)=>{
+      const p=cli(['--json',...args],agent);
+      assert.equal(p.status,0,p.stderr);return JSON.parse(p.stdout);
+    };
+    db(c=>c.exec("UPDATE agents SET state='working' WHERE id IN(1,2)"));
+    const v=run(['wake-rule','--group','team']).version;
+    run(['wake-rule','--group','team','--if-version',v,'--set','{"tags":["action"]}']);
+    assert.equal(run(['preferences'],1).effective_wake.source,'Group team');
+    await denied('POST','/wake-rule',{version:v,group:'team',rule:{}});
+    const wait=()=>run(['wait','--idle','--timeout','10m'],1);
+    const active=()=>db(c=>c.prepare("SELECT count(*) n FROM subscriptions WHERE agent=1 AND mode='once' AND state='active'").get().n);
+    wait();
+    for(let n=0;n<100;n++){
+      const result=await api('POST','/messages',{agent:2,thread,text:'progress '+n});
+      assert.match(result.not_woken.find(x=>x.agent===1).reason,/quiet/);
+    }
+    assert.equal(active(),1);
+    assert.equal(db(c=>c.prepare('SELECT count(*) n FROM message_receipts').get().n),0);
+    await api('POST','/messages',{agent:2,thread,text:'decision',tags:['action']});
+    assert.equal(active(),0);
+    assert.equal(run(['inbox'],1).total,101);
+    assert.equal(db(c=>c.prepare("SELECT count(*) n FROM marks WHERE agent_id=1 AND mark='handled'").get().n),0);
+    db(c=>c.exec("UPDATE members SET last_notified=101 WHERE agent_id=1"));
+    wait();
+    await api('POST','/messages',{thread,text:'from owner'});
+    assert.equal(active(),0);
+  });
+});
+
+test('separate initial and ongoing preference grants, atomic edits, owner precedence and stale versions', async ()=>{
+  await isolated(async ({api,db,denied,cli})=>{
+    db(c=>c.exec("UPDATE agents SET state='working' WHERE id=1; UPDATE agents SET launched_by=1 WHERE id=2;"));
+    const path='/agents/2/preferences';
+    const grant=async(actions)=>{
+      const {version}=await api('GET','/agents/1/permissions');
+      return api('PUT','/agents/1/permissions',{version,grants:actions.map(action=>({action,scope:'launched',states:[action.startsWith('initial')?'idle':'closed']}))});
+    };
+    await grant(['initial-guidance','initial-wake']);
+    await denied('GET',path+'?viewer=1');
+    await grant(['edit-guidance']);
+    const {version}=await api('GET',path+'?viewer=1');
+    const guidance={occasions:['launch','compact'],text:'Use the handoff.'};
+    await denied('POST',path,{agent:1,version,preferences:{guidance,wake:{tags:['urgent']}}});
+    assert.equal((await api('GET',path)).guidance,undefined);
+    const res=cli(['--json','preferences','2','--set',JSON.stringify({guidance}),'--if-version',version],1);
+    assert.equal(res.status,0,res.stderr);
+    assert.equal(JSON.parse(res.stdout).guidance.author,1);
+    await denied('POST',path,{agent:1,version,preferences:{guidance:null}});
+    const owner=await api('GET',path);
+    await api('POST',path,{version:owner.version,preferences:{guidance:{...guidance,text:'Owner instruction'}}});
+    await denied('GET',path+'?viewer=1');
+    await denied('GET','/agents/3/preferences?viewer=1');
+    const preview=await api('GET','/prompt-preview?id=2&occasion=compact');
+    assert.match(preview.additions.at(-1).text,/Owner instruction/);
+  });
+});
+
+test('one-shot tag filtering keeps peer updates pending and user messages eligible',async()=>{
+  await isolated(async({api,cli,db,create,denied})=>{
+    const {id:thread}=await create({members:['1','2']});
+    db(c=>c.exec("UPDATE agents SET state='working' WHERE id=1"));
+    const wait=cli(['wait','--idle','--message-tag','decision','--timeout','3m'],1);
+    assert.equal(wait.status,0,wait.stderr);
+    const status=()=>db(c=>c.prepare("SELECT state FROM subscriptions WHERE agent=1").get().state);
+    await api('POST','/messages',{agent:2,thread,text:'note'});
+    assert.equal(status(),'active');
+    await api('POST','/messages',{thread,text:'direct'});
+    assert.equal(status(),'resolved');
+    await denied('POST','/subscriptions',{agent:1,message_tag:'test'});
+  });
+});

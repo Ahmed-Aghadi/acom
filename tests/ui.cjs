@@ -9114,7 +9114,7 @@ for(const launch of [false,true])test(`permission grids save different states fo
     await openAgentPanel(page,'permissions');
   }
   const launched=await openGrantScope(page,'launched',launch);
-  await launched.getByLabel('All actions and states').check();
+  await launched.getByLabel('All lifecycle actions and states').check();
   await grantState(launched,'pause','done').uncheck();
   await grantState(launched,'resume','paused').uncheck();
   assert.ok(await launched.getByLabel('All pause states').evaluate(box=>box.indeterminate));
@@ -9452,4 +9452,30 @@ test('project safeguard settings accept zero budgets and require a complete roll
   assert.equal(data.settings.limits.max_agents_created,20);
   assert.equal(data.settings.limits.delegated_crash_retries,0);
   assert.deepEqual(data.settings.limits.provider_crashes,{claude:{unresolved:null,failures:3,window_secs:3600}});
+}));
+
+test('peer wake rules and multi-occasion agent preferences stay scoped to the open editor',async()=>fixture(async(page,data)=>{
+  data.agents=[{id:1,project:projectId(1),name:'Coordinator',state:'idle'}];
+  await manualPolling(page);await reloadPage(page);
+  const saves=[];
+  await page.route('**/agents/1/preferences*',route=>{
+    if(route.request().method()==='POST')saves.push(route.request().postDataJSON());
+    return route.fulfill({json:{version:'v1',agent:1,guidance:{author:2,value:{text:'Take notes',occasions:['compact']}}}});
+  });
+  await page.locator('[data-id="1"][data-action=details]').click();
+  await (await visibleControl(page,'#agent-preferences-open')).click();
+  const form=page.locator('#preferences-form');
+  await form.locator('[name=mode]').selectOption('filter');
+  await form.locator('[name=tags]').fill('build, review');
+  await form.locator('[data-always]').check();
+  for(const width of [1280,375]){
+    await page.setViewportSize({width,height:840});
+    if(process.env.ACOM_UI_SCREENSHOT_DIR)await page.screenshot({path:path.join(process.env.ACOM_UI_SCREENSHOT_DIR,'preferences-'+width+'.png')});
+    assert.ok(await form.evaluate(n=>n.scrollWidth<=n.clientWidth+1));
+  }
+  await form.locator('button[type=submit]').click();
+  await page.locator('#preferences-dialog').waitFor({state:'hidden'});
+  assert.deepEqual(saves[0].preferences.wake,{tags:['build','review']});
+  assert.deepEqual(saves[0].preferences.guidance.occasions.sort(),['compact','launch','resume','wake']);
+  assert.equal(saves[0].notify,false);
 }));

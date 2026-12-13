@@ -472,6 +472,11 @@
     dialog { width: min(640px,calc(100% - 32px)); max-height: 88dvh; overflow: auto; overscroll-behavior: contain; padding: 0; border: 1px solid var(--line); border-radius: 16px; background: var(--panel); color: var(--ink); box-shadow: var(--overlay-shadow); }
     dialog::backdrop { background: #00000070; }
     dialog form { padding: 24px; }
+    #preferences-dialog .meta, #permission-bulk-dialog .meta { white-space:normal; overflow-wrap:anywhere; }
+    #preferences-body, #prompt-rule-form fieldset { min-width:0; margin:12px 0; padding:0; border:0; }
+    #preferences-body legend, #preference-guidance h3 { font-size:15px; font-weight:600; padding:0; margin:12px 0 6px; }
+    #wake-fields, #preference-occasions {margin:12px 0;}
+    #preferences-body label span { display:block; margin-top:6px; }
     dialog h2 { margin: 0 0 20px; font-size: 20px; font-weight: 500; }
     .dialog-header { position: sticky; top: 0; z-index: 4; display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin: -24px -24px 20px; padding: 16px 24px; border-bottom: 1px solid var(--line); background: var(--panel); }
     .dialog-header h2 { margin: 0; align-self: center; min-width: 0; max-height: 3.1em; overflow: auto; overscroll-behavior: contain; overflow-wrap: anywhere; }
@@ -1043,12 +1048,37 @@
       <section id="agent-section-activity" hidden><h3>Recent activity</h3><p class="meta" id="log-summary" hidden></p><details id="log-tasks" hidden><summary>Background task details</summary><ul id="log-task-list"></ul></details><div class="agent-log" id="agent-log" role="region" aria-label="Agent activity timeline" tabindex="0"><button type="button" class="small" id="log-older" hidden>Load older activity</button><p class="meta" id="log-state" role="status">Loading activity…</p><p class="inline-error" id="log-error" role="status" hidden></p><div id="log-rows"></div></div><details id="agent-lifecycle"><summary>Lifecycle changes</summary><div id="agent-lifecycle-items" class="activity"></div><p class="inline-error" id="agent-lifecycle-error" role="status" hidden></p><button type="button" class="small" id="lifecycle-older" hidden>Load older changes</button></details></section>
       <section id="agent-section-usage" hidden><h3>Token usage</h3><dl class="details" data-agent-fields="usage"></dl><div id="agent-history-host"></div></section>
       <section id="agent-section-coordination" hidden><h3>Coordination</h3><dl class="details" data-agent-fields="coordination"></dl><details id="agent-subscriptions"><summary>Subscriptions &amp; deferred waits <span class="meta" id="agent-subscription-count"></span></summary><div id="agent-subscription-items" class="activity"></div><p class="inline-error" id="agent-subscriptions-error" role="status" hidden></p><button type="button" class="small" id="subscriptions-more" hidden>Load more subscriptions</button></details><details id="agent-diagnostics"><summary>Coordination warnings</summary><div id="agent-diagnostics-items" class="activity"></div><p class="inline-error" id="agent-diagnostics-error" role="status" hidden></p><button type="button" class="small" id="diagnostics-older" hidden>Load older warnings</button></details></section>
-      <section id="agent-section-configuration" hidden><div id="agent-config"></div><details id="agent-permissions"><summary>Delegated controls</summary><p class="meta">Choose which agents or project locks this agent can control. Save to apply all selections. A replacement inherits its predecessor’s grants. Helpers start without them. Project settings → Limits sets the shared crash retry budget.</p><div id="permission-rules"></div><p id="permission-status" class="meta" role="status"></p><div class="filter-actions"><button type="button" id="permission-revoke">Clear selection</button><button type="button" id="permission-reset">Discard changes</button><button type="button" id="permission-save">Save permissions</button></div></details><h3>Session details</h3><dl class="details" data-agent-fields="configuration"></dl><details id="agent-backups"><summary>Native session backups</summary><p class="meta" id="backup-help" hidden></p><div id="backup-items"></div><p class="meta" id="backup-status" role="status"></p><button type="button" class="small" id="backups-more" hidden>Load more backups</button> <button type="button" class="small" id="backups-refresh">Refresh backups</button></details></section>
+      <section id="agent-section-configuration" hidden><div id="agent-config"></div><button type="button" class="small" id="agent-preferences-open">Guidance and peer message wakes</button><details id="agent-permissions"><summary>Delegated controls</summary><p class="meta">Choose which agents or project locks this agent can control. Save to apply all selections. A replacement inherits its predecessor’s grants. Helpers start without them. Project settings → Limits sets the shared crash retry budget.</p><div id="permission-rules"></div><p id="permission-status" class="meta" role="status"></p><div class="filter-actions"><button type="button" id="permission-revoke">Clear selection</button><button type="button" id="permission-reset">Discard changes</button><button type="button" id="permission-save">Save permissions</button></div></details><h3>Session details</h3><dl class="details" data-agent-fields="configuration"></dl><details id="agent-backups"><summary>Native session backups</summary><p class="meta" id="backup-help" hidden></p><div id="backup-items"></div><p class="meta" id="backup-status" role="status"></p><button type="button" class="small" id="backups-more" hidden>Load more backups</button> <button type="button" class="small" id="backups-refresh">Refresh backups</button></details></section>
     </div>
   </form></dialog>
   <dialog id="record-dialog" aria-labelledby="record-title"><form method="dialog"><h2 id="record-title">Full record</h2><pre class="record-text" id="record-content"></pre><div class="dialog-actions"><button>Close</button></div></form></dialog>
   <div class="toast" id="toast" role="status" aria-live="polite" aria-atomic="true"></div>
 
+  <dialog id="preferences-dialog" aria-labelledby="peer-preferences-title"><form id="preferences-form">
+    <h2 id="peer-preferences-title"></h2>
+    <div id="wake-audience" class="actions"><label>Group name<input name="group" placeholder="Leave blank for the whole project"></label><button type="button" id="wake-load">Load rule</button></div>
+    <p class="meta" id="preferences-source"></p>
+    <fieldset id="preferences-body">
+      <legend>Messages from peers</legend>
+      <p class="meta">Your messages always qualify. Quiet messages stay in the inbox and join the next update. The first matching rule wins in this order, your agent override, group, project, then delegated preference.</p>
+      <label>Wake on<select name="mode"><option value="inherit">Inherit</option><option value="all">All peer messages</option><option value="filter">Matching peer messages</option></select></label>
+      <div class="form-grid" id="wake-fields" hidden>
+        <label>Sender IDs<input name="senders" placeholder="Any"></label>
+        <label>Thread IDs<input name="threads" placeholder="Any"></label>
+        <label>Any of these tags<input name="tags" placeholder="Any"></label>
+        <label>Untagged messages<select name="untagged"><option value="">Include when tags are unrestricted</option><option value="yes">Include</option><option value="no">Exclude</option></select></label>
+        <p class="wide meta">Separate values with commas. Messages must match every filter you fill in.</p>
+      </div>
+      <div id="preference-guidance">
+        <h3>Additional instructions</h3><p class="meta" id="preference-author"></p>
+        <div class="actions" id="preference-occasions"></div>
+        <label>Text<textarea name="guidance" rows="4" placeholder="Leave empty to clear"></textarea><span>2,000 UTF-8 bytes, or 1,000 with After compaction. Saving a change makes you the author and prevents delegated edits to that field.</span></label>
+        <label class="inline-check"><input name="notify" type="checkbox"> Notify immediately, including waking an idle agent</label>
+      </div>
+    </fieldset>
+    <p id="preferences-status" role="status" class="meta"></p>
+    <div class="actions"><button type="submit" class="primary" disabled>Save changes</button><button type="button" id="preferences-close">Cancel</button></div>
+  </form></dialog>
   <dialog id="prompt-preview-dialog" aria-labelledby="prompt-preview-title">
     <h2 id="prompt-preview-title">Preview applied guidance</h2><p class="meta">Uses saved settings. Bracketed descriptions stand in for details only available during a turn.</p>
     <form id="prompt-preview-form"><div class="form-grid"><label>Occasion<select name="occasion"></select></label><label>Agent ID<input type="number" name="id" min="1" step="1" placeholder="Any"></label></div><button type="submit" class="small">Preview</button></form>
@@ -3588,6 +3618,9 @@
     }
     $('#agent-subscriptions').addEventListener('toggle',()=>{if($('#agent-subscriptions').open&&selectedAgent!=null)loadAgentSubscriptions(selectedAgent,agentRequest);});
     const permissionStates = {pause:['working','idle','done'],resume:['paused','crashed'],close:['working','idle','paused','done','crashed'],reopen:['closed']};
+    const editStates=['working','idle','paused','done','closed','crashed'];
+    const prefStates={'initial-guidance':['idle'],'initial-wake':['idle'],'edit-guidance':editStates,'edit-wake':editStates};
+    const prefLabels={'initial-guidance':'Initial guidance','initial-wake':'Initial wakes','edit-guidance':'Edit guidance','edit-wake':'Edit wakes'};
     const permissionScopes = {launched:'Agents it launched',project:'All project agents',selected:'Selected agents'};
     const newPermissionGroup = (scope,targets='') => ({scope,targets,actions:{}});
     const lockGrantActions=['lock-disable','lock-enable'];
@@ -3625,7 +3658,7 @@
     function permissionValue(entry) {
       const grants=new Map();
       for (const [index,group] of entry.groups.entries()) {
-        const actions=Object.keys(permissionStates).filter(action=>group.actions[action]?.length);
+        const actions=Object.keys({...permissionStates,...prefStates}).filter(action=>group.actions[action]?.length);
         if (!actions.length) continue;
         const scope=group.scope;
         let agents;
@@ -3691,16 +3724,18 @@
         const selected=group.scope==='selected', count=Object.keys(group.actions).length;
         const open=expandedPermissionGroups.get(group)??(group.scope==='launched'||count>0&&(!selected||entry.groups.length===3));
         const name=permissionScopes[group.scope]+(selected&&entry.groups.length>3?` · Set ${index-1}`:'');
-        const rows=Object.entries(permissionStates).map(([action,states])=>{
-          const chosen=group.actions[action]||[], label=action[0].toUpperCase()+action.slice(1);
+        const rows=options=>Object.entries(options).map(([action,states])=>{
+          if(action.startsWith('initial-')&&group.scope!=='launched')return '';
+          const chosen=group.actions[action]||[], label=prefLabels[action]||action[0].toUpperCase()+action.slice(1);
           return `<div class="permission-action" role="group" aria-label="${label}" data-action-row="${action}">
             <label class="inline-check permission-action-label"><input type="checkbox" data-permission-action="${action}" aria-label="All ${action} states"> ${label}</label>
-            <div class="permission-states">${states.map(state=>`<label class="inline-check"><input type="checkbox" data-permission-state="${state}"${chosen.includes(state)?' checked':''}> ${state}</label>`).join('')}</div></div>`;
+            <div class="permission-states">${states.map(state=>`<label class="inline-check"><input type="checkbox" data-permission-state="${state}"${chosen.includes(state)?' checked':''}> ${action.startsWith('initial-')?'At launch':state}</label>`).join('')}</div></div>`;
         }).join('');
         return `<details class="permission-group" data-permission-group="${index}" data-scope="${group.scope}" data-generation="${entry.generation}"${open?' open':''}>
           <summary>${name}${selected?'<span class="meta" data-target-preview></span>':''}<span class="meta" data-permission-count></span></summary><div class="permission-body">
           ${selected?permissionTargets(group,agents,more):''}
-          <label class="inline-check permission-all"><input type="checkbox" data-permission-all> All actions and states</label><div class="permission-head" aria-hidden="true"><span>Allowed action</span><span>When the target agent is</span></div>${rows}
+          <label class="inline-check permission-all"><input type="checkbox" data-permission-all> All lifecycle actions and states</label><div class="permission-head" aria-hidden="true"><span>Allowed action</span><span>When the target agent is</span></div>${rows(permissionStates)}
+          <details data-pref-grants${Object.keys(group.actions).some(a=>prefStates[a])?' open':''}><summary>Guidance and wake permissions</summary><p class="meta">Initial permissions apply to a new helper. Edit permissions allow later changes in the checked states. Owner instructions take priority.</p>${rows(prefStates)}</details>
           ${selected&&entry.groups.length>3?'<button type="button" class="small" data-remove-target-set>Remove this set</button>':''}
           ${selected&&index===entry.groups.length-1&&index<65?'<button type="button" class="small" data-add-target-set>Another set of agents</button>':''}
           </div></details>`;
@@ -3722,8 +3757,8 @@
       for (const row of group.querySelectorAll('[data-action-row]')) {
         if (mark($('[data-permission-action]',row),[...row.querySelectorAll('[data-permission-state]')])) count++;
       }
-      mark($('[data-permission-all]',group),[...group.querySelectorAll('[data-permission-state]')]);
-      setText($('[data-permission-count]',group),count?`${count} of 4 actions`:'None');
+      mark($('[data-permission-all]',group),[...group.querySelectorAll('[data-permission-state]:not([data-pref-grants] *)')]);
+      setText($('[data-permission-count]',group),count?`${count} action${count===1?'':'s'}`:'None');
     }
     function renderPermissionGroups(root,entry,agents,more) {
       setHTML(root,'<div data-agent-grants></div><details class="permission-group" data-lock-grants><summary>Project locks <span class="meta"></span></summary><div class="permission-body"></div></details>');
@@ -3868,7 +3903,7 @@
           if (input.checked) ids.add(input.dataset.permissionTarget); else ids.delete(input.dataset.permissionTarget);
           group.targets=[...ids].join(', '); $('[data-permission-targets]',node).value=group.targets;
         } else {
-          const rows=input.hasAttribute('data-permission-all')?node.querySelectorAll('[data-action-row]'):[input.closest('[data-action-row]')];
+          const rows=input.hasAttribute('data-permission-all')?node.querySelectorAll('[data-action-row]:not([data-pref-grants] *)'):[input.closest('[data-action-row]')];
           for (const row of rows) {
             if (!row) return;
             const states=[...row.querySelectorAll('[data-permission-state]')];
@@ -4319,7 +4354,7 @@
         <h3>Crash recovery</h3><p class="meta launch-project">Rules apply to failed turns. Without a matching rule, the agent stays crashed. Usage stops follow the auto-resume setting above.</p><details id="crash-recovery-help"><summary>How retries and replacements work</summary><p>The retry count excludes the original turn. Zero goes straight to the replacement. Completed replies, including refusals, do not trigger recovery. Enable the target provider and model under Models &amp; providers. The replacement keeps the original effort if supported. Unsupported ultra or persistent maps to max when supported. For fixed-effort Haiku 4.5, acom records medium and omits the effort flag. The project’s allowed efforts still apply. A cross-provider replacement receives the original history path.</p></details>
         <div id="retry-rules">${Object.entries(s.crash_retries || {}).map(([source,rule]) => retryRule(source,rule)).join('')}</div><button type="button" id="add-retry-rule">Add retry rule</button>
         <details data-prompt-editor><summary>Prompt guidance</summary><p class="meta launch-project">These optional additions follow acom’s built-in instructions. Leave them empty to use the built-in prompt. Shared configurations apply the same additions wherever they are used.</p>
-          <div class="actions"><a href="/guide" target="_blank" rel="noopener">Read agent guide</a><button type="button" class="small" id="prompt-preview-open">Preview applied guidance</button><button type="button" class="small" id="prompt-rules-open">Group and selected-agent guidance</button></div>
+          <div class="actions"><a href="/guide" target="_blank" rel="noopener">Read agent guide</a><button type="button" class="small" id="prompt-preview-open">Preview applied guidance</button><button type="button" class="small" id="prompt-rules-open">Group and selected-agent guidance</button><button type="button" class="small" id="wake-rules-open">Peer message wakes</button></div>
           ${Object.entries(promptOccasions).map(([name,label])=>`<label>${label} · additional guidance<textarea rows="2" name="prompt_${name}" placeholder="Optional instructions for this occasion">${esc(s.prompts?.[name] ?? '')}</textarea>${name==='compact'?'<span>Up to 4,000 UTF-8 bytes for the configuration.</span>':''}</label>`).join('')}</details>`;
       $('#settings-form').prepend(settingsNavigation);
       organizeSettings();
@@ -4361,6 +4396,85 @@
       return values=>{boxes.forEach(box=>box.checked=values.includes(box.value));sync();};
     }
     const setRuleOccasions=occasionPicker($('#rule-occasions'));
+    const prefDialog=$('#preferences-dialog'), prefForm=$('#preferences-form'), pref=prefForm.elements;
+    const pickPreferenceOccasions=occasionPicker($('#preference-occasions'));
+    const prefSave=$('button[type=submit]',prefForm), prefStatus=$('#preferences-status');
+    let prefEdit=null;
+    function prefData(){
+      const data=new FormData(prefForm);
+      const wake=pref.mode.value==='inherit'?null:{};
+      if(pref.mode.value==='filter'){
+        for(const key of ['senders','threads','tags']){
+          const value=pref[key].value.trim();
+          if(value)wake[key]=value.split(',').map(s=>key==='tags'?s.trim():entityId(s.trim()));
+        }
+        if(pref.untagged.value)wake.untagged=pref.untagged.value==='yes';
+        if(!Object.keys(wake).length)throw new Error('Choose a filter or select All peer messages.');
+      }
+      const guidance=pref.guidance.value.trim()?{text:pref.guidance.value,occasions:data.getAll('occasions')}:null;
+      if(guidance&&!guidance.occasions.length)throw new Error('Choose when to deliver the instructions.');
+      return {wake,guidance};
+    }
+    function prefChanges(){
+      return Object.fromEntries(Object.entries(prefData()).filter(([k,v])=>JSON.stringify(v)!==JSON.stringify(prefEdit.before[k])));
+    }
+    function updatePreferences(){
+      $('#wake-fields').hidden=pref.mode.value!=='filter';
+      prefSave.disabled=true;
+      if(!prefEdit?.before||prefEdit.busy)return;
+      if(pref.group.value.trim()!==prefEdit.group){prefStatus.textContent='Load the rule for this group before editing.';return;}
+      try{prefSave.disabled=!Object.keys(prefChanges()).length;prefStatus.textContent='';}
+      catch(error){prefStatus.textContent=error.message;}
+    }
+    async function loadPreferences(id){
+      const project=state.selectedProject, group=pref.group.value.trim();
+      const editor=prefEdit={project,id,group,path:projectPath(id?`/agents/${id}/preferences`:'/wake-rule',project)};
+      const current=()=>prefEdit===editor&&prefDialog.open&&project===state.selectedProject;
+      $('#preferences-body').disabled=prefSave.disabled=true;
+      prefStatus.textContent='Loading…';
+      $('#preferences-source').textContent='';
+      try{
+        const v=await record(group?query(editor.path,{group}):editor.path,undefined,current);
+        if(!current())return;
+        const rule=id?v.wake?.value:v.value;
+        pref.mode.value=rule==null?'inherit':Object.keys(rule).length?'filter':'all';
+        for(const key of ['senders','threads','tags'])pref[key].value=(rule?.[key]||[]).join(', ');
+        pref.untagged.value=rule?.untagged==null?'':rule.untagged?'yes':'no';
+        pref.guidance.value=v.guidance?.value.text||'';
+        pickPreferenceOccasions(v.guidance?.value.occasions||['launch']);
+        pref.notify.checked=false;
+        $('#preference-author').textContent=v.guidance?'Current author · '+who(v.guidance.author):'Optional. Project rules still apply.';
+        $('#preferences-source').textContent=id?`Effective rule · ${v.effective_wake?.source||'All peer messages'}`:(group?'Group · '+group:'Whole project');
+        editor.version=v.version;
+        $('#preferences-body').disabled=false;
+        editor.before=prefData();updatePreferences();
+      }catch(error){if(current())prefStatus.textContent=error.message;}
+    }
+    document.addEventListener('click',event=>{
+      if(!event.target.matches('#agent-preferences-open,#wake-rules-open'))return;
+      const id=event.target.id==='wake-rules-open'?null:selectedAgent;
+      prefForm.reset();
+      $('#wake-audience').hidden=!!id;
+      $('#preference-guidance').hidden=!id;
+      $('#peer-preferences-title').textContent=id?'Agent #'+id+' preferences':'Peer message wakes';
+      openDialog(prefDialog);loadPreferences(id);
+    });
+    $('#preferences-close').onclick=()=>prefDialog.close();
+    $('#wake-load').onclick=()=>loadPreferences(null);
+    prefForm.oninput=updatePreferences;
+    prefForm.onchange=updatePreferences;
+    prefForm.onsubmit=async event=>{
+      event.preventDefault();
+      const editor=prefEdit;if(!editor||prefSave.disabled||editor.project!==state.selectedProject)return;
+      const changes=prefChanges(), body=editor.id?{preferences:changes,notify:pref.notify.checked}:{rule:changes.wake,...(editor.group?{group:editor.group}:{})};
+      editor.busy=true;$('#preferences-body').disabled=prefSave.disabled=true;
+      try{
+        await api(editor.path,{method:'POST',body:JSON.stringify({...body,version:editor.version})});
+        if(editor===prefEdit&&prefDialog.open){prefDialog.close();toast('Preferences saved.');}
+      }catch(error){
+        if(editor===prefEdit){editor.busy=false;$('#preferences-body').disabled=false;updatePreferences();prefStatus.textContent=error.message;}
+      }
+    };
     let ruleEditor=null, previewRequest=0;
     function currentGuidance(dialog,project,session){
       return dialog.open && dialog._session===session && state.selectedProject===project;
@@ -6040,7 +6154,7 @@
       setText($('#settings-save-state'), busy ? 'Saving…' : loading ? 'Loading configuration…' : state.editor?.dirty ? 'Unsaved changes' : state.editor?.pending ? 'Selection not applied' : readOnly ? 'Default · read-only' : 'All changes saved');
       $('#settings-form').setAttribute('aria-busy', String(busy || loading));
       $('#settings-form').querySelectorAll('input, select, textarea, button').forEach(el => el.disabled = el.getAttribute('role')==='tab' ? false : busy || (loading && el.id !== 'config-select' && el.dataset.more !== 'configs') || (readOnly && !el.dataset.more && !['config-select','save-config-as','prompt-preview-open','prompt-rules-open'].includes(el.id)));
-      for (const id of ['prompt-preview-open','prompt-rules-open']) {const button=document.getElementById(id); if(button)button.disabled= !state.selectedProject;}
+      for (const id of ['prompt-preview-open','prompt-rules-open','wake-rules-open']) {const button=document.getElementById(id); if(button)button.disabled= !state.selectedProject;}
       $('[form="settings-form"]').disabled = busy || loading || !(state.editor?.dirty || state.editor?.pending);
       $('#config-form button.primary').disabled = busy || loading;
       const config = state.configs.find(c => c.id === state.editor?.config);

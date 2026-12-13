@@ -132,6 +132,9 @@ pub(super) fn normalize_usage(st: &St, watch: &UsageWatch) -> R<UsageWatch> {
 }
 
 pub(super) fn normalize_watch(db: &Connection, owner: i64, mut watch: AgentWatch) -> R<AgentWatch> {
+    if let Some(tag) = &watch.message_tag {
+        message_search::validate_tags(std::slice::from_ref(tag))?;
+    }
     if let Some(lock) = &watch.lock {
         lock.validate()?;
     }
@@ -312,7 +315,8 @@ pub(super) fn validate_archive(db: &Connection) -> R<()> {
             || !matches!(mode.as_str(), "once" | "persistent")
             || !matches!(state.as_str(), "active" | "resolved" | "canceled")
             || (mode == "persistent"
-                && (deadline.is_some()
+                && (watch.message_tag.is_some()
+                    || deadline.is_some()
                     || state == "resolved"
                     || (watch.agents.is_none() && watch.usage.is_none() && watch.lock.is_none())))
             || (mode == "once"
@@ -344,7 +348,10 @@ pub(super) fn validate_archive(db: &Connection) -> R<()> {
     while let Some(row) = saved.next()? {
         let watch = archive_watch(db, row.get(0)?, row.get(1)?)?;
         if row.get::<_, i64>(2)? < 0
-            || (watch.agents.is_none() && watch.usage.is_none() && watch.lock.is_none())
+            || (watch.agents.is_none()
+                && watch.usage.is_none()
+                && watch.lock.is_none()
+                && watch.message_tag.is_none())
         {
             return Err(bad("archive contains an invalid wait filter cursor"));
         }
@@ -570,12 +577,10 @@ pub(super) fn process(st: &St) -> R<()> {
             .map_err(|_| bad("invalid saved subscription"))?;
         let deadline = sub["deadline"].as_i64();
         if sub["mode"] == "once" {
-            let message=rows(&st.db,"SELECT m.id,m.thread_id,m.sender FROM messages m JOIN members b ON b.thread_id=m.thread_id AND b.agent_id=?1
-             WHERE m.id>b.last_notified AND m.sender<>?1 AND (?2 IS NULL OR m.at<?2)
-             AND EXISTS(SELECT 1 FROM member_intervals i WHERE i.thread_id=m.thread_id AND i.agent_id=?1 AND m.id>i.start_after AND (i.end_after IS NULL OR m.id<=i.end_after)) ORDER BY m.id LIMIT 1",params![owner,deadline])?.pop();
+            let message = st.next_message(owner, deadline, watch.message_tag.as_deref())?;
             let cause=if let Some(message)=message {
                 Some(json!({"kind":"message","message":message["id"],"thread":message["thread_id"],"agent":message["sender"],"summary":format!("message #{} in thread #{}",message["id"],message["thread_id"])}))
-            } else if let Some(notice)=rows(&st.db,"SELECT id FROM notices WHERE agent_id=?1 AND shown=0 AND (?2 IS NULL OR at<?2) ORDER BY id LIMIT 1",params![owner,deadline])?.pop() {
+            } else if let Some(notice)=rows(&st.db,"SELECT id FROM notices WHERE agent_id=?1 AND shown=0 AND delivery<>'next' AND (?2 IS NULL OR at<?2) ORDER BY id LIMIT 1",params![owner,deadline])?.pop() {
                 Some(json!({"kind":"notice","notice":notice["id"],"summary":format!("notice #{}",notice["id"])}))
             } else if let Some(change)=rows(&st.db,"SELECT id,kind,thread FROM events WHERE agent=?1 AND id>coalesce((SELECT event_id FROM summary_cursors WHERE agent_id=?1),0) AND kind LIKE 'lock.%' AND (?2 IS NULL OR at<?2) ORDER BY id LIMIT 1",params![owner,deadline])?.pop() {
                 Some(json!({"kind":"coordination","event":change["id"],"thread":change["thread"],"summary":format!("your {} update (event #{})",change["kind"].as_str().unwrap_or("coordination"),change["id"])}))
@@ -888,7 +893,11 @@ impl App {
                 "persistent subscriptions need an agent, usage or lock filter",
             ));
         }
+        if options.message_tag.is_some() && timeout.is_none() {
+            return Err(bad("message_tag requires a one-shot wait"));
+        }
         let watch = watch.unwrap_or(AgentWatch {
+            message_tag: None,
             agents: None,
             states: Vec::new(),
             status_text: false,

@@ -483,6 +483,7 @@ fn wait_options(b: &Value) -> R<WaitOptions> {
         })
         .transpose()?;
     Ok(WaitOptions {
+        message_tag: opt_text(b, "message_tag"),
         lock: b
             .get("lock")
             .map(|v| {
@@ -529,7 +530,7 @@ fn id(seg: &str) -> R<i64> {
 fn validate_request(method: &str, p: &[&str], q: &Query, b: &Value) -> R<()> {
     const PAGE: &str = "before after through revision since limit max_bytes";
     const RECORD: &str = "offset version max_bytes";
-    const WATCH: &str = "agents states status_text after usage lock";
+    const WATCH: &str = "agents states status_text after usage lock message_tag";
     const LAUNCH: &str = "task harness model effort name group force done ack_crashes";
     let (body, query, extra) = match (method, p) {
         ("GET", []) => ("", "project thread message", ""),
@@ -579,6 +580,10 @@ fn validate_request(method: &str, p: &[&str], q: &Query, b: &Value) -> R<()> {
         ("GET", ["prompt-rules"]) => ("", "", RECORD),
         ("PUT", ["prompt-rules"]) => ("rules version", "", ""),
         ("GET", ["prompt-preview"]) => ("", "occasion id", RECORD),
+        ("GET", ["agents", _, "preferences"]) => ("", "viewer", RECORD),
+        ("POST", ["agents", _, "preferences"]) => ("agent preferences version notify", "", ""),
+        ("GET", ["wake-rule"]) => ("", "group", RECORD),
+        ("POST", ["wake-rule"]) => ("group version rule", "", ""),
         ("GET", ["agents", _, "permissions"]) => ("", "viewer", RECORD),
         ("PUT", ["agents", _, "permissions"]) => ("grants version via", "", ""),
         ("POST", ["controls"]) => ("agent action agents if_states limit after through", "", ""),
@@ -636,7 +641,11 @@ fn validate_request(method: &str, p: &[&str], q: &Query, b: &Value) -> R<()> {
         ) => ("via", "", ""),
         ("POST", ["pause-all"] | ["resume-all"] | ["resume-restart"]) => ("project via", "", ""),
         ("POST", ["release-hold"]) => ("project", "", ""),
-        ("POST", ["agents"]) => (LAUNCH, "", "agent via project grants launch_guidance"),
+        ("POST", ["agents"]) => (
+            LAUNCH,
+            "",
+            "agent via project grants launch_guidance preferences",
+        ),
         ("POST", ["agents", _, "replacement"]) => (LAUNCH, "", ""),
         ("POST", ["agents", _, "status"]) => ("text", "", ""),
         ("POST", ["agents", _, "group"]) => ("group", "", ""),
@@ -775,7 +784,9 @@ fn validate_body_value(method: &str, p: &[&str], key: &str, value: &Value) -> R<
             value.as_i64().is_some_and(|n| n > 0)
         }
         "lock" if matches!(p, ["wait", _] | ["subscriptions"]) => value.is_object(),
-        "global" | "run" => value.is_boolean(),
+        "rule" if p == ["wake-rule"] => value.is_object() || value.is_null(),
+        "preferences" => value.is_object(),
+        "global" | "run" | "notify" => value.is_boolean(),
         "renew" | "run_id" => value
             .as_str()
             .is_some_and(|s| crate::workspace::validate_uuid(s).is_ok()),
@@ -1077,6 +1088,31 @@ fn route(app: &Arc<App>, method: &str, p: &[&str], q: &Query, b: &Value) -> R<Re
             }
             J(result)
         }
+        ("GET", ["agents", a, "preferences"]) => J(record(
+            app,
+            app.preferences(id(a)?, q.int("viewer")?.unwrap_or(0))?,
+            q,
+        )?),
+        ("POST", ["agents", a, "preferences"]) => J(app.set_preferences(
+            id(a)?,
+            opt_int(b, "agent").unwrap_or(0),
+            &text(b, "version")?,
+            &b["preferences"],
+            b["notify"] == true,
+        )?),
+        ("GET", ["wake-rule"]) => J(record(
+            app,
+            app.wake_rule(1, &q.get("group").unwrap_or_default(), None)?,
+            q,
+        )?),
+        ("POST", ["wake-rule"]) => {
+            let rule = b.get("rule").ok_or_else(|| bad("rule is required"))?;
+            J(app.wake_rule(
+                1,
+                &opt_text(b, "group").unwrap_or_default(),
+                Some((&text(b, "version")?, rule)),
+            )?)
+        }
         ("GET", ["agents", a, "permissions"]) => {
             J(record(app, app.permissions(id(a)?, q.int("viewer")?)?, q)?)
         }
@@ -1162,6 +1198,7 @@ fn route(app: &Arc<App>, method: &str, p: &[&str], q: &Query, b: &Value) -> R<Re
                 req,
                 grants,
                 opt_text(b, "launch_guidance"),
+                b.get("preferences").cloned(),
             )?;
             J(json!({ "id": new, "warnings": warnings }))
         }

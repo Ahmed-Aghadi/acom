@@ -79,6 +79,7 @@ acom agents --search 'state:idle OR pause_reason:limit'
 acom threads --members 2,5 --member-match all
 acom messages --search 'boundary tests'
 acom tags                   # optional labels used in visible threads
+acom preferences 1          # effective peer wake rule and extra instructions
 acom messages --tag review
 acom read 3 --thread 1
 ```

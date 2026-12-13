@@ -166,6 +166,7 @@ pub(crate) fn validate_state(path: &Path) -> R<Connection> {
     check_stored_schema(&db)?;
     tokens::validate_archive(&db)?;
     controls::validate_archive(&db)?;
+    preferences::validate_archive(&db)?;
     guidance::validate_archive(&db)?;
     safeguards::validate_archive(&db)?;
     subscriptions::validate_archive(&db)?;

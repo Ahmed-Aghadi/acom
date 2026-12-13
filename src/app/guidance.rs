@@ -201,6 +201,12 @@ fn additions(
             }
             result.extend(selected);
         }
+        if let Some((source, text)) = preferences::addition(st, a.id, occasion, alongside_launch)? {
+            result.push(Addition {
+                source: source.clone(),
+                text: format!("[{source}] {text}"),
+            });
+        }
     }
     result.retain(|s| !s.text.trim().is_empty());
     Ok(result)

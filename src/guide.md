@@ -26,6 +26,10 @@ End your turn normally to become idle. Before yielding, check what can unblock e
 
 `acom group <name>` changes your group. `acom me` shows identity, current/next-turn configuration, pending requests, native history and an activity command; `acom agent <ID>` inspects a peer.
 
+`acom preferences` shows your peer wake rule. Quiet messages stay in your inbox and join the next update. On a single foreground or idle wait, `--message-tag NAME` further narrows peer messages. User messages always qualify.
+
+With separate initial or edit grants, use `launch --preferences JSON` for a helper or read `acom preferences ID` then `acom preferences ID --set JSON --if-version VERSION` for changes. Optional fields are `guidance` (text and occasions from launch, wake, resume, compact) and `wake` (senders, threads, tags arrays and optional untagged boolean). Owner instructions take priority. Omitted fields stay unchanged, null clears a field.
+
 `acom permissions` shows your user-granted peer and project lock controls (none by default). Use `acom control pause|resume|close|reopen --agents launched|all|IDs` only within those grants; `launched` means direct helpers, following true replacements, not their descendants. Optional `--if-state` prevents acting on changed states. Inspect each target's outcome and paging hints; do not impersonate the user to bypass a refusal. Replacements inherit grants; ordinary helpers do not. `acom limits` shows project creation, provider crash, and delegated retry limits when configured.
 
 While working, `[acom]` hook notices report new messages, limits, lost locks, subscribed events and coordination warnings. Message notifications contain counts/senders, not bodies: use `acom inbox`. Shortened notices identify `acom notices <ID>` for the full text. Turn-start and membership/lock summaries give nonzero counts and point to `acom history` for details.

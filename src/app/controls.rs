@@ -82,6 +82,8 @@ fn eligible(action: &str, state: &str) -> bool {
         "resume" => matches!(state, "paused" | "crashed"),
         "close" => matches!(state, "working" | "idle" | "paused" | "done" | "crashed"),
         "reopen" => state == "closed",
+        "initial-guidance" | "initial-wake" => state == "idle",
+        "edit-guidance" | "edit-wake" => state != "replaced",
         _ => false,
     }
 }
@@ -154,7 +156,15 @@ fn normalize_rules(
                 continue;
             }
         };
-        if !ACTIONS.contains(&rule.action.as_str()) {
+        if rule.action.starts_with("initial-") && rule.scope != "launched" {
+            return Err(bad("initial preferences require the launched scope"));
+        }
+        if !ACTIONS.contains(&rule.action.as_str())
+            && !matches!(
+                rule.action.as_str(),
+                "initial-guidance" | "initial-wake" | "edit-guidance" | "edit-wake"
+            )
+        {
             return Err(bad("unknown permission action"));
         }
         states(&mut rule.states, Some(&rule.action))?;
@@ -441,6 +451,11 @@ pub(super) fn inherit(st: &St, old: i64, new: i64) -> R<()> {
         params![new, old],
     )?;
     st.db.execute("INSERT OR IGNORE INTO control_lineage(agent,ancestor) SELECT ?2,ancestor FROM control_lineage WHERE agent=?1", params![old,new])?;
+    st.db.execute(
+        "UPDATE preferences SET agent=?2 WHERE agent=?1",
+        params![old, new],
+    )?;
+    st.db.execute("INSERT OR IGNORE INTO quiet_messages(agent,message,source) SELECT ?2,message,source FROM quiet_messages WHERE agent=?1",params![old,new])?;
     let inherited = grants(st, old)?;
     st.db.execute(
         "DELETE FROM control_grants WHERE agent IN (?1,?2)",
@@ -528,7 +543,7 @@ impl App {
             else { st.db.execute("INSERT INTO control_grants(agent,grants) VALUES(?1,?2) ON CONFLICT(agent) DO UPDATE SET grants=excluded.grants", params![id,json!(rules).to_string()])?; }
             st.event(a.project, Some(id), None, "agent.permissions", by, json!({"grants":rules}))?;
             st.log_for(id, by, &format!("updated agent {id} delegated permissions"))?;
-            st.notice(id, "The user changed your delegated controls; read acom permissions.")?;
+            st.notify_change(id,"The user changed your delegated controls. Read acom permissions.","next")?;
             Ok(())
         })?;
         self.cv.notify_all();

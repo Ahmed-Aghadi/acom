@@ -2,7 +2,7 @@
 const assert = require('node:assert/strict');
 const path = require('node:path');
 
-const local = /^\/(?:agents|agent-config|threads|messages|inbox|marks|locks|activity|history|notices|subscriptions|wait|hook|receipts|settings|limits|controls|drafts)(?:\/|\?|$)/;
+const local = /^\/(?:agents|agent-config|threads|messages|inbox|marks|locks|activity|history|notices|subscriptions|wait|hook|receipts|settings|limits|controls|tags|prompt-rules|prompt-preview|wake-rule|permission-rules|drafts)(?:\/|\?|$)/;
 const uuid = value => typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(value);
 
 function scoped(route, project, body) {

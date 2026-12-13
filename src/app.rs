@@ -26,6 +26,7 @@ mod message_search;
 pub(crate) mod metric_history;
 mod owner_watch;
 pub(crate) mod portable;
+mod preferences;
 mod safeguards;
 mod shared_locks;
 pub use shared_locks::{LockLookup, ProjectNames};
@@ -612,6 +613,7 @@ pub enum WaitAgents {
 
 #[derive(Clone, Debug, Default)]
 pub struct WaitOptions {
+    pub message_tag: Option<String>,
     pub agents: Option<WaitAgents>,
     pub states: Option<Vec<String>>,
     pub status_text: bool,
@@ -631,6 +633,8 @@ pub struct LockWatch {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct AgentWatch {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    message_tag: Option<String>,
     agents: Option<WaitAgents>,
     states: Vec<String>,
     status_text: bool,
@@ -655,6 +659,9 @@ impl Waiting {
             "remaining_secs":self.deadline.saturating_duration_since(Instant::now()).as_secs_f64().ceil() as u64,
         });
         if let Some(watch) = &self.watch {
+            if let Some(tag) = &watch.message_tag {
+                value["message_tag"] = json!(tag);
+            }
             value["agents"] = json!(watch.agents);
             value["states"] = json!(watch.states);
             value["status_text"] = json!(watch.status_text);
@@ -888,6 +895,7 @@ PRAGMA user_version=3;
 // including external writes. No-op updates do not invalidate a snapshot.
 fn initialize_views(db: &Connection) -> R<()> {
     db.execute_batch(controls::SCHEMA)?;
+    db.execute_batch(preferences::SCHEMA)?;
     db.execute_batch(guidance::SCHEMA)?;
     db.execute_batch(safeguards::SCHEMA)?;
     accounts::initialize(db, None)?;
@@ -1858,12 +1866,43 @@ impl St {
 
     // ---------- messages ----------
 
+    fn next_message(
+        &self,
+        agent: i64,
+        deadline: Option<i64>,
+        tag: Option<&str>,
+    ) -> R<Option<Value>> {
+        let sql=format!("SELECT m.id,m.thread_id,m.sender {PENDING_MESSAGES}
+            AND NOT EXISTS(SELECT 1 FROM quiet_messages q WHERE q.agent=?1 AND q.message=m.id)
+            AND (?2 IS NULL OR m.at<?2)
+            AND (m.sender=0 OR ?3 IS NULL OR EXISTS(SELECT 1 FROM message_tags g WHERE g.message_id=m.id AND g.tag=?3))
+            ORDER BY m.id LIMIT 1");
+        Ok(self.db.prepare_cached(&sql)?.query_row(params![agent,deadline,tag],|r|Ok(json!({"id":r.get::<_,i64>(0)?,"thread_id":r.get::<_,i64>(1)?,"sender":r.get::<_,i64>(2)?}))).optional()?)
+    }
+
     fn has_pending_messages(&self, agent: i64) -> R<bool> {
-        Ok(self.db.query_row(
-            &format!("SELECT EXISTS(SELECT 1 {PENDING_MESSAGES}) OR EXISTS(SELECT 1 FROM notices n JOIN agents a ON a.id=n.agent_id WHERE n.agent_id=?1 AND n.shown=0 AND (n.delivery='followup' OR (n.delivery='wake' AND a.state='idle')))"),
-            [agent],
-            |r| r.get(0),
-        )?)
+        if self.db.query_row("SELECT EXISTS(SELECT 1 FROM notices n JOIN agents a ON a.id=n.agent_id WHERE n.agent_id=?1 AND n.shown=0 AND (n.delivery='followup' OR (n.delivery='wake' AND a.state='idle')))",[agent],|r|r.get::<_,bool>(0))?{return Ok(true)}
+        if let Some(waiting) = self.waiting_updates.get(&agent) {
+            return Ok(self
+                .next_message(
+                    agent,
+                    None,
+                    waiting
+                        .watch
+                        .as_ref()
+                        .and_then(|w| w.message_tag.as_deref()),
+                )?
+                .is_some());
+        }
+        let mut waits=self.db.prepare_cached("SELECT DISTINCT json_extract(watch,'$.message_tag') FROM subscriptions WHERE agent=?1 AND mode='once' AND state='active'")?;
+        let mut filtered = false;
+        for tag in waits.query_map([agent], |r| r.get::<_, Option<String>>(0))? {
+            filtered = true;
+            if self.next_message(agent, None, tag?.as_deref())?.is_some() {
+                return Ok(true);
+            }
+        }
+        Ok(!filtered && self.next_message(agent, None, None)?.is_some())
     }
 
     #[cfg(test)]
@@ -1915,7 +1954,7 @@ impl St {
     ) -> R<(String, Vec<NotificationRange>)> {
         subscriptions::process(self)?;
         let Some((id, previous)) = self.pending_delivery(agent)? else {
-            let (text, updates, ranges) = self.take_updates_batch(agent, 11000)?;
+            let (text, updates, ranges) = self.take_updates_batch(agent, 11000, starting)?;
             if starting {
                 subscriptions::record_wake(self, agent, &updates)?;
             }
@@ -1935,7 +1974,7 @@ impl St {
             "[acom] Recovered delivery #{id} (same batch; ignore if already received).\n{previous}"
         );
         let remaining = 14900usize.saturating_sub(json!({"text":previous}).to_string().len());
-        let (fresh, updates, mut ranges) = self.take_updates_batch(agent, remaining)?;
+        let (fresh, updates, mut ranges) = self.take_updates_batch(agent, remaining, true)?;
         ranges.extend(self.wait_notification_ranges(id, agent)?);
         self.db.execute(
             "DELETE FROM wait_message_receipts WHERE delivery_id=?1",
@@ -1973,6 +2012,7 @@ impl St {
         &mut self,
         agent: i64,
         max_bytes: usize,
+        starting: bool,
     ) -> R<(String, Vec<i64>, Vec<NotificationRange>)> {
         let mut ranges = Vec::new();
         if max_bytes < 512 {
@@ -1984,6 +2024,10 @@ impl St {
             [agent],
             |r| r.get(0),
         )?;
+        if !starting && !has_subscription_updates && !self.has_pending_messages(agent)? && !self.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM notices WHERE agent_id=?1 AND shown=0 AND delivery<>'next')",[agent],|r|r.get::<_,bool>(0))? {
+            return Ok((String::new(), Vec::new(), ranges));
+        }
         let reserve = if has_subscription_updates {
             (max_bytes / 2).min(4500)
         } else {
@@ -2399,7 +2443,7 @@ impl App {
         req: LaunchReq,
         grants: Option<Vec<PermissionGrant>>,
     ) -> R<(i64, Vec<String>)> {
-        self.launch_with_guidance(by, via, project, req, grants, None)
+        self.launch_with_guidance(by, via, project, req, grants, None, None)
     }
     pub fn launch_with_guidance(
         self: &Arc<Self>,
@@ -2409,6 +2453,7 @@ impl App {
         req: LaunchReq,
         grants: Option<Vec<PermissionGrant>>,
         launch_guidance: Option<String>,
+        preferences: Option<Value>,
     ) -> R<(i64, Vec<String>)> {
         if launch_guidance.is_some() && (by != 0 || via.is_some_and(|v| v > 0)) {
             return Err(Fail(403, "only the user can set launch guidance".into()));
@@ -2430,6 +2475,15 @@ impl App {
             let result = self.prepare_launch(st, by, via, project, req, false)?;
             if let Some(grants) = grants {
                 controls::initial_grants(st, result.0, grants)?;
+            }
+            if let Some(prefs) = preferences {
+                if via.is_some_and(|v| v > 0) {
+                    return Err(Fail(
+                        403,
+                        "use the actual launcher identity for preferences".into(),
+                    ));
+                }
+                preferences::apply(st, result.0, by, &prefs, true, false)?;
             }
             if let Some(text) = launch_guidance {
                 guidance::at_launch(st, result.0, text)?;
@@ -4224,6 +4278,9 @@ impl App {
             .as_ref()
             .map(|usage| subscriptions::normalize_usage(st, usage))
             .transpose()?;
+        if let Some(tag) = &options.message_tag {
+            message_search::validate_tags(std::slice::from_ref(tag))?;
+        }
         if let Some(lock) = &options.lock {
             st.lock_available(st.agent(id)?.project, lock)?;
         }
@@ -4231,15 +4288,17 @@ impl App {
             if options.states.is_some() || options.status_text || options.after.is_some() {
                 return Err(bad("states, status_text and after require watched agents"));
             }
-            return Ok(
-                (usage.is_some() || options.lock.is_some()).then(|| AgentWatch {
-                    agents: None,
-                    states: Vec::new(),
-                    status_text: false,
-                    usage,
-                    lock: options.lock.clone(),
-                }),
-            );
+            return Ok((usage.is_some()
+                || options.lock.is_some()
+                || options.message_tag.is_some())
+            .then(|| AgentWatch {
+                agents: None,
+                states: Vec::new(),
+                status_text: false,
+                usage,
+                lock: options.lock.clone(),
+                message_tag: options.message_tag.clone(),
+            }));
         }
         subscriptions::normalize_watch(
             &st.db,
@@ -4253,6 +4312,7 @@ impl App {
                 status_text: options.status_text,
                 usage,
                 lock: options.lock.clone(),
+                message_tag: options.message_tag.clone(),
             },
         )
         .map(Some)
@@ -4446,8 +4506,6 @@ impl App {
                     if !watched.is_empty() {
                         subscriptions::foreground_updates(st, id, now())?;
                     }
-                    let (updates, subscription_updates,ranges) =
-                        st.take_updates_batch(id, if watch.is_some() { 8000 } else { 11000 })?;
                     let lock_changed: bool = st.db.query_row(
                         "SELECT EXISTS(SELECT 1 FROM events WHERE agent=?1
                          AND id>coalesce((SELECT event_id FROM summary_cursors WHERE agent_id=?1),0)
@@ -4455,6 +4513,8 @@ impl App {
                         [id],
                         |row| row.get(0),
                     )?;
+                    let (updates, subscription_updates,ranges) =
+                        st.take_updates_batch(id, if watch.is_some() { 8000 } else { 11000 },lock_changed||!watched.is_empty())?;
                     if updates.is_empty() && watched.is_empty() && !lock_changed {
                         return Ok(None);
                     }
@@ -5280,6 +5340,7 @@ impl App {
             }
             st.db.execute("INSERT INTO messages(id,thread_id,sender,text,at) VALUES((SELECT max((SELECT id FROM view_ids WHERE name='messages'),coalesce(max(id),0))+1 FROM messages),?1,?2,?3,?4)", params![tid, sender, text, now()])?;
             let mid=st.db.last_insert_rowid();
+            preferences::route(st,tid,mid,sender,tags,reopen)?;
             if let Some(target)=reopen {
                 Self::request_reopen(st,sender,target,tid,mid)?;
             }
@@ -5289,8 +5350,9 @@ impl App {
             if st.starts_held {
                 st.db.execute(
                     "UPDATE agents SET wake_queued_at=?1 WHERE wake_queued_at IS NULL AND state IN ('idle','done')
-                     AND id IN (SELECT agent_id FROM members WHERE thread_id=?2 AND agent_id<>?3)",
-                    params![now(),tid,sender],
+                     AND id IN (SELECT agent_id FROM members WHERE thread_id=?2 AND agent_id<>?3)
+                     AND id NOT IN (SELECT agent FROM quiet_messages WHERE message=?4)",
+                    params![now(),tid,sender,mid],
                 )?;
             }
             if sender>0 { st.db.execute("INSERT OR REPLACE INTO marks(agent_id,message_id,mark) VALUES(?1,?2,'handled')",params![sender,mid])?; }
@@ -5306,9 +5368,28 @@ impl App {
         .map(|r| r["a"].as_i64().unwrap())
         .collect();
         let mut wake_errors = HashMap::new();
+        for muted in rows(
+            &st.db,
+            "SELECT agent,source FROM quiet_messages WHERE message=?1",
+            [mid],
+        )? {
+            wake_errors.insert(
+                muted["agent"].as_i64().unwrap(),
+                format!(
+                    "quiet by {} preference. Available in inbox",
+                    muted["source"].as_str().unwrap()
+                ),
+            );
+        }
         for &m in &members {
+            if wake_errors.contains_key(&m) {
+                continue;
+            }
             if let Err(e) = self.maybe_wake(&mut st, m) {
-                wake_errors.insert(m, e.1.clone());
+                wake_errors.insert(
+                    m,
+                    format!("message saved; couldn't start its turn: {}", e.1),
+                );
                 let _ = st.log_for(
                     m,
                     "acom",
@@ -5323,10 +5404,7 @@ impl App {
         let mut not_woken = Vec::new();
         for m in members {
             if let Some(error) = wake_errors.remove(&m) {
-                not_woken.push((
-                    m,
-                    format!("message saved; couldn't start its turn: {error}"),
-                ));
+                not_woken.push((m, error));
                 continue;
             }
             let state = st.agent(m)?.state;
@@ -10158,6 +10236,7 @@ mod tests {
                 .contains("text after recovery")
         );
         let changed = WaitOptions {
+            message_tag: None,
             lock: None,
             agents: Some(WaitAgents::All("all".into())),
             states: Some(vec!["done".into()]),
@@ -12797,6 +12876,7 @@ mod tests {
                 replacement_request(),
                 None,
                 Some("Unique launch-only instruction.".into()),
+                None,
             )
             .unwrap();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
@@ -12829,6 +12909,7 @@ mod tests {
             replacement_request(),
             None,
             Some("not owner".into()),
+            None,
         );
         assert_eq!(result.unwrap_err().0, 403);
         let result = app.launch_with_guidance(
@@ -12838,6 +12919,7 @@ mod tests {
             replacement_request(),
             None,
             Some(" ".into()),
+            None,
         );
         assert_eq!(result.unwrap_err().0, 400);
         let st = app.lock();

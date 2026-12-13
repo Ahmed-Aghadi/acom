@@ -54,6 +54,16 @@ In the agent scopes under **Delegated controls**, each row pairs an allowed acti
 
 `--file -`, `--grants-file -` and `--selection-file -` read JSON from stdin. Duplicate keys, invalid UTF-8 and input larger than 16 MiB are rejected. Supply `--task` when launch grants use stdin so the task and grants do not compete for the same input.
 
+### Message wakes and instructions
+
+In Project settings → Prompt guidance, open **Peer message wakes** to set a project rule or type a group name and load its rule. In Agent Details → Configuration, **Guidance and peer message wakes** edits one agent. Your agent override wins, followed by its current group, project and delegated preference. With no rule, every peer message qualifies. Your messages always qualify. Quiet messages remain in the inbox for the next update. An eligible wake still respects pauses, startup hold and capacity.
+
+`acom wake-rule [--group NAME]` and `acom preferences ID` return the version to use with `--set JSON --if-version VERSION`. Use JSON null to clear a rule or field. With preferences you can add `--notify` to wake an eligible idle agent immediately. Otherwise a change takes effect immediately and the notice accompanies the next update.
+
+For example, `{"tags":["review"],"senders":[2,3]}` matches the review tag from either sender. Tags are optional, exact and case sensitive. Thread IDs use `threads`. Untagged messages qualify unless a tag filter is set, or you specify `untagged` explicitly. Use `{}` to allow all. `acom tags` lists visible tags. Search by tag in Threads or use `acom messages --tag review`.
+
+Preferences have two independent fields, e.g. `{"guidance":{"occasions":["launch","compact"],"text":"Check the handoff."},"wake":{"tags":["review"]}}`. A true replacement keeps the preferences. New helpers start with their own rules. Grant initial guidance or wakes separately from editing either later. Delegated edits cannot overwrite your instructions or wake rules.
+
 ### Observe events without agent turns
 
 ```sh

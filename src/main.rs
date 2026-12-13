@@ -127,6 +127,7 @@ Agent commands (your ID comes from ACOM_ID; they act on your project):
   status <text>                           Set your status text
   group <name>                            Put yourself in a group
   done                                    Mark your task finished, then end your turn
+  preferences [ID] [--set JSON --if-version V]  Inspect or edit authorized guidance and wake preferences
   permissions [ID]                       Inspect delegated agent and lock permissions (default: yourself)
   control pause|resume|close|reopen --agents IDs|all|launched [--if-state STATES]
                                           Apply owner-granted controls without waking agents to ask them
@@ -187,6 +188,7 @@ User commands (they act on the project the current folder is in):
   config create NAME --file FILE         Save settings JSON (- reads stdin)
   config update ID --file FILE [--name NAME] / config rename ID NAME / config delete ID
                                           Edits affect every project using that config; Default is read-only
+  wake-rule [--group NAME] [--set JSON --if-version V]   Project or group message wakes
   settings read / settings apply ID / settings custom --file FILE
                                           Inspect effective settings or select saved/Custom settings
   settings prompt-rules / settings set-prompt-rules --file FILE --version V
@@ -1593,6 +1595,9 @@ enum Cmd {
         record: RecordArgs,
     },
     Wait {
+        /// Narrow peer message notifications for this wait to one tag.
+        #[arg(long, conflicts_with = "ack")]
+        message_tag: Option<String>,
         /// Maximum wait, from 1s to 1h in the foreground or 7d with --idle.
         #[arg(long, default_value = "60s")]
         timeout: String,
@@ -1681,6 +1686,33 @@ enum Cmd {
         /// Owner-only additional launch instructions for this agent and its true replacements.
         #[arg(long, conflicts_with = "replace")]
         launch_guidance: Option<String>,
+        /// JSON object with initial guidance and/or wake preferences.
+        #[arg(long, conflicts_with = "replace")]
+        preferences: Option<String>,
+    },
+    /// Read preferences, or patch them with a JSON object and the observed version.
+    Preferences {
+        #[arg(value_parser=clap::value_parser!(i64).range(1..))]
+        id: Option<i64>,
+        #[arg(long,requires="if_version",conflicts_with_all=["offset","version"])]
+        set: Option<String>,
+        #[arg(long, requires = "set")]
+        if_version: Option<String>,
+        #[arg(long, requires = "set")]
+        notify: bool,
+        #[command(flatten)]
+        record: RecordArgs,
+    },
+    /// Inspect or set a project or group peer wake rule. JSON null removes the rule.
+    WakeRule {
+        #[arg(long,value_parser=clap::builder::NonEmptyStringValueParser::new())]
+        group: Option<String>,
+        #[arg(long,requires="if_version",conflicts_with_all=["offset","version"])]
+        set: Option<String>,
+        #[arg(long, requires = "set")]
+        if_version: Option<String>,
+        #[command(flatten)]
+        record: RecordArgs,
     },
     Threads {
         #[command(flatten)]
@@ -3127,6 +3159,64 @@ fn main() {
             }
             println!("group set to {}", short_label(&name));
         }
+        Cmd::Preferences {
+            id,
+            set,
+            if_version,
+            notify,
+            record,
+        } => {
+            let id = id.or_else(my_id).unwrap_or_else(|| die("give an agent ID"));
+            let route = format!("/agents/{id}/preferences");
+            let result = if let Some(value) = set {
+                let patch = server::parse_json(&value).unwrap_or_else(|e| die(&e.1));
+                post(
+                    &route,
+                    json!({"agent":my_id().unwrap_or(0),"version":if_version,"preferences":patch,"notify":notify}),
+                )
+            } else {
+                get(&format!(
+                    "{route}?{}{}",
+                    record.query(),
+                    viewer_query("viewer")
+                ))
+            };
+            if !record_output(&result, &record, &format!("acom preferences {id}")) {
+                println!("{}", serde_json::to_string_pretty(&result).unwrap());
+            }
+        }
+        Cmd::WakeRule {
+            group,
+            set,
+            if_version,
+            record,
+        } => {
+            owner_cli::require_owner();
+            let result = if let Some(value) = set {
+                let rule = server::parse_json(&value).unwrap_or_else(|e| die(&e.1));
+                let mut body = json!({"version":if_version,"rule":rule});
+                if let Some(name) = &group {
+                    body["group"] = json!(name);
+                }
+                post("/wake-rule", body)
+            } else {
+                get(&format!(
+                    "/wake-rule?{}{}",
+                    record.query(),
+                    group
+                        .as_ref()
+                        .map(|g| format!("&group={}", encode(g)))
+                        .unwrap_or_default()
+                ))
+            };
+            let command = group.map_or_else(
+                || "acom wake-rule".to_string(),
+                |g| format!("acom wake-rule --group {}", shell_word(&g)),
+            );
+            if !record_output(&result, &record, &command) {
+                println!("{}", serde_json::to_string_pretty(&result).unwrap());
+            }
+        }
         Cmd::Permissions { id, cmd, record } => {
             if let Some(cmd) = cmd {
                 owner_cli::permissions(cmd);
@@ -3189,6 +3279,7 @@ fn main() {
             println!("marked done; end your turn now");
         }
         Cmd::Wait {
+            message_tag,
             timeout,
             ack,
             idle,
@@ -3224,6 +3315,9 @@ fn main() {
             let secs = duration(&timeout);
             app::validate_wait_timeout(secs, idle).unwrap_or_else(|error| die(&error.1));
             let mut body = watch.body().unwrap_or_else(|error| die(error));
+            if let Some(tag) = message_tag {
+                body["message_tag"] = json!(tag);
+            }
             body["timeout"] = json!(secs);
             if idle {
                 body["agent"] = json!(id);
@@ -3388,6 +3482,7 @@ fn main() {
             ack_crashes,
             grants_file,
             launch_guidance,
+            preferences,
         } => {
             if launch_guidance.is_some() {
                 owner_cli::require_owner();
@@ -3401,6 +3496,9 @@ fn main() {
             });
             let task = task.unwrap_or_else(|| text_or_stdin(vec![]));
             let mut b = json!({ "task": task, "harness": harness, "model": model, "effort": effort, "name": name, "group": group, "force": force, "done": done, "ack_crashes":ack_crashes });
+            if let Some(value) = preferences {
+                b["preferences"] = server::parse_json(&value).unwrap_or_else(|e| die(&e.1));
+            }
             if let Some(text) = launch_guidance {
                 b["launch_guidance"] = json!(text);
             }
