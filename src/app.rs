@@ -2619,18 +2619,41 @@ impl App {
         let (id, warnings) = st.atomic(|st| {
             let result = self.prepare_launch(st, by, via, project, req, LaunchMode::Now)?;
             options.install(st, result.0, by, via)?;
+            // The identity commit must leave an executor even if the server stops
+            // before it can prepare the first turn. Nonpositive predecessors
+            // distinguish initial starts from committed replacements.
+            st.db.execute(
+                "INSERT INTO agent_starts(agent_id,predecessor) VALUES(?1,?2)",
+                params![result.0, if handoff { -by } else { 0 }],
+            )?;
+            if handoff {
+                // The launch preview excluded this caller from the active count.
+                // Save its finishing request only with a committed child start.
+                st.db.execute(
+                    "UPDATE agents SET done_req=?2 WHERE id=?1",
+                    params![by, was_done],
+                )?;
+            }
             Ok(result)
         })?;
-        self.start_launch(&mut st, id, handoff.then_some((by, was_done)))?;
+        self.start_launch(&mut st, id, handoff.then_some(by))?;
         Ok((id, warnings))
     }
 
-    fn start_launch(self: &Arc<Self>, st: &mut St, id: i64, handoff: Option<(i64, bool)>) -> R<()> {
+    fn start_launch(self: &Arc<Self>, st: &mut St, id: i64, handoff: Option<i64>) -> R<()> {
+        // Mark the attempt before spawning. A crash after this write is a visible
+        // failed start, never a second implicit provider invocation.
+        st.db.execute(
+            "UPDATE agent_starts SET attempted=1 WHERE agent_id=?1 AND predecessor<=0",
+            [id],
+        )?;
         let started = self.briefing(st, id).and_then(|prompt| {
             st.atomic(|st| {
                 let turn = run::prepare_turn(self, st, id, &prompt, None)?;
-                if let Some((by, _)) = handoff {
+                if let Some(by) = handoff {
                     Self::cancel_followups(st, by, "work was handed off with done")?;
+                    st.db
+                        .execute("UPDATE agents SET done_req=1 WHERE id=?1", [by])?;
                 }
                 Ok(turn)
             })
@@ -2646,11 +2669,9 @@ impl App {
                 })?;
                 st.remember_crash(id,&a)?;
                 st.set_state(id, "crashed")?;
+                st.db.execute("DELETE FROM agent_starts WHERE agent_id=?1 AND predecessor<=0",[id])?;
                 st.db.execute("UPDATE agents SET problem=?2 WHERE id=?1",params![id,e.1])?;
                 st.event(a.project,Some(id),None,"agent.failed","acom",json!({"reason":e.1,"harness":a.harness,"model":a.model,"effort":a.effort,"phase":"launch"}))?;
-                if let Some((by,was_done)) = handoff {
-                    st.db.execute("UPDATE agents SET done_req=?2 WHERE id=?1",params![by,was_done])?;
-                }
                 Ok(())
             })?;
                 self.issue(crate::issues::START, Some(id))
@@ -2989,23 +3010,17 @@ impl App {
         let Err(error) = self.wake(st, id, rest) else {
             return Ok(());
         };
-        let queued: bool = st.db.query_row(
-            "SELECT wake_queued_at IS NOT NULL FROM agents WHERE id=?1",
-            [id],
-            |r| r.get(0),
-        )?;
-        if queued {
-            // A failed queued start has no caller waiting to retry it. Keep its
-            // messages pending and let the configured crash policy handle the failure.
-            st.atomic(|st| {
-                Self::failed_start(st, id, &error.1)?;
-                st.db.execute(
-                    "UPDATE agents SET wake_queued_at=NULL,wake_why=NULL WHERE id=?1",
-                    [id],
-                )?;
-                Ok(())
-            })?;
-        }
+        // The sender keeps its saved message and receives a truthful wake error.
+        // Record the failed start for both direct and queued wakes; otherwise a
+        // direct idle wake has no later executor after its sender returns.
+        st.atomic(|st| {
+            Self::failed_start(st, id, &error.1)?;
+            st.db.execute(
+                "UPDATE agents SET wake_queued_at=NULL,wake_why=NULL WHERE id=?1",
+                [id],
+            )?;
+            Ok(())
+        })?;
         Err(error)
     }
 
@@ -4097,11 +4112,38 @@ impl App {
 
     fn start_pending(self: &Arc<Self>, st: &mut St, id: i64) -> R<()> {
         let a = st.agent(id)?;
-        let (attempted, reason): (bool, Option<String>) = st.db.query_row(
-            "SELECT attempted,blocked FROM agent_starts WHERE agent_id=?1",
+        let (predecessor, attempted, reason): (i64, bool, Option<String>) = st.db.query_row(
+            "SELECT predecessor,attempted,blocked FROM agent_starts WHERE agent_id=?1",
             [id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )?;
+        if predecessor <= 0 {
+            if attempted {
+                return Self::failed_start(st,id,reason.as_deref().unwrap_or("first startup attempt was interrupted before it committed; no duplicate launch was attempted"));
+            }
+            // An idle identity already occupies its active slot. A closed and
+            // reopened one does not, so it must pass the ordinary room check.
+            let blocked = if a.state == "idle" {
+                st.usage_checks(
+                    &st.settings_for(Some(a.project)).limits,
+                    &a.harness,
+                    Some(&a.model),
+                )?
+                .into_iter()
+                .find(|c| c.over(c.lim.hard))
+                .map(|c| c.line("Hard"))
+            } else {
+                st.model_no_room(a.project, &a.harness, &a.model)?
+            };
+            if let Some(why) = blocked {
+                st.db.execute(
+                    "UPDATE agent_starts SET blocked=?2 WHERE agent_id=?1 AND blocked IS NOT ?2",
+                    params![id, why],
+                )?;
+                return Ok(());
+            }
+            return self.start_launch(st, id, (predecessor < 0).then_some(-predecessor));
+        }
         if attempted {
             return Self::failed_start(st,id,reason.as_deref().unwrap_or("startup attempt was interrupted before it committed; no duplicate first launch was attempted"));
         }
@@ -8198,7 +8240,8 @@ impl App {
             st.stopping_agents.contains(&id) || st.procs.get(&id).is_some_and(|p| p.stopping)
         );
         a["replacement_request"]=json!(rows(&st.db,"SELECT json_extract(request,'$.harness') harness,json_extract(request,'$.model') model,blocked FROM agent_handoffs WHERE agent_id=?1",[id])?.pop());
-        a["replacement_start"]=json!(rows(&st.db,"SELECT predecessor,attempted,CASE WHEN attempted=1 THEN coalesce(blocked,'Startup attempt interrupted; waiting to record failure') ELSE blocked END blocked FROM agent_starts WHERE agent_id=?1",[id])?.pop());
+        a["replacement_start"]=json!(rows(&st.db,"SELECT predecessor,attempted,CASE WHEN attempted=1 THEN coalesce(blocked,'Startup attempt interrupted; waiting to record failure') ELSE blocked END blocked FROM agent_starts WHERE agent_id=?1 AND predecessor>0",[id])?.pop());
+        a["initial_start"]=json!(rows(&st.db,"SELECT attempted,CASE WHEN attempted=1 THEN coalesce(blocked,'Startup attempt interrupted; waiting to record failure') ELSE blocked END blocked FROM agent_starts WHERE agent_id=?1 AND predecessor<=0",[id])?.pop());
         a["replacement"]=json!(rows(&st.db,"SELECT json_extract(details,'$.replacement') id FROM events WHERE agent=?1 AND kind='agent.replaced' ORDER BY id DESC LIMIT 1",[id])?.pop().map(|v|v["id"].clone()));
         a["replacement_pending"] = json!(!a["replacement_request"].is_null());
         a["replacement_start_pending"] = json!(!a["replacement_start"].is_null());
@@ -16082,6 +16125,113 @@ mod tests {
             .unwrap(),
             "later request commits"
         );
+    }
+
+    #[test]
+    fn failed_first_start_failure_save_is_reconciled_after_restart_without_relaunch() {
+        let app = waiting_client_app();
+        app.lock()
+            .db
+            .execute_batch(
+                "UPDATE agents SET state='working' WHERE id=1;
+                 CREATE TRIGGER reject_first_failure BEFORE INSERT ON agent_failures
+                 BEGIN SELECT RAISE(ABORT,'failure save unavailable'); END;",
+            )
+            .unwrap();
+        std::fs::remove_file(app.home.join("bin/codex")).unwrap();
+        let mut request = replacement_request();
+        request.done = true;
+        let error = app.launch(1, None, None, request).unwrap_err();
+        assert!(error.1.contains("failure save unavailable"));
+        let created = app.agent_view(3).unwrap();
+        assert_eq!(created["state"], "idle");
+        assert_eq!(created["turns"], 0);
+        assert_eq!(app.agent_view(1).unwrap()["done_req"], 0);
+        let start: (i64, i64) = app
+            .lock()
+            .db
+            .query_row(
+                "SELECT predecessor,attempted FROM agent_starts WHERE agent_id=3",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(start, (-1, 1));
+        let home = app.home.clone();
+        drop(app);
+        let app = App::open(home, "http://127.0.0.1:0".into()).unwrap();
+        assert!(app.tick().is_err());
+        assert_eq!(app.agent_view(3).unwrap()["state"], "idle");
+        app.lock()
+            .db
+            .execute_batch("DROP TRIGGER reject_first_failure")
+            .unwrap();
+        app.tick().unwrap();
+        assert_eq!(app.agent_view(3).unwrap()["state"], "crashed");
+        assert_eq!(app.agent_view(3).unwrap()["turns"], 0);
+        assert_eq!(app.agent_view(1).unwrap()["done_req"], 0);
+        assert!(app.lock().procs.is_empty());
+    }
+
+    #[test]
+    fn unattempted_first_start_survives_restart_and_runs_once() {
+        let app = waiting_client_app();
+        app.lock()
+            .db
+            .execute_batch(
+                "CREATE TRIGGER reject_first_attempt BEFORE UPDATE OF attempted ON agent_starts
+             WHEN NEW.predecessor=0 BEGIN SELECT RAISE(ABORT,'attempt save unavailable'); END;",
+            )
+            .unwrap();
+        let error = app
+            .launch(0, None, Some(1), replacement_request())
+            .unwrap_err();
+        assert!(error.1.contains("attempt save unavailable"));
+        assert_eq!(app.agent_view(3).unwrap()["state"], "idle");
+        assert_eq!(app.agent_view(3).unwrap()["turns"], 0);
+        let home = app.home.clone();
+        drop(app);
+        let mut app = App::open(home.clone(), "http://127.0.0.1:0".into()).unwrap();
+        Arc::get_mut(&mut app).unwrap().exe = home.join("bin/acom");
+        app.lock()
+            .db
+            .execute_batch("DROP TRIGGER reject_first_attempt")
+            .unwrap();
+        app.tick().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !home.join("prompt-delivered").exists() {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while app.agent_view(3).unwrap()["state"] == "working" {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(app.agent_view(3).unwrap()["turns"], 1);
+        app.tick().unwrap();
+        assert_eq!(app.agent_view(3).unwrap()["turns"], 1);
+    }
+
+    #[test]
+    fn direct_idle_message_start_failure_becomes_crash_with_message_pending() {
+        let app = waiting_client_app();
+        let (thread, _) = app
+            .new_thread(0, Some(1), "wake failure", &["1".into()], true, &[])
+            .unwrap();
+        std::fs::remove_file(app.home.join("bin/codex")).unwrap();
+        let (message, not_woken) = app.post(0, thread, "one pending message").unwrap();
+        assert!(
+            not_woken
+                .iter()
+                .any(|(id, reason)| *id == 1 && reason.contains("message saved"))
+        );
+        assert_eq!(app.agent_view(1).unwrap()["state"], "crashed");
+        assert!(app.lock().has_pending_messages(1).unwrap());
+        app.tick().unwrap();
+        assert_eq!(app.agent_view(1).unwrap()["state"], "crashed");
+        assert_eq!(app.agent_view(1).unwrap()["turns"], 0);
+        assert_eq!(app.inbox(1, "new").unwrap()[0]["id"], message);
     }
 
     #[test]
