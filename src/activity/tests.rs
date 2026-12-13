@@ -293,6 +293,39 @@ fn generation_pins_reopened_capture_even_when_entry_ids_repeat() {
 }
 
 #[test]
+#[ignore = "compare compressed prompt storage with repeated vs one-time instructions"]
+fn benchmark_repeated_guidance() {
+    let guide = include_str!("../guide.md");
+    let rule = &guide[..guide.char_indices().nth(512).unwrap().0];
+    for (label, repeated) in [
+        ("once", ""),
+        ("recurring rule", rule),
+        ("full guide", guide),
+    ] {
+        let f = Fixture::new();
+        let mut raw = 0;
+        for turn in 1..=256 {
+            let at = turn * 10;
+            let guidance = if turn == 1 { guide } else { repeated };
+            let prompt = format!("Update {turn} for task {} at {at}\n{guidance}", turn % 27);
+            raw += prompt.len();
+            f.write(START, at, turn.to_string());
+            f.event(
+                INPUT,
+                at + 1,
+                json!({"title":"Turn prompt","body":prompt,"state":"written"}),
+            );
+            f.write(END, at + 2, "ended");
+        }
+        f.capture.finish(1).unwrap();
+        eprintln!(
+            "{label}: 256 turns, {raw} prompt bytes, {} activity database bytes",
+            fs::metadata(f.path()).unwrap().len()
+        );
+    }
+}
+
+#[test]
 #[ignore = "local synthetic activity storage and random-read benchmark"]
 fn benchmark_stream_capture_and_late_page() {
     let f = Fixture::new();

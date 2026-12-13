@@ -28,6 +28,8 @@ Treat source observation time, a local sampling/check attempt, and successful ch
 
 After a harness upgrade, run `acom check-activity PATH` against an installation, project, log directory or individual journal. It reads compressed frames offline and reports counts by event type and classification. Records larger than 32 MiB count as unknown in this report. Raw export streams their complete bytes. Review unfamiliar types with a synthetic fixture before exposing new fields. `acom export-output FILE` reconstructs captured stdout and can contain private data. Keep real streams and recovered transcripts outside the repository.
 
+Run `cargo test benchmark_repeated_guidance -- --ignored --nocapture` to compare input storage. In a 256-turn synthetic journal, recording the guide once used 160 KiB, repeating a 512-character rule used 256 KiB and repeating the entire guide used 3,348 KiB. Real sizes depend on the text and turn content. Keep the full briefing for fresh sessions and keep recurring guidance short.
+
 Large tool payloads are indexed inside the compressed activity stream. Native recovery has independent retention and works when activity is excluded from an archive or deleted. A synthetic comparison of 2,048 paired tool records with 128 KiB frames found that replacing shared text with references saved 20% of the compressed bytes at 25% overlap and 42% at 75% overlap. Expanding a referenced result required a second frame lookup. This comparison assumes a matching native payload is already durable. Independent stores also handle stdout-only records and provider rewrites without dangling references.
 
 ### Claude background delivery
