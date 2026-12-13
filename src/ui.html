@@ -3977,7 +3977,7 @@
       $('#log-tasks').hidden=true;$('#log-tasks').open=false;clearContent($('#log-task-list'));
       delete $('#agent-log')._olderCursor;
     }
-    const activityKinds={task:'Background task', failure:'Error', turn:'Turn', unknown:'Unrecognized event', tool:'Tool', message:'Message', status:'Status', thinking:'Thinking', usage:'Usage'};
+    const activityKinds={input:'acom input',compaction:'Compaction',task:'Background task', failure:'Error', turn:'Turn', unknown:'Unrecognized event', tool:'Tool', message:'Message', status:'Status', thinking:'Thinking', usage:'Usage'};
     function activityRow(row,detail) {
       const kind=activityKinds[row.kind]||row.kind, open=!!detail?.open;
       const phase=row.phase==='info'?'':' · '+row.phase;
@@ -3994,7 +3994,7 @@
         else if (detail.more||detail.error) controls+=`<button type="button" class="small" data-more-activity>${detail.error?'Retry details':'Load more details'}</button>`;
       }
       return [String(row.id),`<article class="log-row" data-activity-id="${row.id}" data-revision="${row.revision}" data-kind="${esc(row.kind)}" data-phase="${esc(row.phase)}">
-        <div class="log-meta" data-part="metadata"><span class="log-kind">${esc(kind+phase)}</span><time>${esc(when(updated))}</time>${elapsed?`<span>${elapsed}</span>`:''}</div>
+        <div class="log-meta" data-part="metadata"><span class="log-kind">${row.turn&&row.kind==="input"?`Turn ${Number(row.turn)} · `:""}${esc(kind+phase)}</span><time>${esc(when(updated))}</time>${elapsed?`<span>${elapsed}</span>`:''}</div>
         <p class="log-title" data-part="title">${esc(row.title)}</p>${row.has_detail?`<button type="button" data-part="toggle" class="small" data-toggle-activity aria-expanded="${open}" aria-controls="activity-detail-${row.id}">${open?'Hide details':'Show details'}</button><div data-part="detail" id="activity-detail-${row.id}" ${open?'':'hidden'}>${open?`<pre class="log-text">${esc(detail.text)}</pre>${controls}`:''}</div>`:''}</article>`];
     }
     function renderAgentLog(first=false, prepend=false) {

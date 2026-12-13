@@ -155,9 +155,28 @@ impl St {
 }
 
 impl App {
-    pub(crate) fn confirm_notifications(&self, agent: i64, ranges: &[NotificationRange]) -> R<()> {
-        self.lock()
-            .atomic(|st| st.confirm_notifications(agent, ranges))
+    pub(crate) fn finish_notifications(
+        &self,
+        agent: i64,
+        ranges: &[NotificationRange],
+        written: bool,
+    ) -> R<()> {
+        if ranges.is_empty() {
+            return Ok(());
+        }
+        self.lock().atomic(|st|{
+            if written{return st.confirm_notifications(agent,ranges);}
+            // Restore only an unconfirmed tail of the same membership. Never rewind
+            // past a later delivery, a completed inbox read or a rejoin.
+            for range in ranges {
+                st.db.execute("UPDATE members SET last_notified=?3 WHERE agent_id=?1 AND thread_id=?2
+                    AND last_notified>=?4 AND EXISTS(SELECT 1 FROM member_intervals WHERE agent_id=?1 AND thread_id=?2 AND end_after IS NULL AND start_after<=?3)
+                    AND NOT EXISTS(SELECT 1 FROM messages m WHERE m.thread_id=?2 AND m.id>?4 AND m.id<=members.last_notified AND m.sender<>?1)
+                    AND NOT EXISTS(SELECT 1 FROM message_receipts r JOIN messages m ON m.id=r.message_id WHERE r.agent_id=?1 AND m.thread_id=?2 AND m.id>?3 AND m.id<=?4)",
+                    params![agent,range.thread,range.after,range.through])?;
+            }
+            Ok(())
+        })
     }
 
     pub(crate) fn confirm_fetch(&self, evidence: FetchEvidence) -> R<()> {

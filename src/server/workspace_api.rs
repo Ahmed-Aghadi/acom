@@ -772,7 +772,7 @@ mod tests {
             match route_workspace(&self.ws, method, &parts, &Query(query), &body)? {
                 Reply::Json(value) => Ok(value),
                 Reply::Delivered(value, confirm) => {
-                    confirm()?;
+                    confirm(true)?;
                     Ok(value)
                 }
                 _ => Err(bad("expected JSON")),

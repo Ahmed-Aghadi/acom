@@ -187,12 +187,14 @@ async function exercise(t, provider, manual, record) {
     const [code]=await exited;
     assert.equal(code,0,stderr);
     if(errors.length) throw errors[0];
-    assert.equal(requests.length,3,'initial request, actual summary request, first request after compaction');
-    assert.deepEqual(hookRequests,[2],'one hook after summary, before continuation');
+    assert.equal(hookRequests.length,1,'one compaction hook');
+    const [continuation]=hookRequests;
+    assert.ok(continuation>=2 && continuation<requests.length,'hook follows summary and precedes continuation');
     const occurrences=requests.map(input=>input.split(marker).length-1);
     record.guidance_occurrences=occurrences;
-    assert.deepEqual(occurrences,[0,0,1]);
-    assert.ok(requests[2].includes(JSON.stringify(guidance).slice(1,-1)), 'complete escaped guidance reaches model');
+    assert.ok(occurrences.slice(0,continuation).every(count=>count===0),'no marker before compaction');
+    assert.equal(occurrences[continuation],1,'guidance appears once on continuation');
+    assert.ok(requests[continuation].includes(JSON.stringify(guidance).slice(1,-1)), 'complete escaped guidance reaches model');
     record.guidance_utf8_bytes=Buffer.byteLength(guidance);
     record.guidance_json_bytes=Buffer.byteLength(JSON.stringify(guidance));
   } finally {

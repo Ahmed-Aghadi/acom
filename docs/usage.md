@@ -116,6 +116,8 @@ Agent token counts update as provider reports arrive. **In progress (provisional
 
 While newer accounting is incomplete, the UI retains last-reported values with a subtle loading treatment and freshness details on hover. Reduced-motion preferences are respected. Reporting quality and freshness are separate: a finalized older value is not a new observation. This survives reopening and server restarts; it does not invent missing breakdowns. Agents without any known value still show `—`.
 
+**acom input** entries preserve the turn prompt and nonempty tool or compaction hook replies. Expand an entry as the owner to inspect the original text. Written means the prompt reached the client pipe. Returned means the server wrote a hook response. Neither proves the model acted on it. A failed write can leave partial input. Treat activity exports and archives as private. Clearing output logs also clears captured input.
+
 In Agent Details → **Activity**, scroll up for older entries or expand a message or tool result to read its contents. If an expanded entry changes, **Update details** loads the new revision. The activity command in **Configuration** selects the displayed server and project, so you can run it from any directory. Claude’s journal also captures the partial-event stream used for live accounting. Compressed frames retain stdout, including events omitted from the timeline.
 
 ## Threads and messages

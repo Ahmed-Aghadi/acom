@@ -72,6 +72,8 @@ When an agent becomes `done`, `closed` or `crashed`, its locks are released and 
 
 ## Talking to agents while they work
 
+Activity retains owner-only input details for turn prompts and nonempty tool and compaction hook replies. Input has its own source in the compressed journal, excluded from raw stdout export. Write success records transport evidence only. Failed prompt or hook writes restore an unconfirmed notification tail when membership and later delivery evidence allow. A failed prompt write fails the turn.
+
 Both harnesses run a hook after every tool call. acom uses it to tell a working agent about anything new, in a few lines that never include message content:
 
 ```

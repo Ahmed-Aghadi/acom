@@ -122,12 +122,28 @@ pub(super) fn classify(source: u8, v: &Value) -> View {
         ..View::default()
     };
     let t = text(&v["type"]);
+    if source == super::INPUT {
+        let phase = match text(&v["state"]) {
+            "written" => "written",
+            "returned" => "returned",
+            _ => "failed",
+        };
+        out.rows
+            .push(row("input", phase, text(&v["title"])).detail("/body", 0));
+        return out;
+    }
     if source == CLAUDE {
         if !v["parent_tool_use_id"].is_null() && matches!(t, "assistant" | "user" | "stream_event")
         {
             return out;
         }
         match t {
+            "user" if v["isCompactSummary"] == true => {
+                out.rows.push(
+                    row("compaction", "info", "Client-recorded summary")
+                        .detail("/message/content", 0),
+                );
+            }
             "assistant" | "user" => {
                 for (i, b) in v["message"]["content"]
                     .as_array()

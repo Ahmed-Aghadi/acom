@@ -167,9 +167,7 @@ fn handle(app: &Arc<Workspace>, mut req: tiny_http::Request) {
         let written = response
             .raw_print(&mut writer, version, &headers, false, None)
             .and_then(|()| std::io::Write::flush(&mut writer));
-        if written.is_ok()
-            && let Err(error) = confirm()
-        {
+        if let Err(error) = confirm(written.is_ok()) {
             error.report("record delivered message receipts");
         }
     } else {
@@ -339,7 +337,7 @@ fn same_origin(app: &App, req: &tiny_http::Request, method: &str) -> bool {
 
 enum Reply {
     Json(Value),
-    Delivered(Value, Box<dyn FnOnce() -> R<()>>),
+    Delivered(Value, Box<dyn FnOnce(bool) -> R<()>>),
     Html(&'static str),
     Text(&'static str),
     Script(&'static str),
@@ -922,7 +920,16 @@ fn message_reply(
     };
     Ok(if let Some(evidence) = evidence {
         let app = Arc::clone(app);
-        Reply::Delivered(response, Box::new(move || app.confirm_fetch(evidence)))
+        Reply::Delivered(
+            response,
+            Box::new(move |ok| {
+                if ok {
+                    app.confirm_fetch(evidence)
+                } else {
+                    Ok(())
+                }
+            }),
+        )
     } else {
         Reply::Json(response)
     })
@@ -1092,17 +1099,19 @@ fn route(app: &Arc<App>, method: &str, p: &[&str], q: &Query, b: &Value) -> R<Re
         ("GET", ["agents", a, "project"]) => J(json!({"project":app.agent_project(id(a)?)?})),
         ("GET", ["agents", a, "log"] | ["agents", a, "log", _]) => {
             let aid = id(a)?;
-            app.require_activity_reader(aid, q.int("agent")?.unwrap_or(0))?;
+            let viewer = q.int("agent")?.unwrap_or(0);
+            app.require_activity_reader(aid, viewer)?;
             let path = crate::activity::path(&app.home, aid);
             let (limit, budget) = response_bounds(q, 50)?;
             if let Some(entry) = p.get(3) {
-                J(crate::activity::detail(
+                J(crate::activity::detail_for(
                     &path,
                     id(entry)?,
                     q.int("offset")?.unwrap_or(0),
                     q.int("revision")?,
                     budget,
                     q.get("generation").as_deref(),
+                    viewer == 0,
                 )?)
             } else {
                 let (working, pending) = app.activity_context(aid)?;
@@ -1115,6 +1124,13 @@ fn route(app: &Arc<App>, method: &str, p: &[&str], q: &Query, b: &Value) -> R<Re
                     working,
                     q.get("generation").as_deref(),
                 )?;
+                if viewer != 0 {
+                    for row in result["items"].as_array_mut().into_iter().flatten() {
+                        if row["kind"] == "input" {
+                            row["has_detail"] = json!(false);
+                        }
+                    }
+                }
                 result["summary"]["pending_messages"] = json!(pending);
                 J(result)
             }
@@ -1208,18 +1224,44 @@ fn route(app: &Arc<App>, method: &str, p: &[&str], q: &Query, b: &Value) -> R<Re
             J(json!({ "ids": app.resume_all(opt_int(b, "project"), &user(b))? }))
         }
         ("POST", ["resume-restart"]) => J(app.resume_restart(opt_int(b, "project"), &user(b))?),
-        ("GET", ["hook", a, "compact"]) => J(json!({"text":app.compaction_guidance(id(a)?)?})),
-        ("POST", ["hook", a]) => {
+        ("GET", ["hook", a, "compact"]) | ("POST", ["hook", a]) => {
             let agent = id(a)?;
-            let (text, ranges) = app.hook_delivery(agent)?;
-            let value = json!({"text":text});
-            if ranges.is_empty() {
-                J(value)
+            let compact = p.len() == 3;
+            let turn = app.lock().procs.get(&agent).map(|proc| proc.pid);
+            let (text, ranges) = if compact {
+                (app.compaction_guidance(agent)?, vec![])
             } else {
-                let app = Arc::clone(app);
+                app.hook_delivery(agent)?
+            };
+            let response = json!({"text":text});
+            if text.is_empty() {
+                J(response)
+            } else {
+                let app = app.clone();
                 Reply::Delivered(
-                    value,
-                    Box::new(move || app.confirm_notifications(agent, &ranges)),
+                    response,
+                    Box::new(move |ok| {
+                        if let Some(pid) = turn
+                            && app
+                                .lock()
+                                .procs
+                                .get(&agent)
+                                .is_some_and(|proc| proc.pid == pid)
+                        {
+                            crate::run::record_input(
+                                &app,
+                                agent,
+                                if compact {
+                                    "After compaction"
+                                } else {
+                                    "Tool update"
+                                },
+                                if ok { "returned" } else { "failed" },
+                                &text,
+                            );
+                        }
+                        app.finish_notifications(agent, &ranges, ok)
+                    }),
                 )
             }
         }

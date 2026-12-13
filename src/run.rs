@@ -368,6 +368,21 @@ fn capture(app: &App, id: i64, source: u8, line: impl AsRef<[u8]>, at: i64) -> b
     }
 }
 
+pub(crate) fn record_input(app: &App, id: i64, title: &str, state: &str, text: &str) {
+    if text.is_empty() {
+        return;
+    }
+    let input = serde_json::json!({"title":title,"state":state,"body":text});
+    capture(
+        app,
+        id,
+        activity::INPUT,
+        input.to_string(),
+        crate::app::now(),
+    );
+    flush_capture(app, id);
+}
+
 fn flush_capture(app: &App, id: i64) {
     if let Err(e) = app.activity.flush(id) {
         app.report_agent_error(id, format_args!("could not flush activity: {}", e.1));
@@ -684,23 +699,55 @@ pub(crate) fn activate_turn(app: &Arc<App>, st: &mut St, id: i64, mut turn: Prep
         (turns + 1).to_string(),
         crate::app::now(),
     );
-    if let (Some(text), Some(mut stdin)) = (turn.input.take(), child.stdin.take()) {
+    let exited = Arc::new(AtomicBool::new(false));
+    let writer = if let (Some(text), Some(mut stdin)) = (turn.input.take(), child.stdin.take()) {
         let app = app.clone();
         let notifications = std::mem::take(&mut turn.notifications);
-        thread::spawn(move || {
-            let sent = stdin.write_all(text.as_bytes()).is_ok();
+        let exited = exited.clone();
+        Some(thread::spawn(move || {
+            // An inherited pipe in a surviving tool must not hold up turn exit.
+            use std::os::fd::AsRawFd;
+            let sent = (|| -> std::io::Result<()> {
+                if unsafe { libc::fcntl(stdin.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) } < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                let mut pending = text.as_bytes();
+                while !pending.is_empty() {
+                    match stdin.write(pending) {
+                        Ok(0) => return Err(std::io::ErrorKind::WriteZero.into()),
+                        Ok(n) => pending = &pending[n..],
+                        Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                        Err(e)
+                            if e.kind() == std::io::ErrorKind::WouldBlock
+                                && !exited.load(Ordering::Acquire) =>
+                        {
+                            thread::sleep(Duration::from_millis(5))
+                        }
+                        Err(e) => return Err(e),
+                    }
+                }
+                Ok(())
+            })()
+            .is_ok();
+            record_input(
+                &app,
+                id,
+                "Turn prompt",
+                if sent { "written" } else { "failed" },
+                &text,
+            );
             drop(stdin);
-            if sent
-                && !notifications.is_empty()
-                && let Err(error) = app.confirm_notifications(id, &notifications)
-            {
+            if let Err(error) = app.finish_notifications(id, &notifications, sent) {
                 app.report_agent_error(
                     id,
                     format_args!("record prompt notification receipts: {}", error.1),
                 );
             }
-        });
-    }
+            sent
+        }))
+    } else {
+        None
+    };
     let app = app.clone();
     thread::spawn(move || {
         let done = Arc::new(AtomicBool::new(false));
@@ -719,6 +766,7 @@ pub(crate) fn activate_turn(app: &Arc<App>, st: &mut St, id: i64, mut turn: Prep
             let app = app.clone();
             thread::spawn(move || {
                 let ok = child.wait().map(|s| s.success()).unwrap_or(false);
+                exited.store(true, Ordering::Release);
                 let ended_at = crate::app::now();
                 cleanup_ended_turn(&app, id, pid, ok, false);
                 (ok, ended_at)
@@ -753,6 +801,11 @@ pub(crate) fn activate_turn(app: &Arc<App>, st: &mut St, id: i64, mut turn: Prep
         done.store(true, Ordering::SeqCst);
         let _ = side.join();
         cleanup_ended_turn(&app, id, pid, ok, true);
+        let written = writer.is_none_or(|handle| handle.join().unwrap_or(false));
+        let ok = ok && written;
+        let exit_error = exit_error.or_else(|| {
+            (!written).then(|| "could not deliver the complete turn prompt".to_string())
+        });
         capture(
             &app,
             id,
@@ -1223,6 +1276,7 @@ mod tests {
             titles,
             [
                 "Turn 1 started",
+                "Turn prompt",
                 "current stdout message",
                 "shell: current stdout tool",
                 "Provider reply finished",

@@ -15433,6 +15433,10 @@ mod tests {
                 }
                 if !st.procs.contains_key(&1) && !accepts_input {
                     assert!(!recorded);
+                    assert!(
+                        st.has_pending_messages(1).unwrap(),
+                        "failed write must preserve the pending notification"
+                    );
                     break;
                 }
                 drop(st);

@@ -591,3 +591,40 @@ fn indexing_sibling_blocks_returns_their_own_detail_and_releases_old_paths() {
     );
     assert_eq!(parents.len(), 2);
 }
+
+#[test]
+fn input_is_owner_only_and_never_exported_as_stdout() {
+    let f = Fixture::new();
+    let text = "guide 🪐\noriginal \"assignment\"";
+    f.write(START, 1, "4");
+    f.event(
+        INPUT,
+        2,
+        json!({"title":"Turn prompt","body":text,"state":"written"}),
+    );
+    f.event(
+        INPUT,
+        3,
+        json!({"title":"After compaction","body":"owner guidance","state":"returned"}),
+    );
+    let page = f.page(None, None, 10, 4096);
+    let row = &page["items"][1];
+    assert_eq!(row["kind"], "input");
+    assert_eq!(row["turn"], 4);
+    assert!(!page.to_string().contains("assignment"));
+    let id = row["id"].as_i64().unwrap();
+    assert_eq!(
+        detail_for(&f.path(), id, 0, None, 4096, None, false)
+            .unwrap_err()
+            .0,
+        403
+    );
+    assert_eq!(
+        detail(&f.path(), id, 0, None, 4096, None).unwrap()["text"],
+        text
+    );
+    let mut raw = vec![];
+    export_stdout(&f.path(), &mut raw).unwrap();
+    assert!(raw.is_empty());
+    validate_snapshot(&f.path()).unwrap();
+}

@@ -198,6 +198,7 @@ impl Capture {
 pub const CLAUDE: u8 = b'C';
 pub const CODEX: u8 = b'X';
 pub const SIDE: u8 = b'N';
+pub const INPUT: u8 = b'I';
 pub const START: u8 = b'S';
 pub const END: u8 = b'E';
 
@@ -672,7 +673,7 @@ pub fn page(
         Some(n) => ("revision>? ORDER BY revision ASC", n),
         None => ("id<? ORDER BY id DESC", before.unwrap_or(i64::MAX)),
     };
-    let sql=format!("SELECT id,revision,at,updated,kind,phase,CASE WHEN occurrences>1 THEN title || ' (' || occurrences || ' events)' ELSE title END,EXISTS(SELECT 1 FROM payload WHERE entry=e.id AND size>0)
+    let sql=format!("SELECT id,revision,at,updated,kind,phase,CASE WHEN occurrences>1 THEN title || ' (' || occurrences || ' events)' ELSE title END,EXISTS(SELECT 1 FROM payload WHERE entry=e.id AND size>0),turn
       FROM entries e WHERE {condition} LIMIT ?");
     let mut stmt = tx.prepare(&sql)?;
     let mut q = stmt.query(params![cursor, limit as i64 + 1])?;
@@ -683,7 +684,7 @@ pub fn page(
             more = true;
             break;
         }
-        let mut entry = json!({"id":r.get::<_,i64>(0)?,"revision":r.get::<_,i64>(1)?,"at":r.get::<_,i64>(2)?,"updated_at":r.get::<_,i64>(3)?,"kind":r.get::<_,String>(4)?,"phase":r.get::<_,String>(5)?,"title":r.get::<_,String>(6)?,"has_detail":r.get::<_,bool>(7)?});
+        let mut entry = json!({"turn":r.get::<_,i64>(8)?,"id":r.get::<_,i64>(0)?,"revision":r.get::<_,i64>(1)?,"at":r.get::<_,i64>(2)?,"updated_at":r.get::<_,i64>(3)?,"kind":r.get::<_,String>(4)?,"phase":r.get::<_,String>(5)?,"title":r.get::<_,String>(6)?,"has_detail":r.get::<_,bool>(7)?});
         if items.is_empty() {
             while used + entry.to_string().len() + 1 > budget {
                 let title = entry["title"].as_str().unwrap();
@@ -716,6 +717,7 @@ pub fn page(
     Ok(body)
 }
 
+#[cfg(test)]
 pub fn detail(
     path: &Path,
     id: i64,
@@ -723,6 +725,17 @@ pub fn detail(
     revision: Option<i64>,
     budget: usize,
     generation: Option<&str>,
+) -> R<Value> {
+    detail_for(path, id, offset, revision, budget, generation, true)
+}
+pub fn detail_for(
+    path: &Path,
+    id: i64,
+    offset: i64,
+    revision: Option<i64>,
+    budget: usize,
+    generation: Option<&str>,
+    owner: bool,
 ) -> R<Value> {
     if offset < 0 || offset > 0 && revision.is_none() {
         return Err(bad(
@@ -735,12 +748,20 @@ pub fn detail(
     let mut db = read_db(path)?;
     let tx = db.transaction()?;
     let generation = check_generation(&tx, generation)?;
-    let current: i64 = tx
-        .query_row("SELECT revision FROM entries WHERE id=?", [id], |r| {
-            r.get(0)
-        })
+    let (current, private): (i64, bool) = tx
+        .query_row(
+            "SELECT revision,kind='input' FROM entries WHERE id=?",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
         .optional()?
         .ok_or_else(|| not_found("activity entry does not exist"))?;
+    if private && !owner {
+        return Err(crate::app::Fail(
+            403,
+            "only the owner can read captured inputs".into(),
+        ));
+    }
     if revision.is_some_and(|v| v != current) {
         return Err(conflict("activity entry changed; reopen details"));
     }
@@ -876,7 +897,7 @@ fn visit_records(
                     let tag = header[header.len() - 2];
                     if !matches!(
                         tag.to_ascii_uppercase(),
-                        CLAUDE | CODEX | START | END | SIDE
+                        CLAUDE | CODEX | START | END | SIDE | INPUT
                     ) || !header[..header.len() - 3].iter().all(u8::is_ascii_digit)
                     {
                         return Err(ioerr("invalid captured event header"));
