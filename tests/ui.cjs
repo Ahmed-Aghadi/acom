@@ -10494,6 +10494,7 @@ test('installation Issues opens the exact project, agent and retained backup eve
   await page.locator('#issues-count').filter({hasText:'1'}).waitFor();
   await page.locator('[data-page=issues]').click();
   await page.locator('[data-issue-id="7"]').click();
+  assert.equal(await page.locator('#mobile-all-projects-link').getAttribute('aria-current'),null);
   assert.equal(calls.length,0,'comparison data stays private until explicit inspection');
   await page.getByRole('button',{name:'Inspect context'}).click();
   const panel=page.locator('#agent-backups');

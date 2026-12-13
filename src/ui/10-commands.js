@@ -529,6 +529,7 @@
       if (page) {
         if (event.isTrusted) clearEntryHash();
         $('#all-projects-link').removeAttribute('aria-current');
+        $('#mobile-all-projects-link').removeAttribute('aria-current');
         if (page.dataset.page !== 'overview' && allAgentPages) stopLoadingAgents();
         const previous=$('.page.active');
         if (previous?.id === 'page-threads' && page.dataset.page !== 'threads') { threadFocusOrigin = null; rememberThreadScroll(); }

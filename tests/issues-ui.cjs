@@ -174,10 +174,14 @@ test('a phone shows scoped incident evidence immediately and returns focus to it
   assert.match(await row.innerText(),/Alpha.*#7/);
   await row.click();
   assert.equal(await row.isVisible(),false);
+  assert.equal(await page.locator('.is-filters').isVisible(),false);
+  assert.equal(await page.locator('.is-tabs').isVisible(),false);
+  assert.ok(await page.locator('.is-detail-actions').evaluate(el=>el.getBoundingClientRect().bottom <= innerHeight-64));
   const text=await page.locator('.is-detail').innerText();
   assert.match(text,/Expected Bytes\s+100/);
   assert.match(text,/Identity Changed\s+false/);
   assert.doesNotMatch(text,/private text/);
   await page.getByRole('button',{name:'Back to issues'}).click();
+  assert.equal(await page.locator('.is-filters').isVisible(),true);
   assert.equal(await row.evaluate(node=>node===document.activeElement),true);
 });

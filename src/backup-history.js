@@ -22,7 +22,10 @@
       .abh-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
       .abh-compare-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
       .abh-compare-grid pre,.abh-recovery code{display:block;max-width:100%;overflow:auto;padding:8px;background:var(--surface);border-radius:5px;font:12px/1.5 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere}
-      .abh-compare-grid pre{max-height:180px}
+      .abh-compare-grid pre{max-height:220px}
+      .abh-compare-grid mark{color:inherit;background:color-mix(in srgb,var(--warn,#d97706) 26%,transparent);border-bottom:2px solid var(--warn,#d97706)}
+      .abh-compare-grid summary{cursor:pointer;color:var(--accent);font-size:12px;padding:4px 0}
+      .abh-compare-grid details{min-width:0}
       .abh-cleanup input{max-width:100%;padding:6px;border:1px solid var(--line);border-radius:5px;background:var(--panel);color:var(--ink)}
       .abh-cleanup .abh-delete{color:var(--danger)}
       @media(max-width:600px){.abh-compare-grid{grid-template-columns:minmax(0,1fr)}}`;
@@ -145,15 +148,33 @@
         if(state.selected!==Number(state.latest))add(body,renderCleanup());
       }
     }
+    // Highlight the differing span in the two displayed excerpts only. Work in
+    // Unicode code points so a shared surrogate never splits a character.
+    function excerpts(data) {
+      const before=Array.from(toHexText(data.before_hex)),after=Array.from(toHexText(data.after_hex));
+      const length=Math.min(before.length,after.length);
+      let prefix=0,suffix=0;
+      while(prefix<length && before[prefix]===after[prefix])prefix++;
+      while(suffix<length-prefix && before.at(-1-suffix)===after.at(-1-suffix))suffix++;
+      return [before,after].map(chars=>{
+        const pre=element('pre',''),end=chars.length-suffix;
+        pre.append(chars.slice(0,prefix).join(''));
+        if(end>prefix)pre.append(element('mark','',chars.slice(prefix,end).join('')));
+        pre.append(chars.slice(end).join(''));
+        return pre;
+      });
+    }
     function renderCompare(data,change) {
       const box=element('section','abh-compare');
       add(box,element('h5','abh-heading',`Bytes around first change at byte ${Number(data.first_difference||0).toLocaleString()}`));
-      const grid=element('div','abh-compare-grid');
+      const grid=element('div','abh-compare-grid'),[before,after]=excerpts(data);
       for(const [side,hex,start,size,revision] of [['Before',data.before_hex,data.before_start,data.old_bytes,data.before_revision],['After',data.after_hex,data.after_start,data.new_bytes,data.revision]]) {
         const column=element('div','');
         add(column,element('strong','',`${side} · revision ${revision||'none'} · ${bytes(size)} · byte ${Number(start||0).toLocaleString()}`));
         if(typeof hex==='string'&&hex.length) {
-          add(column,element('div','abh-meta','UTF-8 excerpt'),element('pre','',toHexText(hex)),element('div','abh-meta','Exact hexadecimal bytes'),element('pre','',hex));
+          const raw=element('details','');
+          add(raw,element('summary','','Exact hexadecimal bytes'),element('pre','',hex));
+          add(column,element('div','abh-meta','UTF-8 excerpt'),side==='Before'?before:after,raw);
         } else add(column,status(side==='After'&&['removal','removed'].includes(change.kind)?'File absent after this revision.':'No bytes in this window.'));
         add(grid,column);
       }

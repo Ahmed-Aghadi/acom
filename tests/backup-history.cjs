@@ -140,6 +140,11 @@ test('change windows render text and hex safely at the first changed byte',async
   },{revisions,changes});
   await page.getByRole('button',{name:'Review versions'}).click();
   await page.getByRole('button',{name:/Compare.*session.jsonl/}).click();
+  const grid=page.locator('.abh-compare-grid');
+  assert.deepEqual(await grid.locator('pre mark').allTextContents(),['<script>','XYZ']);
+  assert.equal(await grid.locator('details[open]').count(),0);
+  assert.doesNotMatch(await grid.innerText(),/6162633c7363726970743e/i);
+  await grid.locator('details summary').first().click();
   const text=await page.locator('#history').innerText();
   assert.match(text,/Before.*byte 32.*After.*byte 32/s);
   assert.match(text,/6162633c7363726970743e/i);

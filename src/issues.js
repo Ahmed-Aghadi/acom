@@ -69,6 +69,7 @@
       .acom-issues .is-detail{position:static}
       .acom-issues .is-layout[data-selected=false] .is-detail,.acom-issues .is-layout[data-selected=true] .is-list{display:none}
       .acom-issues .is-back{display:block;margin-bottom:16px}
+      .acom-issues:has(.is-layout[data-selected=true]) :is(.is-tabs,.is-filters,.is-description,.is-filter-error){display:none}
     }
     @media(max-width:520px){.acom-issues .is-head{align-items:start}.acom-issues .is-head button{padding:7px 9px}.acom-issues .is-tabs button{padding:7px 9px}.acom-issues .is-filters{gap:9px}.acom-issues .is-project{flex-basis:100%;max-width:none}.acom-issues .is-detail{padding:17px}}
   `;
@@ -260,7 +261,7 @@
         const button = el('button', action === 'acknowledge' ? 'is-primary' : '', label(action)); button.type = 'button';
         button.disabled = pending; button.addEventListener('click', () => mutate(row, action)); actions.append(button);
       }
-      detail.append(actions);
+      detail.insertBefore(actions,dl);
       if(focused)[...detail.querySelectorAll('button')].find(x=>x.textContent===focused)?.focus({preventScroll:true});
       if (stateOf(row) === 'resolved') detail.append(el('p', 'is-detail-hint', 'Resolved issues are read only.'));
     }
