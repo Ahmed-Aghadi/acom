@@ -131,7 +131,9 @@ Agent commands (your ID comes from ACOM_ID; they act on your project):
   group <name>                            Put yourself in a group
   done                                    Mark your task finished, then end your turn
   preferences [ID] [--set JSON --if-version V]  Inspect or edit authorized guidance and wake preferences
-  permissions [ID]                       Inspect delegated agent and lock permissions (default: yourself)
+  permissions [ID]                       Inspect grants and their sources (default: yourself)
+  permissions issue ID --file FILE / permissions withdraw GRANT_ID
+                                          Delegate to a direct helper or withdraw your grant
   control pause|resume|close|reopen --agents IDs|all|launched [--if-state STATES]
                                           Apply owner-granted controls without waking agents to ask them
   wait [--timeout duration | --ack ID] [--idle] [watch flags]
@@ -198,8 +200,10 @@ User commands (they act on the project the current folder is in):
                                           Inspect effective settings or select saved/Custom settings
   settings prompt-rules / settings set-prompt-rules --file FILE --version V
   settings prompt-preview launch|wake|resume|compact [--agent ID]
+  permissions preview ID --if-version V [--file FILE] [--keep IDs] [--notify]
+                                          Review changes and preserve selected grants from affected branches
   permissions set ID --file FILE --version V / permissions revoke ID --version V
-                                          Replace/revoke grants using the version from permissions ID
+                                          Replace/revoke direct grants. Repeat any preview --keep and --notify
   global-settings read / global-settings set --file FILE
                                           Installation usage_poll_secs and metrics_sample_secs
   usage-check claude|codex                Request a provider refresh (does not wait for new usage)
@@ -1608,7 +1612,7 @@ enum Cmd {
         name: String,
     },
     Done,
-    /// Apply only the lifecycle controls granted to this agent by the owner.
+    /// Apply lifecycle controls granted to this agent.
     Control {
         #[arg(value_parser = ["pause", "resume", "close", "reopen"])]
         action: String,
@@ -1623,7 +1627,7 @@ enum Cmd {
         #[arg(long, value_parser = clap::value_parser!(i64).range(0..))]
         through: Option<i64>,
     },
-    /// Inspect the agent's owner-assigned lifecycle and project lock grants.
+    /// Inspect direct and inherited grants, delegation sources and issued grants.
     #[command(args_conflicts_with_subcommands = true)]
     Permissions {
         #[command(subcommand)]
@@ -1722,7 +1726,7 @@ enum Cmd {
         replace: bool,
         #[arg(long)]
         ack_crashes: bool,
-        /// Owner-only JSON grant array, committed before the worker starts. - reads stdin.
+        /// Grant array from the user or authorized launcher, committed before startup. - reads stdin.
         #[arg(long, conflicts_with = "replace")]
         grants_file: Option<String>,
         /// Owner-only additional launch instructions for this agent and its true replacements.
@@ -1759,7 +1763,7 @@ enum Cmd {
         #[command(flatten)]
         record: RecordArgs,
     },
-    /// Read preferences, or patch them with a JSON object and the observed version.
+    /// Read preferences, or patch them with a JSON object and the observed version. Use --set - for stdin.
     Preferences {
         #[arg(value_parser=clap::value_parser!(i64).range(1..))]
         id: Option<i64>,
@@ -3336,7 +3340,11 @@ fn main() {
             let id = id.or_else(my_id).unwrap_or_else(|| die("give an agent ID"));
             let route = format!("/agents/{id}/preferences");
             let result = if let Some(value) = set {
-                let patch = server::parse_json(&value).unwrap_or_else(|e| die(&e.1));
+                let patch = if value == "-" {
+                    owner_cli::read_json("-")
+                } else {
+                    server::parse_json(&value).unwrap_or_else(|e| die(&e.1))
+                };
                 post(
                     &route,
                     json!({"agent":my_id().unwrap_or(0),"version":if_version,"preferences":patch,"notify":notify}),
@@ -3685,7 +3693,6 @@ fn main() {
                 owner_cli::require_owner();
             }
             let grants = grants_file.as_deref().map(|file| {
-                owner_cli::require_owner();
                 if file == "-" && task.is_none() {
                     die("--task is required when --grants-file reads stdin");
                 }

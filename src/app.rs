@@ -37,10 +37,12 @@ impl LaunchOptions {
         if self.launch_guidance.is_some() && (by != 0 || via.is_some_and(|v| v > 0)) {
             return Err(Fail(403, "only the user can set launch guidance".into()));
         }
-        if self.grants.is_some() && (by != 0 || via.is_some_and(|id| id > 0)) {
+        if let Some(rules) = &self.grants
+            && (via.is_some_and(|id| id > 0) || (by != 0 && rules.is_empty()))
+        {
             return Err(Fail(
                 403,
-                "only the user can grant launch permissions".into(),
+                "agents must use their own identity and specify nonempty authorized grants".into(),
             ));
         }
         Ok(())
@@ -52,7 +54,11 @@ impl LaunchOptions {
             preferences,
         } = self;
         if let Some(grants) = grants {
-            controls::initial_grants(st, id, grants)?;
+            if by == 0 {
+                controls::initial_grants(st, id, grants)?;
+            } else {
+                controls::delegation::issue(st, by, id, grants, true, &who(by))?;
+            }
         }
         if let Some(prefs) = preferences {
             if via.is_some_and(|v| v > 0) {
@@ -346,6 +352,8 @@ pub struct Settings {
     pub done_closes: bool,
     pub max_lock_ttl_secs: u32,
     pub prompts: Prompts,
+    #[serde(default, deserialize_with = "object_only")]
+    pub preference_limits: PreferenceLimits,
     pub allow_agent_model_change: bool,
     pub allow_agent_effort_change: bool,
     pub crash_retries: BTreeMap<String, RetryRule>,
@@ -425,6 +433,33 @@ pub struct Prompts {
     pub resume: String,
     pub compact: String,
 }
+// Serde also decodes a struct from a positional array. An empty array would
+// silently stand in for a policy initialized entirely from its defaults.
+fn object_only<'de, D, T>(d: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    let fields = serde_json::Map::<String, Value>::deserialize(d)?;
+    T::deserialize(Value::Object(fields)).map_err(serde::de::Error::custom)
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+#[serde(default, deny_unknown_fields)]
+pub struct PreferenceLimits {
+    pub guidance_bytes: Option<u32>,
+    pub compact_bytes: Option<u32>,
+}
+
+impl Default for PreferenceLimits {
+    fn default() -> Self {
+        Self {
+            guidance_bytes: Some(2000),
+            compact_bytes: Some(1000),
+        }
+    }
+}
+
 impl Default for Settings {
     fn default() -> Self {
         // Allow every model acom knows, and every effort any of them supports.
@@ -494,6 +529,7 @@ impl Default for Settings {
             done_closes: true,
             max_lock_ttl_secs: default_max_lock_ttl_secs(),
             prompts: Prompts::default(),
+            preference_limits: PreferenceLimits::default(),
             allow_agent_model_change: false,
             allow_agent_effort_change: false,
             crash_retries: BTreeMap::new(),
@@ -505,6 +541,20 @@ impl Settings {
     fn check(&self) -> R<()> {
         if self.max_lock_ttl_secs == 0 {
             return Err(bad("maximum lock TTL must be a positive number of seconds"));
+        }
+        for limit in [
+            self.preference_limits.guidance_bytes,
+            self.preference_limits.compact_bytes,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if limit == 0 || limit > preferences::MAX_GUIDANCE_POLICY_BYTES {
+                return Err(bad(format!(
+                    "preference limits must be 1–{} UTF-8 bytes or null for no custom cap",
+                    preferences::MAX_GUIDANCE_POLICY_BYTES
+                )));
+            }
         }
         if self.prompts.compact.len() > 4000 {
             return Err(bad("after-compaction guidance must be at most 4000 bytes"));
@@ -953,6 +1003,7 @@ PRAGMA user_version=3;
 // including external writes. No-op updates do not invalidate a snapshot.
 fn initialize_views(db: &Connection) -> R<()> {
     db.execute_batch(controls::SCHEMA)?;
+    db.execute_batch(controls::delegation::SCHEMA)?;
     db.execute_batch(preferences::SCHEMA)?;
     db.execute_batch(guidance::SCHEMA)?;
     db.execute_batch(safeguards::SCHEMA)?;
@@ -15739,6 +15790,7 @@ mod tests {
             action: "close".into(),
             scope: "launched".into(),
             agents: None,
+            limits: None,
             states: vec!["idle".into()],
         };
         let snapshot = || {

@@ -1,5 +1,6 @@
 use super::*;
 mod bulk;
+pub(super) mod delegation;
 
 pub(super) const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS permission_rules(id INTEGER PRIMARY KEY AUTOINCREMENT,project INTEGER NOT NULL REFERENCES projects(id),rule TEXT NOT NULL);
@@ -20,6 +21,17 @@ pub struct LifecycleGrant {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agents: Option<Vec<i64>>,
     pub states: Vec<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_limits"
+    )]
+    pub limits: Option<Value>,
+}
+
+// Explicit null must not be decoded as an omitted, unrestricted grant.
+fn present_limits<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Value>, D::Error> {
+    Value::deserialize(d).map(Some)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -45,8 +57,9 @@ pub enum LockGrant {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum PermissionGrant {
-    Lifecycle(LifecycleGrant),
+    Lifecycle(#[serde(deserialize_with = "object_only")] LifecycleGrant),
     Lock(LockGrant),
+    Delegate(delegation::Authority),
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -84,6 +97,7 @@ fn eligible(action: &str, state: &str) -> bool {
         "resume" => matches!(state, "paused" | "crashed"),
         "close" => matches!(state, "working" | "idle" | "paused" | "done" | "crashed"),
         "reopen" => state == "closed",
+        "self-guidance" | "self-wake" => state == "working",
         "initial-guidance" | "initial-wake" => state == "idle",
         "edit-guidance" | "edit-wake" => state != "replaced",
         _ => false,
@@ -133,6 +147,10 @@ fn normalize_rules(
     for grant in &mut rules {
         let rule = match grant {
             PermissionGrant::Lifecycle(rule) => rule,
+            PermissionGrant::Delegate(authority) => {
+                delegation::normalize_authority(db, owner, project, authority)?;
+                continue;
+            }
             PermissionGrant::Lock(grant) => {
                 let action = match grant {
                     LockGrant::Project { action } => action,
@@ -161,7 +179,9 @@ fn normalize_rules(
         if rule.action.starts_with("initial-") && rule.scope != "launched" {
             return Err(bad("initial preferences require the launched scope"));
         }
-        if !ACTIONS.contains(&rule.action.as_str())
+        let own = matches!(rule.action.as_str(), "self-guidance" | "self-wake");
+        if !own
+            && !ACTIONS.contains(&rule.action.as_str())
             && !matches!(
                 rule.action.as_str(),
                 "initial-guidance" | "initial-wake" | "edit-guidance" | "edit-wake"
@@ -169,7 +189,19 @@ fn normalize_rules(
         {
             return Err(bad("unknown permission action"));
         }
+        if let Some(limits) = &rule.limits {
+            if ACTIONS.contains(&rule.action.as_str()) || !limits.is_object() {
+                return Err(bad("limits must be an object on a guidance or wake grant"));
+            }
+            preferences::validate_limits(db, project, &rule.action, limits)?;
+        }
         states(&mut rule.states, Some(&rule.action))?;
+        if own {
+            if rule.scope != "self" || rule.agents.is_some() {
+                return Err(bad("self preferences require self scope without targets"));
+            }
+            continue;
+        }
         match (rule.scope.as_str(), rule.agents.as_mut()) {
             ("selected", Some(targets)) => {
                 ids(targets)?;
@@ -221,9 +253,10 @@ pub(super) fn validate_archive(db: &Connection) -> R<()> {
         let project: Option<i64> = row.get(1)?;
         let state: Option<String> = row.get(2)?;
         let value: Option<String> = row.get(3)?;
-        let rules: Vec<PermissionGrant> =
-            serde_json::from_str(&value.ok_or_else(|| bad("archive permissions exceed 512 KiB"))?)
-                .map_err(|error| bad(format!("invalid archive permissions: {error}")))?;
+        let rules: Vec<PermissionGrant> = serde_json::from_value(crate::server::parse_json(
+            &value.ok_or_else(|| bad("archive permissions exceed 512 KiB"))?,
+        )?)
+        .map_err(|error| bad(format!("invalid archive permissions: {error}")))?;
         if !rules.is_empty() && state.as_deref() == Some("replaced") {
             return Err(bad("archive gives permissions to a replaced agent"));
         }
@@ -260,7 +293,7 @@ pub(super) fn validate_archive(db: &Connection) -> R<()> {
             "archive contains invalid replacement permission lineage",
         ));
     }
-    Ok(())
+    delegation::validate_archive(db)
 }
 
 fn grants(st: &St, agent: i64) -> R<Vec<PermissionGrant>> {
@@ -289,6 +322,7 @@ pub(super) fn initial_grants(st: &St, id: i64, rules: Vec<PermissionGrant>) -> R
             "INSERT INTO control_grants(agent,grants) VALUES(?1,?2)",
             params![id, json!(rules).to_string()],
         )?;
+        delegation::sync_initial(st, id, &rules)?;
         st.event(
             project,
             Some(id),
@@ -362,15 +396,28 @@ pub(super) fn authorize(st: &St, caller: i64, target: i64, action: &str, state: 
     if caller == 0 {
         return Ok(());
     }
-    if caller == target
-        || st.agent(caller)?.project != st.agent(target)?.project
-        || st.agent(caller)?.state == "replaced"
+    matching_preferences(st, caller, target, action, state).map(|_| ())
+}
+
+pub(super) fn matching_preferences(
+    st: &St,
+    caller: i64,
+    target: i64,
+    action: &str,
+    state: &str,
+) -> R<Vec<Option<Value>>> {
+    let own = matches!(action, "self-guidance" | "self-wake");
+    let actor = st.agent(caller)?;
+    if (caller == target) != own
+        || actor.project != st.agent(target)?.project
+        || actor.state == "replaced"
     {
         return Err(Fail(
             403,
-            "controls require another agent in this project and a current controller".into(),
+            "permission does not cover this caller and target".into(),
         ));
     }
+    let mut matches = Vec::new();
     for rule in bulk::effective(st, caller)? {
         let PermissionGrant::Lifecycle(grant) = rule else {
             continue;
@@ -379,18 +426,25 @@ pub(super) fn authorize(st: &St, caller: i64, target: i64, action: &str, state: 
             continue;
         }
         if match grant.scope.as_str() {
-            "project" => true,
-            "launched" => launched(st, caller, target)?,
-            "selected" => selected(st, grant.agents.as_deref().unwrap_or(&[]), target)?,
+            "self" => own,
+            "project" => !own,
+            "launched" => !own && launched(st, caller, target)?,
+            "selected" => !own && selected(st, grant.agents.as_deref().unwrap_or(&[]), target)?,
             _ => return Err(Fail(500, "invalid saved permission scope".into())),
         } {
-            return Ok(());
+            matches.push(grant.limits);
+            if matches.last() == Some(&None) {
+                break;
+            }
         }
     }
-    Err(Fail(
-        403,
-        format!("no {action} grant covers agent {target} in state {state}"),
-    ))
+    if matches.is_empty() {
+        return Err(Fail(
+            403,
+            format!("no {action} grant covers agent {target} in state {state}"),
+        ));
+    }
+    Ok(matches)
 }
 
 pub(super) fn check_lock(st: &St, caller: i64, project: i64, name: &str, enabled: bool) -> R<()> {
@@ -417,7 +471,7 @@ pub(super) fn check_lock(st: &St, caller: i64, project: i64, name: &str, enabled
             PermissionGrant::Lock(LockGrant::Selected { action, locks }) => {
                 *action == operation && locks.iter().any(|lock| lock == name)
             }
-            PermissionGrant::Lifecycle(_) => false,
+            PermissionGrant::Lifecycle(_) | PermissionGrant::Delegate(_) => false,
         });
     if !allowed {
         let action = if enabled { "enable" } else { "disable" };
@@ -461,6 +515,7 @@ pub(super) fn inherit(st: &St, old: i64, new: i64) -> R<()> {
         params![old, new],
     )?;
     st.db.execute("INSERT OR IGNORE INTO quiet_messages(agent,message,source) SELECT ?2,message,source FROM quiet_messages WHERE agent=?1",params![old,new])?;
+    delegation::inherit(st, old, new)?;
     let inherited = grants(st, old)?;
     st.db.execute(
         "DELETE FROM control_grants WHERE agent IN (?1,?2)",
@@ -484,15 +539,6 @@ pub(super) fn inherit(st: &St, old: i64, new: i64) -> R<()> {
 }
 
 impl App {
-    fn permission_value(&self, id: i64, project: i64, current: &[PermissionGrant]) -> Value {
-        let version = fingerprint(format!(
-            "{}:{project}:{id}:{}",
-            self.home.display(),
-            json!(current)
-        ));
-        json!({"agent":id,"grants":current,"version":version})
-    }
-
     pub fn permissions(&self, id: i64, viewer: Option<i64>) -> R<Value> {
         let st = self.lock();
         let a = st.agent(id)?;
@@ -502,11 +548,23 @@ impl App {
             return Err(Fail(403, "viewer is outside this project".into()));
         }
         let direct = grants(&st, id)?;
-        let mut value = self.permission_value(id, a.project, &direct);
+        let version = delegation::direct_version(&st, id, &direct, &self.home.to_string_lossy())?;
+        let mut value = json!({"agent":id,"grants":direct,"version":version});
+        let records = delegation::permissions(&st, id)?;
         let sources = bulk::sources(&st, id)?;
+        if !sources.is_empty() || records["received"] != json!([]) {
+            value["effective"] = json!(bulk::effective(&st, id)?);
+        }
         if !sources.is_empty() {
             value["sources"] = json!(sources);
-            value["effective"] = json!(bulk::effective(&st, id)?);
+        }
+        if records
+            .as_object()
+            .unwrap()
+            .values()
+            .any(|v| v.as_array().is_some_and(|items| !items.is_empty()))
+        {
+            value["delegation"] = records;
         }
         Ok(value)
     }
@@ -519,61 +577,121 @@ impl App {
         version: &str,
         by: &str,
     ) -> R<Value> {
-        self.save_permissions(id, rules, version, by, false)
+        self.save_permissions(id, rules, &[], version, by, false)
+    }
+
+    pub fn validate_permission_preset(
+        &self,
+        recipient: Option<i64>,
+        rules: Vec<PermissionGrant>,
+    ) -> R<Value> {
+        let st = self.lock();
+        if let Some(id) = recipient
+            && st.agent(id)?.state == "replaced"
+        {
+            return Err(conflict("a replaced agent cannot receive permissions"));
+        }
+        let grants = normalize_rules(&st.db, recipient.unwrap_or(0), 1, rules)?;
+        Ok(json!({"grants":grants}))
+    }
+
+    fn check_permissions_version(version: &str) -> R<()> {
+        if version.len() != 16 || !version.bytes().all(|c| c.is_ascii_hexdigit()) {
+            return Err(bad(
+                "version must be the permissions version returned by acom",
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn preview_permissions(
+        &self,
+        id: i64,
+        rules: Vec<PermissionGrant>,
+        keep: &[i64],
+        version: &str,
+        notify: bool,
+    ) -> R<Value> {
+        Self::check_permissions_version(version)?;
+        let st = self.lock();
+        let namespace = &self.home.to_string_lossy();
+        if version != delegation::direct_version(&st, id, &grants(&st, id)?, namespace)? {
+            return Err(conflict(
+                "delegated permissions changed; reload before previewing",
+            ));
+        }
+        delegation::preview_owner_edit(
+            &st,
+            &delegation::OwnerEdit {
+                id,
+                rules,
+                keep,
+                namespace,
+                notify,
+            },
+        )
     }
 
     pub fn save_permissions(
         &self,
         id: i64,
         rules: Vec<PermissionGrant>,
+        keep: &[i64],
         version: &str,
         by: &str,
         notify: bool,
     ) -> R<Value> {
-        if version.len() != 16 || !version.bytes().all(|c| c.is_ascii_hexdigit()) {
-            return Err(bad(
-                "version must be the permissions version returned by acom",
-            ));
-        }
-        self.set_permissions_inner(id, rules, Some(version), by, notify)
+        Self::check_permissions_version(version)?;
+        let edit = delegation::OwnerEdit {
+            id,
+            rules,
+            keep,
+            namespace: &self.home.to_string_lossy(),
+            notify,
+        };
+        self.apply_permissions(&edit, Some(version), by)
     }
 
     #[cfg(test)]
     pub fn set_permissions(&self, id: i64, rules: Vec<PermissionGrant>, by: &str) -> R<Value> {
-        self.set_permissions_inner(id, rules, None, by, false)
+        let edit = delegation::OwnerEdit {
+            id,
+            rules,
+            keep: &[],
+            namespace: &self.home.to_string_lossy(),
+            notify: false,
+        };
+        self.apply_permissions(&edit, None, by)
     }
 
-    fn set_permissions_inner(
+    fn apply_permissions(
         &self,
-        id: i64,
-        rules: Vec<PermissionGrant>,
-        expected: Option<&str>,
+        edit: &delegation::OwnerEdit<'_>,
+        version: Option<&str>,
         by: &str,
-        notify: bool,
     ) -> R<Value> {
-        let mut st = self.lock();
-        let a = st.agent(id)?;
-        if a.state == "replaced" {
-            return Err(conflict("a replaced agent cannot receive permissions"));
-        }
-        let rules = normalize_rules(&st.db, id, a.project, rules)?;
-        st.atomic(|st| {
-            let previous = grants(st, id)?;
-            if let Some(expected) = expected
-                && self.permission_value(id, a.project, &previous)["version"] != expected
-            {
-                return Err(conflict(
-                    "delegated permissions changed; reload before saving",
-                ));
-            }
-            if previous == rules {
-                return Ok(());
-            }
-            bulk::write_direct(st, id, &rules, by, notify)?;
-            Ok(())
-        })?;
+        let result = self
+            .lock()
+            .atomic(|st| delegation::apply_owner_edit(st, edit, version, by))?;
         self.cv.notify_all();
-        Ok(self.permission_value(id, a.project, &rules))
+        // Keep ordinary writes compact and preserve the direct grants response.
+        Ok(json!({"agent":edit.id,"grants":result["grants"],"version":result["version"]}))
+    }
+
+    pub fn issue_permissions(&self, actor: i64, id: i64, rules: Vec<PermissionGrant>) -> R<Value> {
+        let result = self
+            .lock()
+            .atomic(|st| delegation::issue(st, actor, id, rules, false, &who(actor)))?;
+        self.cv.notify_all();
+        Ok(result)
+    }
+
+    pub fn withdraw_permission(&self, actor: i64, id: i64) -> R<Value> {
+        let result = self
+            .lock()
+            .atomic(|st| delegation::withdraw(st, actor, id, &who(actor)))?;
+        self.cv.notify_all();
+        Ok(result)
     }
 
     pub fn controls(self: &Arc<Self>, mut request: ControlRequest, by: &str) -> R<Value> {
@@ -760,6 +878,7 @@ mod tests {
             action: action.into(),
             scope: scope.into(),
             agents: targets,
+            limits: None,
             states: states.iter().map(|s| (*s).into()).collect(),
         })
     }

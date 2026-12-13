@@ -366,6 +366,9 @@ fn snapshot(st: &St, a: &Agent, actor: i64) -> R<Value> {
     {
         data["effective_wake"] = json!({"source":source,"value":body});
     }
+    if rights.contains(&"guidance") {
+        data["preference_limits"] = json!(st.settings_for(Some(a.project)).preference_limits);
+    }
     data["visible"] = json!(rights);
     data["version"] = json!(fingerprint(format!(
         "{}:{actor}:{data}",

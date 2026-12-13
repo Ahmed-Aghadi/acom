@@ -19,6 +19,7 @@ use std::time::Duration;
 const UI: &str = include_str!("ui.html");
 const MARKDOWN: &str = include_str!("vendor/markdown-it-15.0.3.min.js");
 const DASHBOARD_SCRIPT: &str = include_str!("dashboard.js");
+const PERMISSION_OPTIONS: &str = include_str!("permission-options.js");
 const NAVIGATION: &str = include_str!("ui-navigation.js");
 const CHARTS: &str = include_str!("charts.js");
 const PROJECT_DATA: &str = include_str!("project-data.js");
@@ -387,6 +388,10 @@ fn decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+fn permission_grants(value: &Value) -> R<Vec<crate::app::PermissionGrant>> {
+    serde_json::from_value(value.clone()).map_err(|e| bad(format!("invalid grants: {e}")))
+}
+
 fn int(b: &Value, key: &str) -> R<i64> {
     b[key]
         .as_i64()
@@ -543,6 +548,7 @@ fn validate_request(method: &str, p: &[&str], q: &Query, b: &Value) -> R<()> {
                 | "markdown-NOTICES.txt"
                 | "charts.js"
                 | "project-data.js"
+                | "permission-options.js"
                 | "ui-navigation.js"
                 | "dashboard.js",
             ],
@@ -591,10 +597,16 @@ fn validate_request(method: &str, p: &[&str], q: &Query, b: &Value) -> R<()> {
         ("GET", ["wake-rule"]) => ("", "group", RECORD),
         ("POST", ["wake-rule"]) => ("group version rule", "", ""),
         ("GET", ["permission-rules"]) => ("", "", RECORD),
+        ("POST", ["permission-rules", "validate"]) => ("preset recipient", RECORD, ""),
         ("POST", ["permission-rules", "preview"]) => ("change notify after limit", RECORD, ""),
         ("POST", ["permission-rules"]) => ("change notify version", "", ""),
         ("GET", ["agents", _, "permissions"]) => ("", "viewer", RECORD),
-        ("PUT", ["agents", _, "permissions"]) => ("grants version via notify", "", ""),
+        ("PUT", ["agents", _, "permissions"]) => ("grants version via notify keep", "", ""),
+        ("POST", ["agents", _, "permissions", "preview"]) => {
+            ("grants version notify keep", RECORD, "")
+        }
+        ("POST", ["agents", _, "permissions", "issue"]) => ("grants agent", "", ""),
+        ("POST", ["controls", "delegations", _, "withdraw"]) => ("agent", "", ""),
         ("POST", ["controls"]) => ("agent action agents if_states limit after through", "", ""),
         ("GET", ["agents", _, "log"]) => ("", "agent before after limit max_bytes generation", ""),
         ("GET", ["agents", _, "log", _]) => ("", "agent offset revision max_bytes generation", ""),
@@ -788,10 +800,9 @@ fn validate_body_value(method: &str, p: &[&str], key: &str, value: &Value) -> R<
         "agent" | "via" | "message" | "after" | "through" => value.as_i64().is_some_and(|n| n >= 0),
         "limit" => value.as_i64().is_some_and(|n| (1..=200).contains(&n)),
         "tags" => value.as_array().is_some_and(|a| !a.is_empty()),
-        "rules" | "grants" | "if_states" => value.is_array(),
-        "id" | "project" | "thread" | "reopen" | "owner" | "delivery_id" | "config" => {
-            value.as_i64().is_some_and(|n| n > 0)
-        }
+        "rules" | "grants" | "keep" | "if_states" => value.is_array(),
+        "id" | "project" | "thread" | "reopen" | "owner" | "recipient" | "delivery_id"
+        | "config" => value.as_i64().is_some_and(|n| n > 0),
         "lock" if matches!(p, ["wait", _] | ["subscriptions"]) => value.is_object(),
         "rule" if p == ["wake-rule"] => value.is_object() || value.is_null(),
         "preferences" | "change" | "entry" => value.is_object(),
@@ -977,6 +988,7 @@ fn route(app: &Arc<App>, method: &str, p: &[&str], q: &Query, b: &Value) -> R<Re
         ("GET", []) => Reply::Html(UI),
         ("GET", ["assets", "markdown-it-15.0.3.min.js"]) => Reply::Script(MARKDOWN),
         ("GET", ["assets", "dashboard.js"]) => Reply::Script(DASHBOARD_SCRIPT),
+        ("GET", ["assets", "permission-options.js"]) => Reply::Script(PERMISSION_OPTIONS),
         ("GET", ["assets", "ui-navigation.js"]) => Reply::Script(NAVIGATION),
         ("GET", ["assets", "charts.js"]) => Reply::Script(CHARTS),
         ("GET", ["assets", "project-data.js"]) => Reply::Script(PROJECT_DATA),
@@ -1124,6 +1136,18 @@ fn route(app: &Arc<App>, method: &str, p: &[&str], q: &Query, b: &Value) -> R<Re
             )?)
         }
         ("GET", ["permission-rules"]) => J(record(app, app.permission_rules()?, q)?),
+        ("POST", ["permission-rules", "validate"]) => {
+            let preset = text(b, "preset")?;
+            if preset.len() > 1048576 {
+                return Err(bad("permission preset files must fit in 1 MiB"));
+            }
+            let grants = permission_grants(&parse_json(&preset)?)?;
+            J(record(
+                app,
+                app.validate_permission_preset(opt_int(b, "recipient"), grants)?,
+                q,
+            )?)
+        }
         ("POST", ["permission-rules", "preview"]) => J(record(
             app,
             app.change_permissions(
@@ -1145,20 +1169,35 @@ fn route(app: &Arc<App>, method: &str, p: &[&str], q: &Query, b: &Value) -> R<Re
         ("GET", ["agents", a, "permissions"]) => {
             J(record(app, app.permissions(id(a)?, q.int("viewer")?)?, q)?)
         }
-        ("PUT", ["agents", a, "permissions"]) => {
+        ("PUT", ["agents", a, "permissions"])
+        | ("POST", ["agents", a, "permissions", "preview"]) => {
             if opt_int(b, "via").is_some_and(|id| id > 0) {
                 return Err(Fail(403, "only the user can grant permissions".into()));
             }
-            let grants =
-                serde_json::from_value::<Vec<crate::app::PermissionGrant>>(b["grants"].clone())
-                    .map_err(|e| bad(format!("invalid grants: {e}")))?;
-            J(app.save_permissions(
-                id(a)?,
-                grants,
-                &text(b, "version")?,
-                &user(b),
-                b["notify"] == true,
-            )?)
+            let grants = permission_grants(&b["grants"])?;
+            let keep = b
+                .get("keep")
+                .map(|v| serde_json::from_value::<Vec<i64>>(v.clone()))
+                .transpose()
+                .map_err(|_| bad("keep requires an array of issued grant IDs"))?
+                .unwrap_or_default();
+            let version = text(b, "version")?;
+            let notify = b["notify"] == true;
+            if method == "POST" {
+                J(record(
+                    app,
+                    app.preview_permissions(id(a)?, grants, &keep, &version, notify)?,
+                    q,
+                )?)
+            } else {
+                J(app.save_permissions(id(a)?, grants, &keep, &version, &user(b), notify)?)
+            }
+        }
+        ("POST", ["agents", a, "permissions", "issue"]) => {
+            J(app.issue_permissions(int(b, "agent")?, id(a)?, permission_grants(&b["grants"])?)?)
+        }
+        ("POST", ["controls", "delegations", entry, "withdraw"]) => {
+            J(app.withdraw_permission(int(b, "agent")?, id(entry)?)?)
         }
         ("POST", ["controls"]) => {
             let request = serde_json::from_value::<crate::app::ControlRequest>(b.clone())
@@ -1225,11 +1264,7 @@ fn route(app: &Arc<App>, method: &str, p: &[&str], q: &Query, b: &Value) -> R<Re
                 done: b["done"].as_bool().unwrap_or(false),
                 ack_crashes: b["ack_crashes"].as_bool().unwrap_or(false),
             };
-            let grants = b
-                .get("grants")
-                .map(|g| serde_json::from_value::<Vec<crate::app::PermissionGrant>>(g.clone()))
-                .transpose()
-                .map_err(|e| bad(format!("invalid grants: {e}")))?;
+            let grants = b.get("grants").map(permission_grants).transpose()?;
             let options = crate::app::LaunchOptions {
                 grants,
                 launch_guidance: opt_text(b, "launch_guidance"),

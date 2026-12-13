@@ -10,11 +10,11 @@ enum Audience {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Rule {
+pub(super) struct Rule {
     recipients: Audience,
     #[serde(default)]
     exclude: Vec<i64>,
-    grants: Vec<PermissionGrant>,
+    pub(super) grants: Vec<PermissionGrant>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -57,13 +57,20 @@ impl Rule {
             }
         }
         self.grants = normalize_rules(db, 0, project, std::mem::take(&mut self.grants))?;
+        if self
+            .grants
+            .iter()
+            .any(|g| matches!(g, PermissionGrant::Delegate(_)))
+        {
+            return Err(bad("grant delegation authority to an individual agent"));
+        }
         if self.grants.is_empty() || json!(self).to_string().len() > 32768 {
             return Err(bad("choose grants fitting in 32 KiB"));
         }
         Ok(())
     }
 
-    fn matches(&self, st: &St, a: &Agent) -> R<bool> {
+    pub(super) fn matches(&self, st: &St, a: &Agent) -> R<bool> {
         let included = match &self.recipients {
             Audience::All => true,
             Audience::Group { name } => a.grp.as_ref() == Some(name),
@@ -75,7 +82,7 @@ impl Rule {
     }
 }
 
-fn live_rules(db: &Connection, project: i64) -> R<Vec<(i64, Rule)>> {
+pub(super) fn live_rules(db: &Connection, project: i64) -> R<Vec<(i64, Rule)>> {
     let mut result = vec![];
     let mut s=db.prepare_cached("SELECT id,CASE WHEN length(CAST(rule AS BLOB))<=32768 THEN rule END FROM permission_rules WHERE project=?1 ORDER BY id LIMIT 65")?;
     let mut entries = s.query([project])?;
@@ -86,7 +93,8 @@ fn live_rules(db: &Connection, project: i64) -> R<Vec<(i64, Rule)>> {
         let body: String = row.get(1)?;
         result.push((
             row.get(0)?,
-            serde_json::from_str(&body).map_err(|_| bad("invalid live permission rule"))?,
+            serde_json::from_value(crate::server::parse_json(&body)?)
+                .map_err(|_| bad("invalid live permission rule"))?,
         ));
     }
     Ok(result)
@@ -99,7 +107,7 @@ pub(super) fn validate_archive(db: &Connection) -> R<()> {
     Ok(())
 }
 
-fn for_recipient(rules: &[PermissionGrant], id: i64) -> Vec<PermissionGrant> {
+pub(super) fn for_recipient(rules: &[PermissionGrant], id: i64) -> Vec<PermissionGrant> {
     rules
         .iter()
         .cloned()
@@ -134,6 +142,7 @@ pub(super) fn effective(st: &St, id: i64) -> R<Vec<PermissionGrant>> {
         return Ok(vec![]);
     }
     let mut result = grants(st, id)?;
+    result.extend(delegation::effective_issued(st, id)?);
     for (_, rule) in live_rules(&st.db, a.project)? {
         if rule.matches(st, &a)? {
             result.extend(for_recipient(&rule.grants, id));
@@ -165,7 +174,8 @@ fn update_direct(
                     (PermissionGrant::Lifecycle(old), PermissionGrant::Lifecycle(remove))
                         if old.action == remove.action
                             && old.scope == remove.scope
-                            && old.agents == remove.agents =>
+                            && old.agents == remove.agents
+                            && old.limits == remove.limits =>
                     {
                         old.states.retain(|s| !remove.states.contains(s));
                         !old.states.is_empty()
@@ -314,6 +324,9 @@ impl App {
                     return Err(bad(format!(
                         "agent {id} would only target itself. Exclude it or choose another target"
                     )));
+                }
+                if matches!(change, Change::Replace { .. }) && before.iter().any(|g| matches!(g,PermissionGrant::Delegate(_))) {
+                    return Err(bad(format!("agent {id} holds delegation authority. Use the individual editor to replace these grants or exclude this agent")));
                 }
                 let updated = update_direct(&before, &change, supplied.clone());
                 let updated = normalize_rules(&st.db, id, 1, updated)?;

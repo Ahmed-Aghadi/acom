@@ -1214,3 +1214,210 @@ test('scheduled initial guidance is reauthorized when the launcher has gone idle
     assert.equal((await api('GET','/agents/5/preferences')).guidance.author,1);
   });
 });
+
+const selfGrant = kind => ({action:'self-'+kind,scope:'self',states:['working']});
+const delegation = (grant,depth=1) => ({action:'delegate',grant,depth});
+
+test('self preference grants are independent, versioned, field-limited and subordinate to the owner',async()=>isolated(async({api,db,denied,cli,project,stop,start})=>{
+  db(c=>c.exec("UPDATE agents SET state='working' WHERE id=1"));
+  const path='/agents/1/preferences', permissions='/agents/1/permissions';
+  const current=()=>api('GET',path+'?viewer=1');
+  const save=async preferences=>api('POST',path,{agent:1,version:(await current()).version,preferences});
+  const refuse=async preferences=>denied('POST',path,{agent:1,version:(await current()).version,preferences});
+  const grant=async grants=>api('PUT',permissions,{grants,version:(await api('GET',permissions)).version});
+  const guidance={text:'Inspect changes',occasions:['wake']};
+  await refuse({guidance});
+  const original=await api('GET',permissions);
+  for(const invalid of [['self-wake','self',null,['working']],{...selfGrant('wake'),scope:'project'},{...selfGrant('wake'),limits:null},{...selfGrant('guidance'),states:['idle']},{...selfGrant('guidance'),limits:{occasions:null}},{...selfGrant('wake'),limits:{tags:['x','x']}}]){
+    await denied('PUT',permissions,{version:original.version,grants:[invalid]});
+    assert.deepEqual(await api('GET',permissions),original);
+  }
+  await grant([{...selfGrant('guidance'),limits:{occasions:['wake'],templates:[guidance.text]}}]);
+  await refuse({guidance:{...guidance,text:'Different'}});
+  await refuse({guidance:{...guidance,occasions:['resume']}});
+  await refuse({guidance,wake:{tags:['urgent']}});
+  assert.equal((await current()).guidance,undefined,'a denied second field rolls back both');
+  const {version}=await current();
+  const saved=cli(['--json','preferences','--set',JSON.stringify({guidance}),'--if-version',version],1);
+  assert.equal(saved.status,0,saved.stderr);
+  assert.equal(JSON.parse(saved.stdout).guidance.author,1);
+  assert.notEqual(cli(['--json','preferences','--set',JSON.stringify({guidance}),'--if-version',version],1).status,0);
+  await refuse({guidance:null});
+  await grant([{...selfGrant('wake'),limits:{fields:['tags','untagged'],tags:['urgent']}}]);
+  await refuse({guidance});
+  await refuse({wake:{tags:['other']}});
+  await refuse({wake:{tags:['urgent'],senders:[2]}});
+  await save({wake:{tags:['urgent']}});
+  const group=await api('GET','/wake-rule?group=team');
+  await api('POST','/wake-rule',{group:'team',version:group.version,rule:{tags:['owner']}});
+  await refuse({wake:{tags:['urgent']}});
+  await grant([selfGrant('guidance'),selfGrant('wake')]);
+  const owner=await api('GET',path);
+  await api('POST',path,{version:owner.version,preferences:{guidance:{...guidance,text:'Owner instructions'}}});
+  await refuse({guidance:null});
+  await refuse({guidance});
+  await stop();await start();
+  assert.deepEqual((await current()).effective_wake.value.tags,['owner']);
+  assert.equal((await current()).guidance.author,0);
+  await refuse({guidance});
+}));
+
+test('owner can change or remove per-agent UTF-8 byte caps independently',async()=>isolated(async({api,project,denied})=>{
+  const config=(await api('GET','/configs/default')).settings;
+  assert.deepEqual(config.preference_limits,{guidance_bytes:2000,compact_bytes:1000});
+  const pref='/agents/1/preferences',route='/projects/'+project.id+'/config';
+  const update=async (text,occasion,valid=true)=>{
+    const payload={version:(await api('GET',pref)).version,preferences:{guidance:{text,occasions:[occasion]}}};
+    return valid?api('POST',pref,payload):denied('POST',pref,payload);
+  };
+  await update('x'.repeat(1001),'compact',false);
+  const limits=async preference_limits=>api('PUT',route,{custom:{...config,preference_limits}});
+  for(const invalid of [null,[],[800,null],{compact_bytes:10485761},{guidance_bytes:0},{compact_bytes:'100'},{guidance_bytes:-1},{unknown:null}]){
+    await denied('PUT',route,{custom:{...config,preference_limits:invalid}});
+  }
+  await limits({guidance_bytes:6,compact_bytes:null});
+  await update('☃☃','wake');
+  await update('☃☃a','wake',false);
+  const older=(await api('GET',pref)).version;
+  await limits({guidance_bytes:null,compact_bytes:7});
+  const revised=await api('GET',pref);
+  assert.deepEqual(revised.preference_limits,{guidance_bytes:null,compact_bytes:7});
+  assert.notEqual(revised.version,older);
+  await update('☃'.repeat(900),'resume');
+  await update('☃☃aa','compact',false);
+  await update('☃☃a','compact');
+  await limits({guidance_bytes:null,compact_bytes:null});
+  await update('x'.repeat(2200),'compact');
+  assert.equal((await api('GET',pref)).guidance.value.text.length,2200);
+}));
+
+test('delegation is independent from use and can be narrowed, traced and revoked across restarts',async()=>isolated(async({api,db,denied,cli,root,start,stop})=>{
+  const grant=selfGrant('guidance'),authority=delegation(grant,2);
+  db(c=>c.exec("UPDATE agents SET state='working'; UPDATE agents SET launched_by=id-1 WHERE id IN (2,3)"));
+  const permissions=id=>api('GET','/agents/'+id+'/permissions');
+  const direct=async(id,grants)=>api('PUT','/agents/'+id+'/permissions',{version:(await permissions(id)).version,grants});
+  const issue=(agent,id,grants)=>api('POST','/agents/'+id+'/permissions/issue',{agent,grants});
+  const invalid=(agent,id,grants)=>denied('POST','/agents/'+id+'/permissions/issue',{agent,grants});
+  const edit=async id=>({agent:id,version:(await api('GET','/agents/'+id+'/preferences?viewer='+id)).version,preferences:{guidance:{text:'Check results',occasions:['wake']}}});
+  await direct(1,[authority]);
+  await denied('POST','/agents/1/preferences',await edit(1));
+  await invalid(1,4,[grant]);
+  await invalid(1,2,[authority]);
+  await invalid(1,2,[grant,selfGrant('wake')]);
+  assert.equal((await permissions(2)).effective?.length||0,0);
+  const file=path.join(root,'synthetic-grants.json');
+  fs.writeFileSync(file,JSON.stringify([delegation(grant)]));
+  const assigned=cli(['--json','permissions','issue','2','--file',file],1);
+  assert.equal(assigned.status,0,assigned.stderr);
+  await invalid(2,3,[delegation(grant)]);
+  const narrowed={...grant,limits:{occasions:['wake']}};
+  await issue(2,3,[narrowed]);
+  const source=(await permissions(3)).delegation.received[0];
+  assert.equal(source.issuer,2);
+  assert.deepEqual(source.grant,narrowed);
+  await api('POST','/agents/3/preferences',await edit(3));
+  await stop();await start();
+  db(c=>c.exec("UPDATE agents SET state='working'"));
+  assert.equal((await permissions(3)).delegation.received[0].id,source.id);
+  const path1='/agents/1/permissions', version=(await permissions(1)).version;
+  await denied('PUT',path1,{version,grants:[]});
+  const preview=await api('POST',path1+'/preview',{version,grants:[]});
+  assert.deepEqual(preview.affected.map(x=>x.recipient).sort(),[2,3]);
+  const keep=[source.id];
+  const reviewed=await api('POST',path1+'/preview',{version,grants:[],keep});
+  await denied('PUT',path1,{version:preview.version,grants:[],keep});
+  await api('PUT',path1,{version:reviewed.version,grants:[],keep});
+  assert.deepEqual((await permissions(3)).grants,[narrowed]);
+  assert.equal((await permissions(2)).effective?.length||0,0);
+  await invalid(2,3,[grant]);
+  await api('POST','/agents/3/preferences',await edit(3));
+}));
+
+test('agent launch grants roll back together, are rechecked on schedule and support reviewed CLI edits',async()=>isolated(async({api,db,denied,cli,root})=>{
+  const caller='/agents/1/permissions', grant=selfGrant('guidance');
+  const current=()=>api('GET',caller);
+  const assign=async grants=>api('PUT',caller,{version:(await current()).version,grants});
+  const count=()=>db(c=>c.prepare('SELECT count(*) n FROM agents').get().n);
+  const expectCli=(args,who)=>{
+    const result=cli(['--json',...args],who);
+    assert.equal(result.status,0,result.stderr);
+    return JSON.parse(result.stdout);
+  };
+  db(c=>c.exec("UPDATE agents SET state='working' WHERE id=1"));
+  const file=path.join(root,'helper.json');
+  fs.writeFileSync(file,JSON.stringify([grant]));
+  const launch=['launch','--task','fixture','--grants-file',file];
+  assert.notEqual(cli(launch,1).status,0);
+  assert.equal(count(),4);
+  await assign([delegation(grant)]);
+  const rejects=async extra=>denied('POST','/agents',{agent:1,task:'fixture',grants:[grant],...extra});
+  await rejects({grants:[grant,selfGrant('wake')]});
+  await rejects({preferences:{guidance:{text:'No such grant',occasions:['wake']}}});
+  assert.equal(count(),4);
+  assert.equal((await current()).delegation.issued.length,0);
+  const rule={recipients:{type:'all'},grants:[delegation(grant)]};
+  for(const operation of ['add','live']){
+    await denied('POST','/permission-rules/preview',{change:{operation,rule}});
+  }
+  await denied('POST','/permission-rules/preview',{change:{operation:'replace',rule:{...rule,grants:[grant]}}});
+  const schedule=()=>expectCli([...launch,'--not-before',String(Math.floor(Date.now()/1000)+3600)],1).schedule;
+  const trigger=async id=>{
+    db(c=>c.prepare('UPDATE scheduled_launches SET due=unixepoch() WHERE id=?').run(id));
+    for(let attempt=0;attempt<80;attempt++){
+      const row=db(c=>c.prepare('SELECT * FROM scheduled_launches WHERE id=?').get(id));
+      if(row.state==='failed')return row; // Actual worker startup fails in the deliberately empty PATH.
+      await new Promise(resolve=>setTimeout(resolve,120));
+    }
+    assert.fail('schedule deadline missed');
+  };
+  const pending=schedule();
+  assert.equal(count(),4);
+  assert.deepEqual((await current()).delegation.issued,[]);
+  await assign([]);
+  assert.equal((await trigger(pending)).assigned,null);
+  assert.equal(count(),4);
+  await assign([delegation(grant)]);
+  const due=schedule();
+  db(c=>c.exec("UPDATE agents SET state='idle' WHERE id=1"));
+  const started=await trigger(due);
+  assert.equal(started.assigned,5,started.reason);
+  const [first]=(await current()).delegation.issued;
+  assert.equal(first.recipient,5);
+  db(c=>c.exec("UPDATE agents SET state='working' WHERE id=1"));
+  const withdraw=['permissions','withdraw',String(first.id)];
+  assert.notEqual(cli(withdraw,2).status,0);
+  assert.deepEqual(expectCli(withdraw,1).withdrawn,[first.id]);
+  assert.equal((await current()).delegation.issued.length,0);
+  assert.notEqual(cli(launch,1).status,0,'fixture cannot start a real provider');
+  assert.equal(count(),6);
+  const [second]=(await current()).delegation.issued;
+  assert.equal(second.recipient,6);
+  const version=(await current()).version;
+  const preview=['permissions','preview','1','--if-version',version,'--keep',String(second.id)];
+  assert.notEqual(cli(preview,1).status,0,'only the owner can preserve grants');
+  const check=expectCli(preview);
+  assert.equal(check.affected[0].kept,true);
+  const revoke=['permissions','revoke','1','--version',check.version,'--keep',String(second.id)];
+  assert.notEqual(cli([...revoke,'--notify']).status,0);
+  assert.deepEqual(expectCli(revoke).grants,[]);
+  assert.deepEqual((await api('GET','/agents/6/permissions')).grants,[grant]);
+}));
+
+test('permission presets only validate, using this project and the prospective recipient',async()=>isolated(async({api,denied,db})=>{
+  const route='/permission-rules/validate';
+  const snapshot=()=>db(c=>['control_grants','permission_delegations','events','notices'].map(table=>c.prepare('SELECT COUNT(*) n FROM '+table).get().n));
+  const before=snapshot();
+  const target={action:'pause',scope:'selected',states:['idle'],agents:[1]};
+  const proposed=[target,delegation(selfGrant('wake'),'unlimited')];
+  const preset=JSON.stringify(proposed);
+  const accepts=async body=>{
+    const {grants}=await api('POST',route,body);
+    assert.deepEqual(grants.find(g=>g.action==='pause'),target);
+    assert.deepEqual(grants.find(g=>g.action==='delegate'),proposed[1]);
+  };
+  await accepts({preset});await accepts({preset,recipient:2});
+  for(const body of [{preset,recipient:1},{preset,recipient:50},{preset:'[{"action":"pause","action":"close","scope":"project","states":["idle"]}]'},{preset:'[{"action":"lock-enable","scope":"selected","locks":["no such lock"]}]'},{preset:'{}'},{preset:'[]',recipient:null}]){
+    await denied('POST',route,body);
+  }
+  assert.deepEqual(snapshot(),before);
+}));

@@ -75,23 +75,69 @@ pub enum ConfigCommand {
 
 #[derive(Subcommand)]
 pub enum PermissionCommand {
-    /// Replace the complete grant list. Read `permissions ID` first for its version.
+    /// Replace direct grants. Review affected delegations first with permissions preview.
     Set {
         #[arg(value_parser = clap::value_parser!(i64).range(1..))]
         id: i64,
-        /// JSON array of {action,scope,states,agents?}; - reads stdin.
+        /// JSON grant array or - for stdin.
         #[arg(long)]
         file: String,
-        #[arg(long)]
-        version: String,
+        #[command(flatten)]
+        edit: PermissionEdit,
     },
-    /// Revoke all grants, rejecting a stale version instead of overwriting a newer edit.
+    /// Remove all direct grants. Affected delegations require a reviewed version.
     Revoke {
         #[arg(value_parser = clap::value_parser!(i64).range(1..))]
         id: i64,
-        #[arg(long)]
-        version: String,
+        #[command(flatten)]
+        edit: PermissionEdit,
     },
+    /// Review a direct grant edit or, without --file, revocation of all direct grants.
+    Preview {
+        #[arg(value_parser = clap::value_parser!(i64).range(1..))]
+        id: i64,
+        #[arg(long)]
+        file: Option<String>,
+        /// Current direct version from permissions ID.
+        #[arg(long)]
+        if_version: String,
+        #[command(flatten)]
+        options: PermissionOptions,
+        #[command(flatten)]
+        record: RecordArgs,
+    },
+    /// Issue grants to one of your own direct helpers under delegation authority.
+    Issue {
+        #[arg(value_parser = clap::value_parser!(i64).range(1..))]
+        id: i64,
+        /// JSON grant array or - for stdin.
+        #[arg(long)]
+        file: String,
+    },
+    /// Withdraw one issued grant and dependent grants as its issuer or the user.
+    Withdraw {
+        #[arg(value_parser = clap::value_parser!(i64).range(1..))]
+        grant_id: i64,
+    },
+}
+
+#[derive(clap::Args)]
+pub struct PermissionOptions {
+    /// Keep affected issued grant IDs as independent direct grants from the user.
+    #[arg(long, value_delimiter = ',', value_parser = clap::value_parser!(i64).range(1..))]
+    keep: Vec<i64>,
+    /// Notify idle recipients of the change.
+    #[arg(long)]
+    notify: bool,
+}
+
+#[derive(clap::Args)]
+pub struct PermissionEdit {
+    /// Version from permissions ID, or from the preview when a branch changes.
+    #[arg(long)]
+    version: String,
+    #[command(flatten)]
+    options: PermissionOptions,
 }
 
 #[derive(Subcommand)]
@@ -346,16 +392,76 @@ pub fn config(cmd: ConfigCommand) {
 }
 
 pub fn permissions(cmd: PermissionCommand) {
-    require_owner();
-    let (id, version, grants) = match cmd {
-        PermissionCommand::Set { id, file, version } => (id, version, grants_file(&file)),
-        PermissionCommand::Revoke { id, version } => (id, version, json!([])),
+    let (id, file, version, options, preview) = match cmd {
+        PermissionCommand::Issue { id, file } => {
+            let issuer = me();
+            emit(post(
+                &format!("/agents/{id}/permissions/issue"),
+                json!({"agent":issuer,"grants":grants_file(&file)}),
+            ));
+            return;
+        }
+        PermissionCommand::Withdraw { grant_id } => {
+            emit(post(
+                &format!("/controls/delegations/{grant_id}/withdraw"),
+                json!({"agent":my_id().unwrap_or(0)}),
+            ));
+            return;
+        }
+        PermissionCommand::Preview {
+            id,
+            file,
+            if_version,
+            options,
+            record,
+        } => (id, file, if_version, options, Some(record)),
+        PermissionCommand::Set { id, file, edit } => {
+            (id, Some(file), edit.version, edit.options, None)
+        }
+        PermissionCommand::Revoke { id, edit } => (id, None, edit.version, edit.options, None),
     };
-    emit(call(
-        "PUT",
-        &format!("/agents/{id}/permissions"),
-        Some(json!({"grants":grants,"version":version})),
-    ));
+    require_owner();
+    let grants = file
+        .as_deref()
+        .map(grants_file)
+        .unwrap_or_else(|| json!([]));
+    let mut body = json!({"grants":grants,"version":version});
+    if options.notify {
+        body["notify"] = json!(true);
+    }
+    if !options.keep.is_empty() {
+        body["keep"] = json!(options.keep);
+    }
+    let path = format!("/agents/{id}/permissions");
+    if let Some(record) = preview {
+        let result = post(&format!("{path}/preview?{}", record.query()), body);
+        let mut command = format!(
+            "acom permissions preview {id} --if-version {}",
+            shell_word(&version)
+        );
+        if let Some(file) = file {
+            command += &format!(" --file {}", shell_word(&file));
+        }
+        if options.notify {
+            command += " --notify";
+        }
+        if !options.keep.is_empty() {
+            command += &format!(
+                " --keep {}",
+                options
+                    .keep
+                    .iter()
+                    .map(i64::to_string)
+                    .collect::<Vec<_>>()
+                    .join(",")
+            );
+        }
+        if !record_output(&result, &record, &command) {
+            emit(result);
+        }
+    } else {
+        emit(call("PUT", &path, Some(body)));
+    }
 }
 
 pub fn global(cmd: GlobalCommand) {
