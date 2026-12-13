@@ -1,5 +1,6 @@
 // Starting turns, following their output, and stopping them.
 
+mod input;
 use crate::activity;
 use crate::app::{App, Fail, Proc, R, St};
 use crate::harness::{self, Event, Launch};
@@ -389,7 +390,14 @@ fn flush_capture(app: &App, id: i64) {
     }
 }
 
-fn stdout_line(app: &Arc<App>, id: i64, harness: &str, model: &str, bytes: impl AsRef<[u8]>) {
+fn stdout_line(
+    app: &Arc<App>,
+    id: i64,
+    harness: &str,
+    model: &str,
+    bytes: impl AsRef<[u8]>,
+    tracker: Option<&mut input::Tracker>,
+) {
     let bytes = bytes.as_ref();
     let at = crate::app::now();
     let source = if harness == "claude" {
@@ -405,11 +413,14 @@ fn stdout_line(app: &Arc<App>, id: i64, harness: &str, model: &str, bytes: impl 
     {
         app.report_agent_error(id, format_args!("couldn't record output time: {}", error.1));
     }
-    let Ok(line) = std::str::from_utf8(line) else {
+    let Ok(value) = serde_json::from_slice(line) else {
         return;
     };
-    for event in harness::parse_line(harness, line) {
+    for event in harness::parse_event(harness, &value) {
         apply(app, id, harness, model, event);
+    }
+    if let Some(output) = tracker {
+        output.observe(&value);
     }
 }
 
@@ -419,6 +430,7 @@ pub(crate) struct PreparedTurn {
     notifications: Vec<crate::app::NotificationRange>,
     child: Option<Child>,
     input: Option<String>,
+    stream: bool,
     harness: String,
     model: String,
     effort: String,
@@ -667,6 +679,7 @@ pub(crate) fn prepare_turn(
         return Err(e);
     }
     Ok(PreparedTurn {
+        stream: a.harness == "claude" && harness::stream_input(&flags),
         notifications,
         child: Some(child),
         input,
@@ -712,54 +725,26 @@ pub(crate) fn activate_turn(app: &Arc<App>, st: &mut St, id: i64, mut turn: Prep
         crate::app::now(),
     );
     let exited = Arc::new(AtomicBool::new(false));
-    let writer = if let (Some(text), Some(mut stdin)) = (turn.input.take(), child.stdin.take()) {
-        let app = app.clone();
-        let notifications = std::mem::take(&mut turn.notifications);
-        let exited = exited.clone();
-        Some(thread::spawn(move || {
-            // An inherited pipe in a surviving tool must not hold up turn exit.
-            use std::os::fd::AsRawFd;
-            let sent = (|| -> std::io::Result<()> {
-                if unsafe { libc::fcntl(stdin.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) } < 0 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                let mut pending = text.as_bytes();
-                while !pending.is_empty() {
-                    match stdin.write(pending) {
-                        Ok(0) => return Err(std::io::ErrorKind::WriteZero.into()),
-                        Ok(n) => pending = &pending[n..],
-                        Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                        Err(e)
-                            if e.kind() == std::io::ErrorKind::WouldBlock
-                                && !exited.load(Ordering::Acquire) =>
-                        {
-                            thread::sleep(Duration::from_millis(5))
-                        }
-                        Err(e) => return Err(e),
-                    }
-                }
-                Ok(())
-            })()
-            .is_ok();
-            record_input(
-                &app,
-                id,
-                "Turn prompt",
-                if sent { "written" } else { "failed" },
-                &text,
-            );
-            drop(stdin);
-            if let Err(error) = app.finish_notifications(id, &notifications, sent) {
-                app.report_agent_error(
-                    id,
-                    format_args!("record prompt notification receipts: {}", error.1),
-                );
-            }
-            sent
-        }))
+    let (mut tracker, stream) = if turn.stream {
+        let (output, input) = input::track();
+        (Some(output), Some(input))
     } else {
-        None
+        (None, None)
     };
+    let writer = turn
+        .input
+        .take()
+        .zip(child.stdin.take())
+        .map(|(text, stdin)| {
+            let app = app.clone();
+            let input = input::Input {
+                stdin,
+                stream,
+                exited: exited.clone(),
+            };
+            let notifications = std::mem::take(&mut turn.notifications);
+            thread::spawn(move || input.deliver(&app, id, text, notifications))
+        });
     let app = app.clone();
     thread::spawn(move || {
         let done = Arc::new(AtomicBool::new(false));
@@ -793,7 +778,7 @@ pub(crate) fn activate_turn(app: &Arc<App>, st: &mut St, id: i64, mut turn: Prep
                     Ok(0) => break,
                     Ok(_) => {
                         let _events = events.lock().unwrap_or_else(|e| e.into_inner());
-                        stdout_line(&app, id, &harness, &model, &line);
+                        stdout_line(&app, id, &harness, &model, &line, tracker.as_mut());
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
                     Err(e) => {
@@ -806,6 +791,7 @@ pub(crate) fn activate_turn(app: &Arc<App>, st: &mut St, id: i64, mut turn: Prep
                 }
             }
         }
+        drop(tracker);
         let (ok, ended_at) = waiter.join().unwrap_or_else(|_| (false, crate::app::now()));
         let exit_error = (!ok)
             .then(|| last_line(&log_path(&app, id, "err"), err_from))
@@ -1138,6 +1124,7 @@ mod tests {
             "codex",
             "test",
             r#"{"type":"error","message":"captured failure"}"#,
+            None,
         );
         stdout_line(
             &app,
@@ -1145,6 +1132,7 @@ mod tests {
             "codex",
             "test",
             r#"{"type":"future.feature","text":"raw only"}"#,
+            None,
         );
         flush_capture(&app, 1);
         let path = activity::path(&app.home, 1);

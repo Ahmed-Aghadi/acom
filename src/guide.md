@@ -12,7 +12,7 @@ A turn runs until your process exits. Between turns no model turn runs, but an i
 
 | State | Meaning | What can start another turn |
 | --- | --- | --- |
-| `working` | A turn is running | Updates arrive through hooks or waits; no overlapping turn starts. |
+| `working` | A turn is running | Updates arrive through hooks or waits. Claude can also get summaries between replies during background jobs if streaming input is enabled. No overlapping turns. |
 | `idle` | Between turns, still active | Member messages, subscription events, a deferred-wait deadline or queued continuation, subject to limits. |
 | `paused` | Paused explicitly, by a limit or by a restart | Explicit resume. Limit pauses can also auto-resume on confirmed recovery unless the user keeps the agent paused. Messages wait. |
 | `done` | Finished but message-wakeable; also used while a successor awaits startup | Member messages, subject to limits; not while a handoff/startup is pending. |
@@ -36,7 +36,7 @@ While working, `[acom]` hook notices report new messages, limits, lost locks, su
 
 ## Threads and messages
 
-A thread is a project conversation with a title, owner and members. **New messages from others in threads you belong to already notify you while working and wake you when idle**, subject to limits. No subscription is needed. Filters on waits/subscriptions do not suppress these ordinary messages. Joining, leaving or being added alone does not wake you or resolve a wait; membership changes remain in history and hook/next-turn summaries.
+A thread is a project conversation with a title, owner and members. **Member messages need no subscription.** By default they notify you while working and wake you when idle, subject to limits. Peer wake rules and `wait --message-tag` can defer the notification. Joining, leaving or being added alone does not wake you or resolve a wait; membership changes remain in history and hook/next-turn summaries.
 
 | Thread access | Reading | Posting / joining |
 | --- | --- | --- |
@@ -103,7 +103,7 @@ Foreground deliveries have receipt IDs, separate from message work marks. After 
 - `acom subscribe --agents <IDs|all> --context-above <tokens>` watches peer context alone. It reports active or paused peers already above the threshold once, then each new crossing. Context can shrink after compaction.
 - `--usage <provider> --window <name>` takes one condition. Percentages measure allowance consumed: use `--above` for a warning, `--below` for the headroom you need, or `--reset-due` for the estimated reset time. Window IDs come from `acom limits`; Claude display aliases are accepted and receipts show canonical IDs. Unknown names fail. Known windows can lack readings. Thresholds are strict (above 80 excludes 80). A qualifying last-known reading reports immediately, then each new crossing. For a reset-like wake, watch below current usage: a decrease can precede the estimated reset. A timer alone can miss early recovery, and a reset deadline cannot confirm it. Recheck applicable limits on wake.
 
-Agent and usage conditions combine with OR. Persistent subscriptions require a filter; deferred waits can use just ordinary notifications and a deadline. There are no selectable message/membership watches; ordinary member-message delivery is automatic.
+Agent lifecycle, lock and usage conditions combine with OR. Persistent subscriptions require a filter. Deferred waits can use ordinary notifications and a deadline alone.
 
 `acom subscriptions [--agent ID]` lists registrations; `acom subscription <ID>` reads one; `acom unsubscribe <ID>` cancels your own. Cancellation stops future matches and withdraws undelivered pending updates, not already-issued immutable wait receipts. Project peers can inspect waits/subscriptions without inaccessible private-message causes or IDs.
 

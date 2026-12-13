@@ -4483,6 +4483,32 @@ impl App {
         Ok(self.hook_delivery(id)?.0)
     }
 
+    pub(crate) fn background_updates(
+        &self,
+        id: i64,
+    ) -> R<Option<(String, Vec<NotificationRange>)>> {
+        let mut st = self.lock();
+        if st.shutting_down
+            || st.procs.get(&id).is_none_or(|p| p.stopping)
+            || st.waiting_updates.contains_key(&id)
+            || st.pending_delivery(id)?.is_some()
+        {
+            return Ok(None);
+        }
+        let a = st.agent(id)?;
+        if a.state != "working"
+            || a.done_req
+            || Self::has_handoff(&st, id)?
+            || !st.has_pending_messages(id)?
+        {
+            return Ok(None);
+        }
+        st.atomic(|st| {
+            let batch = st.coordination_updates(id)?;
+            Ok((!batch.0.is_empty()).then_some(batch))
+        })
+    }
+
     pub fn hook_delivery(&self, id: i64) -> R<(String, Vec<NotificationRange>)> {
         let mut st = self.lock();
         if st.shutting_down

@@ -63,6 +63,8 @@ impl Counts {
 #[serde(deny_unknown_fields)]
 struct Turn {
     baseline: Counts,
+    earlier_replies: Counts,
+    earlier_partial: bool,
     messages: BTreeMap<String, Counts>,
     active_message: Option<String>,
     usage: Counts,
@@ -154,6 +156,22 @@ impl Ledger {
             }
         }
         self.last_total = self.fields[4].last_known.clone();
+    }
+
+    // Claude emits a new init and an independent result for each reply,
+    // including a reply triggered by completion of a background task.
+    fn next_reply(&mut self) -> bool {
+        let Some(turn) = self.turn.as_mut().filter(|turn| turn.finalized) else {
+            return false;
+        };
+        let earlier_replies = turn.earlier_replies.add(&turn.usage);
+        let earlier_partial = turn.earlier_partial || !turn.complete;
+        *turn = Turn {
+            earlier_replies,
+            earlier_partial,
+            ..Turn::default()
+        };
+        true
     }
 
     fn session(&mut self, session: Option<&str>) {
@@ -315,8 +333,8 @@ impl Ledger {
             if !turn.complete {
                 turn.restore_message_observations();
             }
-            self.previous = self.previous.add(&turn.usage);
-            self.previous_partial |= !turn.complete;
+            self.previous = self.previous.add(&turn.earlier_replies).add(&turn.usage);
+            self.previous_partial |= !turn.complete || turn.earlier_partial;
         }
         self.reconcile_fields(harness, &before, &quality, [false; 5], now());
     }
@@ -328,6 +346,11 @@ impl Ledger {
             self.turn.as_ref().map_or(&EMPTY, |turn| &turn.usage)
         };
         let mut counts = self.previous.add(current);
+        if harness == "claude"
+            && let Some(turn) = &self.turn
+        {
+            counts = counts.add(&turn.earlier_replies);
+        }
         if current.any() {
             for (value, current) in counts.values.iter_mut().zip(current.values) {
                 if current.is_none() {
@@ -347,7 +370,7 @@ impl Ledger {
         }
         if let Some(turn) = &self.turn {
             if turn.finalized {
-                if turn.complete && !self.previous_partial {
+                if turn.complete && !turn.earlier_partial && !self.previous_partial {
                     "final"
                 } else {
                     "partial"
@@ -555,14 +578,15 @@ pub(super) fn finish(st: &St, id: i64) -> R<()> {
         let delta = |new: Option<u64>, before: Option<u64>| -> Option<i64> {
             i64::try_from(i128::from(new?) - i128::from(before.unwrap_or(0))).ok()
         };
+        let usage = turn.earlier_replies.add(&turn.usage);
         let values = std::array::from_fn(|i| {
             if i == 4 {
-                delta(turn.usage.total, turn.baseline.total)
+                delta(usage.total, turn.baseline.total)
             } else {
-                delta(turn.usage.values[i], turn.baseline.values[i])
+                delta(usage.values[i], turn.baseline.values[i])
             }
         });
-        cost::finish(st, id, values, turn.complete)?;
+        cost::finish(st, id, values, turn.complete && !turn.earlier_partial)?;
     }
     ledger.finish(&harness);
     save(st, id, &ledger)?;
@@ -573,6 +597,8 @@ pub(super) fn session(st: &St, id: i64, session: &str) -> R<()> {
     let (mut ledger, harness) = load(st, id)?;
     if harness == "codex" {
         ledger.session(Some(session));
+        save(st, id, &ledger)?;
+    } else if ledger.next_reply() {
         save(st, id, &ledger)?;
     }
     Ok(())
@@ -824,6 +850,25 @@ mod tests {
         ledger.finish("claude");
         assert_eq!(ledger.counts("claude").total, Some(71));
         assert_eq!(ledger.state("claude", false), "final");
+    }
+
+    #[test]
+    fn separate_claude_replies_add_once_within_one_turn() {
+        let mut ledger = Ledger::default();
+        ledger.begin("claude", None);
+        for n in [16, 8, 8] {
+            ledger.next_reply();
+            assert!(!ledger.next_reply());
+            for _ in 0..2 {
+                ledger.observe(sample(
+                    TokenSource::ClaudeResult { trusted: true },
+                    [Some(n), Some(0), Some(0), Some(n)],
+                ));
+            }
+        }
+        assert_eq!(ledger.counts("claude").total, Some(64));
+        ledger.finish("claude");
+        assert_eq!(ledger.counts("claude").total, Some(64));
     }
 
     #[test]

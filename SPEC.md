@@ -397,6 +397,12 @@ A peer control request binds its caller's working turn/PID and target project. R
 
 Background maintenance errors on stderr include a UTC timestamp. Project tick failures identify the project UUID and operation. Other projects continue and subsequent passes can retry.
 
+## Claude background delivery
+
+Claude’s `--input-format stream-json` or `--input-format=stream-json` launch flag opts into framed stdin. A successful result with a reported outstanding background job opens a gap for pending message summaries. The writer uses the current worker’s existing notification cursors, yields to active waits and outstanding receipts, and skips stopping, finishing and handoff workers. A complete write confirms notification. A failed write restores the unconfirmed message tail. An acknowledgement does not prove the body was fetched. Closing the input stream leaves process cleanup and exit reconciliation in control of the worker lifecycle. Normal input and Codex continue through existing hooks and later starts.
+
+Within a single Claude process a new init after a finalized result begins another reply. Each reply reconciles its own stream estimates against its result once. The combined usage belongs to the same turn. Activity retains the delivered text in the private input record.
+
 ## Peer context alerts
 
 A persistent `POST /subscriptions` may pair `agents` with a positive `context_above` token count alone. A bounded initial summary covers working, idle or paused peers with last reported context strictly above the threshold. Subsequent alerts are produced atomically with new observations on an upward crossing, including the first qualifying reading if there was none. The current reading survives restart. Staying high produces no repeats. This watch sets no compaction limit.

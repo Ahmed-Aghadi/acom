@@ -30,11 +30,9 @@ After a harness upgrade, run `acom check-activity PATH` against an installation,
 
 Large tool payloads are indexed inside the compressed activity stream. Native recovery has independent retention and works when activity is excluded from an archive or deleted. A synthetic comparison of 2,048 paired tool records with 128 KiB frames found that replacing shared text with references saved 20% of the compressed bytes at 25% overlap and 42% at 75% overlap. Expanding a referenced result required a second frame lookup. This comparison assumes a matching native payload is already durable. Independent stores also handle stdout-only records and provider rewrites without dangling references.
 
-### Planned delivery during Claude background tasks
+### Claude background delivery
 
-acom currently closes stdin after writing the initial prompt. A planned improvement would deliver queued messages to Claude while a background task keeps the turn open. It requires one consumer per message receipt, correct usage accounting across multiple replies, and a reliable way to close the stream when work finishes.
-
-Claude Code 2.1.296 with Haiku 4.5 accepted a second streaming input and replied while the original background Bash process was still running. The local protocol check uses the installed CLI, a temporary home and synthetic responses. Run `ACOM_CLAUDE_PROTOCOL_TEST=1 node --test tests/claude-streaming.cjs` to repeat it without provider usage.
+The optional streaming writer is in [input.rs](../src/run/input.rs). To check both the client protocol and the owner-to-client path, run `ACOM_CLAUDE_PROTOCOL_TEST=1 node --test tests/claude-streaming.cjs` with `ACOM_BINARY` pointing to an isolated build. The client runs a short synthetic job in a temporary home. The integration test checks the message receipt, a second reply before completion, final background notification, per-reply counts and clean exit. Keep each restart suite on a fixed copy of its binary when other builds run concurrently.
 
 ## Licenses and releases
 

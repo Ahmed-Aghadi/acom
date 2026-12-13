@@ -5,7 +5,7 @@ The [SPEC build notes](../SPEC.md#build-notes) define what acom promises. A prov
 | Behavior | Claude Code | Codex CLI | Check |
 |---|---|---|---|
 | Launch and continuation | Headless print mode, explicit session ID, resume the started session | Headless exec, capture thread ID, resume the started session | Observe the actual model and effort where available, tool use, saved context and same session. A missing session must produce a visible failure. |
-| Updates during a turn | PostToolUse context | PostToolUse context | A tool notice can announce a message. Fetching the body and marking work handled are separate. End-to-end receipt tests must cover failed writes and redelivery. |
+| Updates during a turn | PostToolUse context, optional streaming summaries between replies during a background job | PostToolUse context | A tool notice can announce a message. Fetching the body and marking work handled are separate. End-to-end receipt tests must cover failed writes and redelivery. |
 | Manual and automatic compaction | SessionStart with source `compact` | SessionStart with source `compact` | Put a fresh marker in hook output. Check it occurs once in the first request after the summary, including during a running turn. It must be absent from the original and summary requests. |
 | Task and process lifetime | An assistant response may precede background-task completion | Item events and turn results can precede process cleanup | Use provider terminal events, exit status and owned process cleanup. Claude accepting a second streaming input does not establish delivery by acom during a background job. |
 | Usage and failures | Invocation usage, message-ID deduplication, subscription stop signals | Session-cumulative usage, recoverable diagnostics, terminal failure and native error codes | Reconcile stdout and native events. Test missing usage, repeated reports, transport failure, quota pause, recovery and model mismatch. |
@@ -18,6 +18,7 @@ Fixtures test acom deterministically. A CLI with a loopback model tests the inst
 ```sh
 cargo build
 ACOM_COMPACTION_PROTOCOL_TEST=1 node --test tests/compaction.cjs
+ACOM_CLAUDE_PROTOCOL_TEST=1 node --test tests/claude-streaming.cjs
 ```
 
 The four compaction probes run in temporary homes using synthetic responses. The server examines outgoing model requests, and the hook process runs the built acom binary. Both automatic tests continue after a harmless tool call. Manual Claude uses headless stream input. Manual Codex uses app-server's compact operation because exec has no manual compact command. The [Codex hook reference](https://learn.chatgpt.com/docs/hooks#sessionstart) and [Claude hook reference](https://code.claude.com/docs/en/hooks#sessionstart) describe this event.
@@ -29,6 +30,17 @@ The [live test instructions](development.md#real-provider-tests) require separat
 Record the UTC start and finish, acom commit and dirty state, scenario or script revision, evidence type, CLI and version, requested and observed model/effort, attempts and outcome. Use null for unavailable observations. Keep failed attempts, quota/permission blocks and timeouts distinguishable from passes. To collect successive automated runs, set `ACOM_PROVIDER_RESULTS` to a private JSONL file. Without it, each running test worker prints the temporary record location. The catalog test keeps its more detailed per-model `results.json`. Review a sanitized summary before publishing anything.
 
 ### Recorded checks
+
+On 13 December 2026 UTC, using synthetic loopback replies on the working tree based on `289ccd3`, each of these checks passed once. The direct client checks cover two types of compaction per provider and a Claude background job. No live model usage was measured.
+
+| UTC | Client | Observed model and effort | Evidence |
+| --- | --- | --- | --- |
+| 13:12:06.396–06.615 | Claude Code 2.1.346 | Sonnet 4.6 high | Two replies before a background job ended |
+| 13:12:06.400–06.839 | Claude Code 2.1.346 | Sonnet 4.6 high | Automatic and manual compaction each delivered guidance once |
+| 13:12:06.848–07.731 | Codex 0.177.3 | gpt-6-sol medium | Both compaction checks passed. Two stdin fragments reached exec in one prompt after EOF |
+| 13:12:06.626–14.019 | Claude Code 2.1.346 via acom | Sonnet 4.6 low | One background message summary, one notification without a fetch, three replies totaling 32 input and 32 output tokens in one completed turn |
+
+Only the last check explicitly requested an effort. Codex exec still uses post-tool delivery and later turns.
 
 On 2026-12-12 UTC, installed clients used synthetic loopback replies based on `tests/compaction.cjs` at `f08d26c` during catalog development. Each row starts a fresh session and resumes it for each remaining effort. All 20 turns completed with the requested model ID. These checks do not verify account access.
 

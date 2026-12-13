@@ -101,6 +101,8 @@ Initial grants are optional and saved before the agent starts. [Project permissi
 
 Agents can monitor peer context with `acom subscribe --agents all --context-above 100000`. This reports current matches once and subsequent upward crossings. The threshold is independent of project compaction settings.
 
+For Claude background jobs, add `--input-format stream-json` to Claude’s extra launch flags to receive pending message summaries between replies in the same process. This is opt-in. Foreground tools still need to finish or check for updates.
+
 ## Scheduled launches
 
 In **Launch**, choose a local start time or the next confirmed reset for one provider window. Open **Scheduled launches** there to inspect or cancel requests. On the CLI use `launch --not-before UNIX_SECONDS` or `launch --at-reset WINDOW`, then `acom launches` and `acom cancel-launch ID`. A request reserves no capacity. A hold, stale usage or an active limit can delay the start.

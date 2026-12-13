@@ -137,7 +137,12 @@ async function exercise(t, provider, manual, record) {
   child.stderr.on('data',chunk=>{stderr=(stderr+chunk).slice(-1500);});
   try {
     let replies=0;
-    if(!manual) child.stdin.end('Synthetic compaction probe.');
+    if(!manual && provider==='codex'){
+      child.stdin.write('Synthetic compaction probe.\n');
+      await new Promise(resolve=>setTimeout(resolve,350));
+      assert.equal(requests.length,0);
+      child.stdin.end('Second input fragment.');
+    }else if(!manual) child.stdin.end('Synthetic compaction probe.');
     else if(provider==='claude') {
       const input=content=>child.stdin.write(JSON.stringify({type:'user',message:{role:'user',content}})+'\n');
       input('Synthetic compaction probe.');
@@ -187,6 +192,10 @@ async function exercise(t, provider, manual, record) {
     const [code]=await exited;
     assert.equal(code,0,stderr);
     if(errors.length) throw errors[0];
+    if(!manual && provider==='codex'){
+      assert.ok(requests[0].includes('Synthetic compaction probe.\\nSecond input fragment.'),'exec stdin became one prompt');
+      record.stdin_fragments_in_first_request=2;
+    }
     assert.equal(hookRequests.length,1,'one compaction hook');
     const [continuation]=hookRequests;
     assert.ok(continuation>=2 && continuation<requests.length,'hook follows summary and precedes continuation');

@@ -191,9 +191,13 @@ pub fn parse_line(harness: &str, line: &str) -> Vec<Event> {
     let Ok(v) = serde_json::from_str::<Value>(line) else {
         return vec![];
     };
+    parse_event(harness, &v)
+}
+
+pub fn parse_event(harness: &str, v: &Value) -> Vec<Event> {
     match harness {
-        "claude" => claude_events(&v),
-        _ => codex_events(&v),
+        "claude" => claude_events(v),
+        _ => codex_events(v),
     }
 }
 
@@ -354,6 +358,13 @@ pub fn claude_catalog() -> Vec<Model> {
         },
     })
     .collect()
+}
+
+pub fn stream_input(flags: &[String]) -> bool {
+    flags.iter().any(|s| s == "--input-format=stream-json")
+        || flags
+            .windows(2)
+            .any(|pair| pair == ["--input-format", "stream-json"])
 }
 
 fn claude_command(l: &Launch) -> (Command, Option<String>) {
