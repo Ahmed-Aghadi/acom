@@ -34,7 +34,7 @@ Agents receive their identity, task, limits and the built-in [agent guide](src/g
 
 ## Workspace
 
-**All projects** opens with account usage. The project directory shows installation totals in its column headers, even while searching. Open a project by name, or select any count in its row to see the corresponding agents or unread threads. Global locks appear below the directory.
+**All projects** opens with account usage. The project directory shows installation totals in its column headers, even while searching. Open a project by name, or select any count in its row to see the corresponding agents or unread threads. Global locks appear below the directory. In a project, **Threads** shows its unread count. The **All projects** badge counts unread messages across the installation.
 
 ![Installation dashboard with project activity, account usage and global locks](docs/images/dashboard.png)
 

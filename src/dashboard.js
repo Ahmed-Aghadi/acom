@@ -37,6 +37,12 @@ window.createProjectDashboard = function ({api, onStatus}) {
     row.setAttribute('role', 'row');
     const cell = child(row, 'td');
     cell.setAttribute('role', 'cell');
+    const symbol = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    symbol.setAttribute('class', 'project-symbol');
+    symbol.setAttribute('aria-hidden', 'true');
+    symbol.setAttribute('viewBox', '0 0 24 24');
+    symbol.innerHTML = '<path d="M2 6a2 2 0 0 1 2-2h6l3 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2z"/><path d="M2 10h20"/>';
+    cell.append(symbol);
     const name = child(cell, 'a', 'dashboard-name');
     name.href = '/?project=' + encodeURIComponent(project.id);
     const hold = child(cell, 'span', 'dashboard-hold');
@@ -76,6 +82,7 @@ window.createProjectDashboard = function ({api, onStatus}) {
         const value = count?.toLocaleString();
         write(mobileLabel, units);
         write(number, value ?? '—');
+        link.classList.toggle('quiet', !count);
         const subject = key === 'agents' ? 'all agents' : key === 'unread' ? 'unread messages' : label + ' agents';
         const description = `View ${subject} in ${projectName} (${value ?? 'count unavailable'})`;
         if (link.getAttribute('aria-label') !== description) link.setAttribute('aria-label', description);
@@ -83,6 +90,7 @@ window.createProjectDashboard = function ({api, onStatus}) {
       if (item.row !== position) body.insertBefore(item.row, position);
       position = item.row.nextElementSibling;
     }
+    write(find('#dashboard-matches'), search.value.trim() ? totals(page.total, 'matching project') : '');
     empty.hidden = page.items.length > 0;
     write(empty, page.total_projects ? 'No matching projects.' : 'No projects yet.');
     const {offset} = pages.at(-1);

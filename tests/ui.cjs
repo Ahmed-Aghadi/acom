@@ -3169,6 +3169,8 @@ test('unread badges span projects, exclude own and agent-only messages, and pers
   ];
   await reloadPage(page);
   await page.waitForFunction(() => document.querySelector('#unread-total').textContent === '2 unread');
+  assert.equal(await page.locator('#all-projects-link #unread-total').textContent(),'2 unread');
+  assert.equal(await page.locator('[data-page=threads] #project-unread').textContent(),'1 unread');
   await page.setViewportSize({width:375,height:800});
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
   assert.match(await page.title(), /^\(2\)/);
@@ -3180,6 +3182,7 @@ test('unread badges span projects, exclude own and agent-only messages, and pers
   assert.equal(await page.locator('.thread-row').count(), 1);
   await page.locator('[data-thread="1"]').click();
   await page.waitForFunction(() => document.querySelector('#unread-total').textContent === '1 unread');
+  assert.equal(await page.locator('#project-unread').isHidden(),true);
   assert.equal(data.reads[1], 2);
   assert.equal(await page.locator('.thread-row').count(), 0);
   await reloadPage(page);

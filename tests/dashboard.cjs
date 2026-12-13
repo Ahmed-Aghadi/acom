@@ -97,6 +97,9 @@ test('dashboard keeps a stable visible page as counts, queries and layouts chang
   await page.waitForFunction(() => document.querySelectorAll('#dashboard-rows tr').length === 1);
   await page.evaluate(() => window.release());
   assert.equal(await rows.first().locator('.dashboard-name').textContent(), 'Project 30');
+  assert.equal(await page.locator('#dashboard-matches').textContent(), '1 matching project');
+  assert.equal(await rows.first().locator('[data-metric="agents"] a.quiet').count(), 0);
+  assert.equal(await rows.first().locator('[data-metric="crashed"] a.quiet').count(), 1);
   assert.deepEqual(await totals(), ['30','33','0','30','0','0','0']);
   for (const width of [320,390,768,1024,1440]) {
     await page.setViewportSize({width,height:800});
