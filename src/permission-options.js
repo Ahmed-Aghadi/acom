@@ -26,7 +26,7 @@
   const preferenceActions = ['initial-guidance', 'initial-wake', 'edit-guidance', 'edit-wake'];
   const occasions = { launch: 'Launch', wake: 'Wake', resume: 'Resume', compact: 'After compaction' };
   const wakeFields = { senders: 'Senders', threads: 'Threads', tags: 'Tags', untagged: 'Untagged messages' };
-  const scopes = { launched: 'Direct helpers', project: 'All project agents', selected: 'Selected agents' };
+  const scopes = { self: 'Self', launched: 'Direct helpers', project: 'All project agents', selected: 'Selected agents' };
   const bytes = new TextEncoder();
   const clone = value => structuredClone(value);
   const isSelf = action => action.startsWith('self-');
@@ -262,7 +262,10 @@
       if (event.key === 'Enter' && event.target.matches('input[type=text]') && !event.isComposing) event.preventDefault();
     });
 
-    const notify = () => onChange?.();
+    const notify = () => {
+      if (draft.view === view) view.refreshDelegation?.();
+      onChange?.();
+    };
     const redraw = key => {
       render(root, draft, { onChange, readOnly, bulk, project, plain, onPlainChange });
       if (key) {
@@ -632,20 +635,48 @@
         delegation.append(rowCard(row, giveDirect, 'delegation-pick'));
       }
       if (!readOnly) {
-        const choices = new Map();
-        const copyable = draft.rows.filter(row => row.enabled && row.depth === null).flatMap(row => {
-          try { return [grantValue(row)]; } catch (_) { return []; }
-        });
-        for (const grant of [...plainGrants, ...copyable]) {
-          choices.set(JSON.stringify(grant), { label: 'Selected permission · ' + describe(grant), grant });
-        }
-        for (const [action, title] of Object.entries(actions)) {
-          choices.set(action, { label: title + ' · New authority', grant: defaultGrant(action) });
-        }
-        addPick(delegation, 'delegation', 'Permission to delegate', 'Allow delegation', choices, choice => {
-          delete draft.picks.delegation;
-          addRow(choice.grant, 1);
-        });
+        const picker = element('div');
+        delegation.append(picker);
+        // Rebuild only the chooser on a field edit. Its choices are snapshots,
+        // so an old template or a broader limit must never be copied silently.
+        view.refreshDelegation = () => {
+          const choices = new Map();
+          const selected = new Map(plainGrants.map(grant => [grantKey(grant), grant]));
+          const covered = new Set();
+          let complete = true;
+          for (const row of draft.rows.filter(row => row.enabled)) {
+            try {
+              const grant = grantValue(row);
+              if (row.depth === null) selected.set(grantKey(grant), grant);
+              else covered.add(grantKey(grant));
+            } catch (_) { complete = false; }
+          }
+          const missing = [...selected].filter(([key]) => !covered.has(key)).map(([, grant]) => grant);
+          if (complete && missing.length > 1 && selected.size + covered.size + missing.length <= 64) {
+            const prefix = (missing.length === selected.size ? 'All ' : 'Remaining ') + missing.length + ' selected permissions · ';
+            for (const depth of [1, 'unlimited']) {
+              choices.set(JSON.stringify([depth, missing]), {
+                label: prefix + (depth === 1 ? 'Direct helpers only' : 'Unlimited levels'),
+                grants: missing, depth,
+              });
+            }
+          }
+          for (const grant of selected.values()) {
+            choices.set(JSON.stringify(grant), { label: 'Selected permission · ' + describe(grant), grant });
+          }
+          for (const [action, title] of Object.entries(actions)) {
+            choices.set(action, { label: title + ' · New authority', grant: defaultGrant(action) });
+          }
+          picker.replaceChildren();
+          addPick(picker, 'delegation', 'Permission to delegate', 'Allow delegation', choices, choice => {
+            delete draft.picks.delegation;
+            if (!choice.grants) return addRow(choice.grant, 1);
+            const rows = choice.grants.map(grant => makeRow(draft, grant, choice.depth));
+            draft.rows.push(...rows);
+            redraw(rows[0].key);
+          });
+        };
+        view.refreshDelegation();
       }
       advanced.append(delegation);
     }

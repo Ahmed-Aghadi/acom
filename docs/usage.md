@@ -37,6 +37,8 @@ Settings files contain the complete settings object, not a config record or a pa
 
 The owner can assign grants in **Launch → Delegated controls** or edit a worker's direct grants in **Agent Details → Configuration → Delegated controls**. Choose actions, scopes and eligible target states. A row checkbox selects all eligible states for that action. For project lock enable and disable permissions, choose individual names or project scope for current and future locks. Only the owner can enable or disable global locks.
 
+To delegate several actions at once, first select the permissions the agent can use. In **Advanced permissions → Permission to delegate**, choose the selected permissions for one level or unlimited levels and press **Allow delegation**. The new authorities start with the same limits. You can edit them separately before saving. Existing authorities stay unchanged.
+
 Under **Permission presets**, use **Download preset** to save a grant selection as a `.json` file. Choose your own filename and use **Load preset** to reuse it. The file is a grant array accepted by `--grants-file`. Loading it validates the selections for the current project and fills the draft. Launch or apply the draft to grant the permissions.
 
 The following `lead-grants.json` lets an agent grant its direct helpers permission to edit their own wake tags. It also lets the agent pass a narrower depth of issuing authority to another lead. Add a separate `self-wake` grant if the first agent also needs to edit its own wake rule.

@@ -313,3 +313,23 @@ test('widget fits narrow and wide dialogs in both themes', async () => {
     }
   }
 });
+
+test('one explicit choice delegates selected permissions together, with their latest limits', async () => {
+  const restricted = {...ownGuidance,limits:{max_bytes:700}};
+  await fixture(async page=>{
+    const root=widget(page), picker=root.getByLabel('Permission to delegate');
+    const guidance=card(page,/Edit its own guidance/);
+    await guidance.locator('summary').click();
+    await guidance.getByLabel('Maximum UTF-8 bytes').fill('320');
+    assert.match(await picker.innerText(),/320 bytes/);
+    assert.doesNotMatch(await picker.innerText(),/700 bytes/);
+    const option=picker.locator('option').filter({hasText:'All 3 selected permissions · Unlimited levels'});
+    await picker.selectOption(await option.getAttribute('value'));
+    assert.equal((await snapshot(page)).length,1,'the picker alone cannot grant access');
+    await root.getByRole('button',{name:'Allow delegation',exact:true}).click();
+    const current={...restricted,limits:{max_bytes:320}};
+    assert.deepEqual(await snapshot(page),[current,...[initialGuidance,selectedLock,current].map(grant=>({action:'delegate',grant,depth:'unlimited'}))]);
+    assert.doesNotMatch(await picker.innerText(),/All 3 selected permissions/);
+    assert.equal(await root.locator('details.po-card').count(),4);
+  },{grants:[restricted]});
+});

@@ -155,12 +155,15 @@ node scripts/screenshots.cjs
 
 Set `ACOM_BINARY` to an isolated binary when developing beside a running server. `PLAYWRIGHT_MODULE` and `PLAYWRIGHT_CHROMIUM` can select an existing Playwright installation/browser. The script writes `dashboard.png`, `overview.png`, `agent.png`, `settings.png`, `threads.png` and `search.png` under `docs/images`; set `ACOM_SCREENSHOT_DIR` for disposable review captures. Inspect the captures before committing; passing functional checks does not establish readable screenshots.
 
-## Proposal for agents to delegate lifecycle controls
+## Permission changes
 
-Today only the owner assigns grants. This proposal would let an owner authorize an agent to issue lifecycle grants within one project. [Current delegated controls](../SPEC.md#delegated-controls)
+[Permission grants](../SPEC.md#delegated-controls) and the [owner workflow](usage.md#assign-and-review-permissions) cover direct use, delegated issuance and revocation. The project database creates the delegation table on startup. The portable archive validator compares exact schemas. Keep an earlier build with its archives and test changes in a new home.
 
-- **Issuing authority.** Keep delegation off by default. The owner could allow an agent to use a control, grant it to others, or both. Define who may receive grants separately from the actions, eligible target states and agents those grants may cover. Allow grants when launching a helper or appointing an existing agent. Receiving a grant should leave an idle agent idle.
-- **Whose workers.** Say whose direct workers a scope covers. For example, the owner could let Launcher grant Coordinator permission to pause *Coordinator’s* idle workers, including future ones. Coordinator could pass that scope to a deputy while keeping it anchored to Coordinator. Switching the scope to the deputy’s own workers would require explicit authority. The owner could also let Launcher grant Coordinator permission to pause *Launcher*. The agent executing a control still cannot target itself.
-- **Further delegation.** Let the owner choose no further delegation, a maximum number of levels, or unlimited depth. Each grant must fit its source authority across actions, states, recipients, target scope and remaining depth. Record its source grant so every branch can be traced to the owner. True replacements should take over the same grant relationships and scope anchors. Ordinary launches receive only explicitly assigned grants.
-- **Editing and revocation.** Before the owner narrows or removes a grant, preview affected branches and which agents would actually lose access, accounting for overlapping grants. By default, withdraw downstream authority that its source no longer covers. Offer to retain selected branches as direct owner grants. An agent may withdraw grants it issued. Only the owner may detach a branch from its source. Recheck the preview when applying the change and commit the affected grants and audit records together.
-- **Visibility and verification.** Show what each agent can do, who authorized it, what it can delegate and what it has issued. Keep these options behind an **Allow delegation** control in the existing editor. Test scope anchoring, depth exhaustion, overlapping grants, branch retention, replacement and revocation while a control is waiting for process cleanup.
+Use the real CLI and browser fixture to exercise committed grants and revalidation, including a changed branch between review and confirmation.
+
+```sh
+cargo test --locked --offline app::controls
+cargo test --locked --offline app::preferences
+ACOM_BROWSER_TEST=1 node --test tests/controls.cjs tests/thread-access.cjs
+node --test tests/permission-options.cjs
+```
