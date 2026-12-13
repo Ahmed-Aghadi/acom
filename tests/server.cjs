@@ -514,9 +514,11 @@ process.stdin.on('end', async () => {
   fs.appendFileSync(path.join(process.env.ACOM_HOME, 'runs.jsonl'), JSON.stringify({ id, args, prompt, model, pid:process.pid, at:Date.now(), harness:claude?'claude':'codex', cwd: process.cwd(), resume, membership_snapshot }) + '\\n');
   const session = claude ? args[args.indexOf(resume?'--resume':'--session-id')+1] : resume ? args.at(-2) : crypto.randomUUID();
   if(!task.includes('NEXT_TURN_NO_SESSION')) {
+    const sessions=claude ? path.join(process.env.CLAUDE_CONFIG_DIR,'projects','-fixture') : path.join(process.env.CODEX_HOME,'sessions','2026','10','08');
+    fs.mkdirSync(sessions,{recursive:true});
+    const transcript=path.join(sessions,(claude?'':'rollout-')+session+'.jsonl');
+    fs.appendFileSync(transcript,JSON.stringify(claude?{type:'system',sessionId:session}:{type:'session_meta',payload:{id:session}})+'\\n');
     console.log(JSON.stringify(claude ? {type:'system',subtype:'init',session_id:session} : { type: 'thread.started', thread_id: session }));
-    const sessions=path.join(process.env.CODEX_HOME,'sessions','2026','10','08'); fs.mkdirSync(sessions,{recursive:true});
-    fs.appendFileSync(path.join(sessions,'rollout-'+session+'.jsonl'),JSON.stringify({type:'session_meta',payload:{id:session}})+'\\n');
   }
   if(task.includes('LATE_FAILURE_PIPE_TEST')) {
     const child=require('node:child_process').spawn(process.execPath,['-e',${JSON.stringify("setTimeout(()=>console.log(JSON.stringify({type:'turn.failed',error:{message:'Delayed background failure'}})),500);setInterval(()=>{},1000)")}],{stdio:['ignore','inherit','ignore']});

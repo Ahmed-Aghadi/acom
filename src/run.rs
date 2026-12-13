@@ -1218,9 +1218,13 @@ fn current_session(app: &App, id: i64) -> R<Option<String>> {
     Ok(app
         .lock()
         .db
-        .query_row("SELECT session_id FROM agents WHERE id=?1", [id], |row| {
-            row.get(0)
-        })?)
+        // Claude gets an ID before process startup. It is not a transcript until
+        // the provider confirms the session, just as for resume eligibility.
+        .query_row(
+            "SELECT CASE WHEN session_started=1 THEN session_id END FROM agents WHERE id=?1",
+            [id],
+            |row| row.get(0),
+        )?)
 }
 
 const MAX_NATIVE_SHAPES_PER_TURN: usize = 32;
@@ -2028,6 +2032,18 @@ mod tests {
         assert_eq!(
             current_session(&app, 1).unwrap().as_deref(),
             Some("synthetic-native-b")
+        );
+    }
+
+    #[test]
+    fn a_preassigned_session_does_not_trigger_capture_before_provider_confirmation() {
+        let app = test_app(0);
+        app.lock().db.execute("UPDATE agents SET harness='claude',session_id='synthetic',session_started=0 WHERE id=1", []).unwrap();
+        assert_eq!(current_session(&app, 1).unwrap(), None);
+        app.set_session(1, "synthetic").unwrap();
+        assert_eq!(
+            current_session(&app, 1).unwrap().as_deref(),
+            Some("synthetic")
         );
     }
 
