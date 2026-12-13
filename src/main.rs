@@ -1278,9 +1278,11 @@ impl ThreadSearchArgs {
 
 #[derive(Args)]
 struct MessageSearchArgs {
-    #[arg(long, required_unless_present = "id", conflicts_with = "id", value_parser = search_text)]
+    #[arg(long, conflicts_with = "id")]
+    tag: Option<String>,
+    #[arg(long, required_unless_present_any=["id","tag"], conflicts_with = "id", value_parser = search_text)]
     search: Option<String>,
-    #[arg(long, required_unless_present = "search", value_parser = clap::value_parser!(i64).range(1..))]
+    #[arg(long, value_parser = clap::value_parser!(i64).range(1..))]
     id: Option<i64>,
     #[arg(long, conflicts_with = "threads", value_parser = clap::value_parser!(i64).range(1..))]
     thread: Option<i64>,
@@ -1304,6 +1306,9 @@ impl MessageSearchArgs {
 
     fn options(&self) -> Vec<(&str, String)> {
         let mut options = Vec::new();
+        if let Some(tag) = &self.tag {
+            options.push(("tag", tag.clone()));
+        }
         if let Some(text) = &self.search {
             options.push(("text", text.clone()));
         }
@@ -1686,9 +1691,15 @@ enum Cmd {
         #[command(subcommand)]
         cmd: ThreadCmd,
     },
+    Tags {
+        #[command(flatten)]
+        page: PageArgs,
+    },
     Send {
         #[arg(long)]
         thread: i64,
+        #[arg(long = "tag")]
+        tags: Vec<String>,
         text: Vec<String>,
     },
     Inbox {
@@ -2657,12 +2668,21 @@ fn sender(v: &Value) -> String {
     who(v.as_i64().unwrap_or(0))
 }
 
-fn message_context(m: &Value) -> &'static str {
-    if m["outside_membership"].as_bool() == Some(true) {
-        "\n[sent while you were not a member]"
-    } else {
-        ""
+fn message_context(m: &Value) -> String {
+    let mut details = String::new();
+    if let Some(tags) = m["tags"].as_array() {
+        details.push_str(&format!(
+            " · tags: {}",
+            tags.iter()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
     }
+    if m["outside_membership"].as_bool() == Some(true) {
+        details.push_str("\n[sent while you were not a member]");
+    }
+    details
 }
 
 fn print_message(m: &Value) {
@@ -3725,9 +3745,26 @@ fn main() {
                 }
             }
         },
-        Cmd::Send { thread, text } => {
+        Cmd::Tags { page } => {
+            let result = get(&format!("/tags?{}{}", page.query(), viewer_query("viewer")));
+            if output_json(&result) {
+                return;
+            }
+            for item in page_items(&result) {
+                println!(
+                    "{} · {} messages",
+                    item["tag"].as_str().unwrap_or(""),
+                    item["messages"]
+                );
+            }
+            page_hint(&result, &page, "acom tags");
+        }
+        Cmd::Send { thread, text, tags } => {
             let text = text_or_stdin(text);
             let mut b = json!({ "thread": thread, "text": text });
+            if !tags.is_empty() {
+                b["tags"] = json!(tags);
+            }
             match my_id() {
                 Some(id) => b["agent"] = json!(id),
                 None => b = user_body(b),

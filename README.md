@@ -78,6 +78,8 @@ The CLI provides the same bounded discovery:
 acom agents --search 'state:idle OR pause_reason:limit'
 acom threads --members 2,5 --member-match all
 acom messages --search 'boundary tests'
+acom tags                   # optional labels used in visible threads
+acom messages --tag review
 acom read 3 --thread 1
 ```
 

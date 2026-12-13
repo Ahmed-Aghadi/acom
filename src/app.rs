@@ -727,6 +727,8 @@ CREATE TABLE IF NOT EXISTS closed_threads (thread_id INTEGER PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS thread_owners (thread_id INTEGER PRIMARY KEY, agent_id INTEGER NOT NULL CHECK(agent_id>0));
 CREATE TABLE IF NOT EXISTS thread_exclusions (thread_id INTEGER NOT NULL, agent_id INTEGER NOT NULL, PRIMARY KEY(thread_id,agent_id));
 CREATE TABLE IF NOT EXISTS members (thread_id INTEGER NOT NULL, agent_id INTEGER NOT NULL, last_notified INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (thread_id, agent_id));
+CREATE TABLE IF NOT EXISTS message_tags (id INTEGER PRIMARY KEY, message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE, tag TEXT NOT NULL, UNIQUE(message_id,tag));
+CREATE INDEX IF NOT EXISTS tag_messages ON message_tags(tag,message_id);
 CREATE TABLE IF NOT EXISTS messages (id INTEGER PRIMARY KEY, thread_id INTEGER NOT NULL, sender INTEGER NOT NULL, text TEXT NOT NULL, at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS messages_thread ON messages(thread_id, id);
 CREATE INDEX IF NOT EXISTS messages_recent ON messages(thread_id, at DESC, id DESC);
@@ -5132,12 +5134,24 @@ impl App {
     }
 
     /// Post a message. Returns its ID and the members it couldn't wake (and why).
+    #[cfg(test)]
     pub fn post(
         self: &Arc<Self>,
         sender: i64,
         tid: i64,
         text: &str,
     ) -> R<(i64, Vec<(i64, String)>)> {
+        self.post_message(sender, tid, text, &[])
+    }
+
+    pub fn post_message(
+        self: &Arc<Self>,
+        sender: i64,
+        tid: i64,
+        text: &str,
+        tags: &[String],
+    ) -> R<(i64, Vec<(i64, String)>)> {
+        message_search::validate_tags(tags)?;
         let mut st = self.lock();
         let mid = st.atomic(|st| {
             let project = Self::require_thread_read(st, tid, sender)?;
@@ -5159,6 +5173,9 @@ impl App {
             }
             st.db.execute("INSERT INTO messages(id,thread_id,sender,text,at) VALUES((SELECT max((SELECT id FROM view_ids WHERE name='messages'),coalesce(max(id),0))+1 FROM messages),?1,?2,?3,?4)", params![tid, sender, text, now()])?;
             let mid=st.db.last_insert_rowid();
+            for tag in tags {
+                st.db.execute("INSERT INTO message_tags(message_id,tag) VALUES(?1,?2)",params![mid,tag])?;
+            }
             if st.starts_held {
                 st.db.execute(
                     "UPDATE agents SET wake_queued_at=?1 WHERE wake_queued_at IS NULL AND state IN ('idle','done')
@@ -7900,6 +7917,14 @@ impl App {
     }
 
     fn message_context(st: &St, m: &mut Value, agent: Option<i64>) -> R<()> {
+        let tags = st
+            .db
+            .prepare_cached("SELECT tag FROM message_tags WHERE message_id=?1 ORDER BY tag")?
+            .query_map([m["id"].as_i64().unwrap()], |r| r.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        if !tags.is_empty() {
+            m["tags"] = json!(tags);
+        }
         if let Some(a) = agent {
             let mid = m["id"].as_i64().unwrap();
             let tid = m["thread"].as_i64().unwrap();

@@ -450,6 +450,9 @@
     .message-table table { border-collapse: collapse; font-size: inherit; }
     .message-table th, .message-table td { padding: 6px 10px; border: 1px solid var(--line); }
     .composer { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 8px 12px; padding: 16px 20px 12px; border-top: 1px solid var(--line); align-items: center; }
+    .message-tags { overflow-wrap:anywhere; margin-bottom:6px; }
+    .composer-hint details { max-width:100%; }
+    .composer-hint summary { cursor:pointer; }
     .composer textarea { min-height: 64px; max-height: 200px; resize: vertical; background: var(--bg); }
     .composer-hint { grid-column: 1/-1; display: flex; flex-wrap: wrap; gap: 4px 12px; color: var(--muted); font-size: 12px; }
     .draft-status { margin-left: auto; color: var(--muted); font-size: 12px; }
@@ -1065,7 +1068,7 @@
       <div class="actions"><button class="primary" type="submit">Save rule</button><button type="button" id="prompt-rule-cancel">Cancel edit</button></div>
     </form><p class="meta" id="prompt-rule-status" role="status"></p>
   </dialog>
-  <dialog id="message-search-dialog" aria-labelledby="message-search-title"><form id="message-search-form"><h2 id="message-search-title">Search messages</h2><div class="form-grid"><label>Find<select name="mode"><option value="text">Text</option><option value="id">Exact message ID</option></select></label><label>Scope<select name="scope"><option value="all">All threads in this project</option><option value="thread">Current thread</option></select></label><label class="wide">Search<input type="search" name="query" required maxlength="4096" placeholder="Literal text, including code"></label></div><details><summary>More search filters</summary><div class="form-grid"><label>Sender ID<input type="number" name="sender" min="0" step="1" placeholder="Any sender (0 is you)"></label><label>Thread IDs<input name="threads" placeholder="All threads, or IDs like 2,7"></label><label>From (local time)<input type="datetime-local" name="from" step="1"></label><label>To (local time)<input type="datetime-local" name="to" step="1"></label></div></details><div class="actions" style="margin-top:12px"><button type="submit" class="primary">Search</button><button type="button" data-close-search>Close</button></div><p class="meta launch-project" id="message-search-status" role="status">Search complete stored history. Previews do not mark messages read.</p></form><div id="message-search-results" role="region" aria-label="Message search results" tabindex="0"></div><div class="actions"><button type="button" id="message-search-previous" hidden>Newer results</button><button type="button" id="message-search-more" hidden>Older results</button></div></dialog>
+  <dialog id="message-search-dialog" aria-labelledby="message-search-title"><form id="message-search-form"><h2 id="message-search-title">Search messages</h2><div class="form-grid"><label>Find<select name="mode"><option value="text">Text</option><option value="id">Exact message ID</option><option value="tag">Exact tag</option></select></label><label>Scope<select name="scope"><option value="all">All threads in this project</option><option value="thread">Current thread</option></select></label><label class="wide">Search<input type="search" name="query" required maxlength="4096" placeholder="Literal text, including code"></label></div><details><summary>More search filters</summary><div class="form-grid"><label>Sender ID<input type="number" name="sender" min="0" step="1" placeholder="Any sender (0 is you)"></label><label>Thread IDs<input name="threads" placeholder="All threads, or IDs like 2,7"></label><label>From (local time)<input type="datetime-local" name="from" step="1"></label><label>To (local time)<input type="datetime-local" name="to" step="1"></label></div></details><div class="actions" style="margin-top:12px"><button type="submit" class="primary">Search</button><button type="button" data-close-search>Close</button></div><p class="meta launch-project" id="message-search-status" role="status">Search complete stored history. Previews do not mark messages read.</p></form><div id="message-search-results" role="region" aria-label="Message search results" tabindex="0"></div><div class="actions"><button type="button" id="message-search-previous" hidden>Newer results</button><button type="button" id="message-search-more" hidden>Older results</button></div></dialog>
   <script src="/assets/markdown-it-15.0.3.min.js" integrity="sha384-ARStLecQmtLYjBgfD3+w+irhiSoLTnFk/ne6c0gRWQKQtC9791ZLMQ9D3OaBISt3"></script>
   <script src="/assets/ui-navigation.js"></script>
   <script src="/assets/dashboard.js"></script>
@@ -1091,7 +1094,7 @@
       if (!drafts.has(key)) {
         let cache;try {cache=JSON.parse(stored(key));} catch (_) {}
         const valid=cache&&typeof cache.text==='string'&&(cache.version==null||typeof cache.version==='string');
-        drafts.set(key,{key,project,thread:Number(thread),text:valid?cache.text:'',version:valid?cache.version:null,dirty:valid&&cache.dirty===true,loaded:false,sequence:0});
+        drafts.set(key,{key,project,thread:Number(thread),tags:valid&&typeof cache.tags==='string'?cache.tags:'',text:valid?cache.text:'',version:valid?cache.version:null,dirty:valid&&cache.dirty===true,loaded:false,sequence:0});
       }
       return drafts.get(key);
     }
@@ -1099,7 +1102,7 @@
       return draftEntry(project,thread).text;
     }
     function cacheDraft(entry) {
-      const saved=storeValue(entry.key,JSON.stringify({text:entry.text,version:entry.version,dirty:entry.dirty}));
+      const saved=storeValue(entry.key,JSON.stringify({text:entry.text,tags:entry.tags,version:entry.version,dirty:entry.dirty}));
       if (!saved&&!entry.cacheWarning) {entry.cacheWarning=true;toast('Browser storage is unavailable. Keep this tab open until the draft is saved to the server, or copy it.',true);}
     }
     function saveDraft(project, thread, text, flush=false) {
@@ -2809,7 +2812,7 @@
     }
     function syncMessageSearchScope() {
       const form=$('#message-search-form');form.elements.threads.disabled=form.elements.scope.value==='thread';
-      form.elements.query.placeholder=form.elements.mode.value==='id'?'Exact message ID':'Literal text, including code';
+      form.elements.query.placeholder=form.elements.mode.value==='id'?'Exact message ID':form.elements.mode.value==='tag'?'Exact tag, case sensitive':'Literal text, including code';
       const count=['sender','threads','from','to'].filter(key=>!form.elements[key].disabled&&form.elements[key].value!=='').length;
       setText($('#message-search-form > details > summary'),`More search filters${count?` (${count} set)`:''}`);
     }
@@ -2819,7 +2822,7 @@
       let filters;
       try {
         const data=new FormData(form),mode=data.get('mode'),value=data.get('query');
-        filters=mode==='id'?{id:entityId(value)}:{text:value};
+        filters=mode==='id'?{id:entityId(value)}:mode==='tag'?{tag:value}:{text:value};
         if(data.get('scope')==='thread'){if(!state.selectedThread)throw new Error('Open a thread first.');filters.thread=state.selectedThread;}
         else if(data.get('threads')?.trim()){filters.threads=idList(data.get('threads'));if(filters.threads.split(',').includes('0'))throw new Error('Thread IDs must be positive.');}
         if(data.get('sender')!=='')filters.sender=entityId(data.get('sender'),true);
@@ -3011,7 +3014,7 @@
       const reference=local?'':`<span class="message-reference" data-message-id="${esc(m.id)}"><button type="button" data-copy-message-reference="${esc(m.id)}" aria-label="Copy reference for message #${esc(m.id)}" title="Copy message reference">#${esc(m.id)}</button><button type="button" data-copy-message-link="${esc(m.id)}" aria-label="Copy message link" title="Copy message link">${svgIcon('link')}</button></span>`;
       const receipts=local?'':`<button type="button" class="receipt-button" data-message-receipts="${esc(m.id)}" aria-haspopup="dialog" title="View recipient details for message #${esc(m.id)}">${esc(receiptLabel(m.receipts))}</button>`;
       const details=local?'':`<button type="button" class="message-details-button" data-message-details="${esc(m.id)}" aria-haspopup="dialog" aria-label="Details for message #${esc(m.id)}">Details</button>`;
-      return `<div class="message ${Number(m.sender) === 0 ? 'user' : ''} ${m.delivery || ''}" ${local ? 'data-pending-message' : 'data-message'}="${esc(m.id)}"><div class="message-head"><span>${Number(m.sender) === 0 ? 'you' : agentReference(m.sender, `agent ${m.sender}`)}${m.outside_membership ? ' · <span class="pill">Outside your membership</span>' : ''}</span><time>${when(m.at)}</time><span class="message-tools">${reference}<button type="button" class="copy-button small" data-copy-message="${esc(m.id)}" aria-label="Copy message" title="Copy message">${svgIcon('copy')}</button>${details}</span>${receipts}</div><div class="message-bubble"><div class="message-text">${includeText ? renderMessageText(m.text) : ''}</div>${delivery ? `<div class="message-delivery" role="status">${delivery}</div>` : ''}</div></div>`;
+      return `<div class="message ${Number(m.sender) === 0 ? 'user' : ''} ${m.delivery || ''}" ${local ? 'data-pending-message' : 'data-message'}="${esc(m.id)}"><div class="message-head"><span>${Number(m.sender) === 0 ? 'you' : agentReference(m.sender, `agent ${m.sender}`)}${m.outside_membership ? ' · <span class="pill">Outside your membership</span>' : ''}</span><time>${when(m.at)}</time><span class="message-tools">${reference}<button type="button" class="copy-button small" data-copy-message="${esc(m.id)}" aria-label="Copy message" title="Copy message">${svgIcon('copy')}</button>${details}</span>${receipts}</div><div class="message-bubble">${m.tags?.length?`<div class="meta message-tags">${m.tags.map(tag=>esc('#'+tag)).join(' ')}</div>`:''}<div class="message-text">${includeText ? renderMessageText(m.text) : ''}</div>${delivery ? `<div class="message-delivery" role="status">${delivery}</div>` : ''}</div></div>`;
     }
     function messageText(id) {
       return state.thread?.messages.find(message => String(message.id) === id)?.text ?? [...outgoingMessages.values()].find(message => message.project===state.selectedProject&&message.thread===state.selectedThread&&(message.id === id || String(message.serverId) === id))?.text;
@@ -3188,10 +3191,12 @@
           $('#thread-main').innerHTML = `<div class="thread-header"><div class="thread-title-row"><button type="button" id="back-to-threads" aria-label="All threads" title="All threads">←</button><h2>${esc(t.title)}</h2></div><p class="meta" id="thread-summary"></p><details id="thread-details"><summary aria-label="Thread details">Details</summary><div class="thread-details-content"><div class="meta" id="thread-metadata"></div><p class="meta launch-project" id="thread-watch" hidden></p><div class="actions"><button type="button" id="copy-thread">Copy reference</button><button type="button" id="thread-membership"></button><button type="button" id="add-thread-members">Add members</button><button type="button" id="remove-thread-members">Remove members</button><button type="button" id="change-thread-owner">Change owner</button><button type="button" id="change-thread-access">Change access</button><button type="button" id="toggle-thread-closed"></button></div><details id="thread-history" hidden><summary>Thread history</summary><div id="thread-events" role="region" aria-label="Thread history" tabindex="0"><button type="button" class="small" id="thread-events-older" hidden>Load older changes</button><p id="thread-events-empty" class="meta">No thread changes yet.</p><p id="thread-events-error" class="inline-error" role="status" hidden></p><div id="thread-event-rows"></div></div></details></div></details><button type="button" id="close-thread" aria-label="Dismiss conversation pane" aria-keyshortcuts="Escape" title="Dismiss conversation pane (Esc)">×</button><p class="inline-error" id="thread-read-error" role="status" hidden></p></div>
             <div class="actions"><button type="button" class="small" id="thread-newer" hidden>Load newer messages</button><span class="meta launch-project" id="thread-catchup" role="status"></span><button type="button" class="small" id="thread-live" hidden>Jump to latest</button><button type="button" class="small" id="thread-unread" hidden></button></div>
             <div class="messages" id="messages" role="region" aria-label="Conversation messages" tabindex="0"><button type="button" class="small" id="thread-older" hidden>Load older messages</button><div class="empty">No messages yet</div></div>
-            <p id="thread-readonly" class="meta" hidden>This thread is closed to new messages.<button type="button" id="copy-closed-draft" class="small" hidden>Copy saved draft</button></p><form class="composer" id="message-form" data-draft-project="${t.project}" data-draft-thread="${t.id}"><textarea name="text" aria-label="Message" placeholder="Message this thread" required></textarea><button class="primary"${pendingSends.has(draftKey(t.project, t.id)) ? ' disabled' : ''}>Send</button><span class="composer-hint">Enter for a new line · Ctrl / ⌘ + Enter to send</span></form>`;
+            <p id="thread-readonly" class="meta" hidden>This thread is closed to new messages.<button type="button" id="copy-closed-draft" class="small" hidden>Copy saved draft</button></p><form class="composer" id="message-form" data-draft-project="${t.project}" data-draft-thread="${t.id}"><textarea name="text" aria-label="Message" placeholder="Message this thread" required></textarea><button class="primary"${pendingSends.has(draftKey(t.project, t.id)) ? ' disabled' : ''}>Send</button><span class="composer-hint">Enter for a new line · Ctrl / ⌘ + Enter to send<details><summary>Tags</summary><input type="text" aria-label="Optional message tags" name="tags" placeholder="Separate tags with commas" maxlength="400"></details></span></form>`;
           $('.thread-layout').classList.add('conversation-open');
           $('#message-form textarea').value = threadDraft(t.project, t.id);
-          const draft=draftEntry(t.project,t.id);renderDraftStatus(draft);void loadServerDraft(draft,true);
+          const draft=draftEntry(t.project,t.id);
+          const tags=$('#message-form [name=tags]'); tags.value=draft.tags||''; tags.closest('details').open=!!tags.value;
+          renderDraftStatus(draft);void loadServerDraft(draft,true);
           const messages = $('#messages');
           messages.scrollTop = messages.scrollHeight;
           messages._followLatest = true;
@@ -5732,19 +5737,20 @@
       const previous = [...outgoingMessages.values()].filter(message => message.project === project && message.thread === Number(thread) && message.text === text && ['failed','unconfirmed'].includes(message.delivery));
       if (previous.some(message => message.delivery === 'unconfirmed') && !confirm('Delivery is unconfirmed. This message may already be saved. Have you checked the conversation and want to send it again?')) return;
       previous.forEach(message => outgoingMessages.delete(message.id));
-      const outgoing = {id:`pending-${++outgoingSequence}`,project,thread:Number(thread),sender:0,text,at:Date.now()/1000,delivery:'sending',after:state.thread?.id === Number(thread) ? state.thread.messages.at(-1)?.id || 0 : 0};
+      const tags = form.elements.tags.value.trim()?form.elements.tags.value.split(',').map(s=>s.trim()):[];
+      const outgoing = {tags,id:`pending-${++outgoingSequence}`,project,thread:Number(thread),sender:0,text,at:Date.now()/1000,delivery:'sending',after:state.thread?.id === Number(thread) ? state.thread.messages.at(-1)?.id || 0 : 0};
       outgoingMessages.set(outgoing.id, outgoing);
       pendingSends.add(key);
       saveDraft(project, thread, text);
       button.disabled = true;
       syncMessageBubbles();
       try {
-        const result = await api('/messages', { project,method: 'POST', body: JSON.stringify({ thread: Number(thread), text }) });
+        const result = await api('/messages', { project,method: 'POST', body: JSON.stringify({ thread: Number(thread), text, ...(tags.length?{tags}:{}) }) });
         if (!Number.isSafeInteger(result.id) || result.id < 1) throw new Error('Delivery unconfirmed: the server response did not contain a message ID. Check the conversation before retrying.');
         outgoing.serverId = result.id; outgoing.delivery = null;
         syncMessageBubbles();
         const unchanged = (draftEdits.get(key) || 0) === edits && threadDraft(project, thread) === text;
-        if (unchanged) saveDraft(project, thread, '');
+        if (unchanged) { draftEntry(project,thread).tags=''; saveDraft(project, thread, ''); }
         const current = $('#message-form');
         if (unchanged && current?.dataset.draftProject === project && current.dataset.draftThread === thread && $('[name=text]', current).value === text) current.reset();
         void refresh();
@@ -5929,9 +5935,10 @@
       }
     });
     document.addEventListener('input', event => {
-      if (event.target.matches('#message-form textarea')) {
+      if (event.target.matches('#message-form textarea,#message-form [name=tags]')) {
         const form = event.target.form, key = draftKey(form.dataset.draftProject, form.dataset.draftThread);
         draftEdits.set(key, (draftEdits.get(key) || 0) + 1);
+        draftEntry(form.dataset.draftProject, form.dataset.draftThread).tags=form.elements.tags.value;
         saveVisibleDraft(false);
       }
     });

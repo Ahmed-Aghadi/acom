@@ -53,6 +53,7 @@ fn local_input(
             path,
             ["agents"]
                 | ["threads"]
+                | ["tags"]
                 | ["messages", "search"]
                 | ["locks"]
                 | ["locks", _]

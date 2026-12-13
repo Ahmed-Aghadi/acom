@@ -3,6 +3,7 @@ use rusqlite::types::Value as SqlValue;
 
 #[derive(Clone, Debug, Default)]
 pub struct MessageSearch {
+    pub tag: Option<String>,
     pub text: Option<String>,
     pub id: Option<i64>,
     pub thread: Option<i64>,
@@ -48,7 +49,32 @@ pub(super) fn snippet(text: &str, needle: &str) -> String {
     )
 }
 
+pub(super) fn validate_tags(tags: &[String]) -> R<()> {
+    if tags.len() > 8
+        || tags.iter().enumerate().any(|(i, t)| {
+            t.is_empty()
+                || t.len() > 48
+                || tags[..i].contains(t)
+                || !t.chars().all(|c| c.is_alphanumeric() || "._-".contains(c))
+        })
+    {
+        return Err(bad(
+            "use up to 8 distinct tags, each 1–48 bytes of letters, digits, dots, _ or -",
+        ));
+    }
+    Ok(())
+}
+
 impl App {
+    pub fn tags_page(&self, project: Option<i64>, viewer: Option<i64>, q: PageQuery) -> R<Value> {
+        let st = self.lock();
+        let project = Self::viewer_project(&st, project, viewer)?;
+        let actor = viewer.unwrap_or(0);
+        self.select_page(&st,&q,&["messages","threads","members","thread_access"],&format!("tags:{project:?}:{actor}"),
+            &format!("SELECT max(g.id) id,g.tag,count(*) messages FROM message_tags g JOIN messages m ON m.id=g.message_id JOIN threads t ON t.id=m.thread_id WHERE (?1 IS NULL OR t.project=?1) AND {} GROUP BY g.tag",Self::thread_visible_sql("t.id","?2")),
+            &[project.into(),actor.into()],true)?.finish(&q)
+    }
+
     pub fn search_messages(
         &self,
         project: Option<i64>,
@@ -57,8 +83,11 @@ impl App {
         q: PageQuery,
     ) -> R<Value> {
         q.validate()?;
-        if filter.text.is_some() == filter.id.is_some() {
-            return Err(bad("supply exactly one of text or id"));
+        if let Some(tag) = &filter.tag {
+            validate_tags(std::slice::from_ref(tag))?;
+        }
+        if filter.id.is_some() == (filter.text.is_some() || filter.tag.is_some()) {
+            return Err(bad("supply text and/or tag, or an exact id"));
         }
         if filter
             .text
@@ -107,7 +136,8 @@ impl App {
             }
         }
         let scope = format!(
-            "message-search:{project:?}:{}:{text:?}:{:?}:{threads:?}:{:?}:{:?}:{:?}",
+            "message-search:{project:?}:{:?}:{}:{text:?}:{:?}:{threads:?}:{:?}:{:?}:{:?}",
+            filter.tag,
             viewer.unwrap_or(0),
             filter.id,
             filter.sender,
@@ -123,6 +153,13 @@ impl App {
             "SELECT m.id,m.thread_id thread,t.title,m.sender,m.at,acom_snippet(m.text,?3) snippet FROM messages m JOIN threads t ON t.id=m.thread_id WHERE (?1 IS NULL OR t.project=?1) AND {}",
             Self::thread_visible_sql("t.id", "?2")
         );
+        if let Some(tag) = filter.tag {
+            args.push(tag.into());
+            sql.push_str(&format!(
+                " AND m.id IN (SELECT message_id FROM message_tags WHERE tag=?{})",
+                args.len()
+            ));
+        }
         if filter.text.is_some() {
             sql.push_str(" AND instr(acom_lower(m.text),?3)>0");
         }

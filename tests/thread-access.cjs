@@ -868,3 +868,24 @@ test('supervised leases reject stale renewal, release and manual takeover',async
     }
   });
 });
+
+test('optional message tags are searchable only in visible threads', async () => {
+  await isolated(async ({cli, api, denied, create}) => {
+    const {id:thread} = await create({private:true});
+    const run = (args,agent=1) => {
+      const p = cli(['--json',...args],agent);
+      assert.equal(p.status,0,p.stderr);
+      return JSON.parse(p.stdout);
+    };
+    const {id} = run(['send','--thread',String(thread),'--tag','release.2','--tag','QA','note']);
+    assert.deepEqual(run(['messages','--tag','QA']).items[0].tags,['QA','release.2']);
+    assert.equal(run(['messages','--tag','QA','--search','note']).items[0].id,id);
+    assert.equal(run(['messages','--tag','qa']).total,0);
+    assert.equal(run(['messages','--tag','QA'],2).total,0);
+    assert.equal(run(['tags'],2).total,0);
+    assert.equal(run(['tags']).total,2);
+    for(const tags of [[],[''],['one','one'],['two words'],[null],['a'.repeat(49)],Array.from({length:9},(_,i)=>String(i))])
+      await denied('POST','/messages',{thread,text:'invalid',tags});
+    assert.equal((await api('GET','/messages/search?text=invalid')).total,0);
+  });
+});

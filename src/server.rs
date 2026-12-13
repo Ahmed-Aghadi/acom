@@ -566,9 +566,10 @@ fn validate_request(method: &str, p: &[&str], q: &Query, b: &Value) -> R<()> {
         ("GET", ["agent-query"]) => ("", "search", RECORD),
         ("GET", ["messages", _, "receipts"]) => ("", "", PAGE),
         ("GET", ["threads", _, "message-receipts"]) => ("", "ids since", ""),
+        ("GET", ["tags"]) => ("", "project viewer", PAGE),
         ("GET", ["messages", "search"]) => (
             "",
-            "project viewer text id thread threads sender from to",
+            "project viewer text tag id thread threads sender from to",
             PAGE,
         ),
         ("GET", ["messages", _]) => ("", "agent thread", RECORD),
@@ -659,7 +660,7 @@ fn validate_request(method: &str, p: &[&str], q: &Query, b: &Value) -> R<()> {
         ("POST", ["threads", _, "user"]) => ("agent joined", "", ""),
         ("POST", ["folders"]) => ("parent name", "", ""),
         ("POST", ["usage", "check"]) => ("provider", "", ""),
-        ("POST", ["messages"]) => ("agent thread text", "", ""),
+        ("POST", ["messages"]) => ("agent thread text tags", "", ""),
         ("POST", ["marks"]) => ("agent ids mark", "", ""),
         ("POST", ["locks"]) => ("agent project name about", "", ""),
         ("POST", ["locks", "acquire"]) => ("agent name wait ttl global run renew", "", ""),
@@ -768,6 +769,7 @@ fn validate_body_value(method: &str, p: &[&str], key: &str, value: &Value) -> R<
             .is_some_and(|s| crate::workspace::validate_uuid(s).is_ok()),
         "agent" | "via" | "message" | "after" | "through" => value.as_i64().is_some_and(|n| n >= 0),
         "limit" => value.as_i64().is_some_and(|n| (1..=200).contains(&n)),
+        "tags" => value.as_array().is_some_and(|a| !a.is_empty()),
         "rules" | "grants" | "if_states" => value.is_array(),
         "id" | "project" | "thread" | "owner" | "delivery_id" | "config" => {
             value.as_i64().is_some_and(|n| n > 0)
@@ -1448,10 +1450,14 @@ fn route(app: &Arc<App>, method: &str, p: &[&str], q: &Query, b: &Value) -> R<Re
             J(json!({}))
         }
         ("POST", ["messages"]) => {
-            let (mid, not_woken) = app.post(
+            let tags: Vec<String> =
+                serde_json::from_value(b.get("tags").cloned().unwrap_or_else(|| json!([])))
+                    .map_err(|_| bad("tags must be strings"))?;
+            let (mid, not_woken) = app.post_message(
                 opt_int(b, "agent").unwrap_or(0),
                 int(b, "thread")?,
                 &text(b, "text")?,
+                &tags,
             )?;
             let not_woken: Vec<Value> = not_woken
                 .into_iter()
@@ -1459,10 +1465,12 @@ fn route(app: &Arc<App>, method: &str, p: &[&str], q: &Query, b: &Value) -> R<Re
                 .collect();
             J(json!({ "id": mid, "not_woken": not_woken }))
         }
+        ("GET", ["tags"]) => J(app.tags_page(q.int("project")?, q.int("viewer")?, page(q)?)?),
         ("GET", ["messages", "search"]) => J(app.search_messages(
             q.int("project")?,
             q.int("viewer")?,
             MessageSearch {
+                tag: q.get("tag"),
                 text: q.get("text"),
                 id: q.int("id")?,
                 thread: q.int("thread")?,
