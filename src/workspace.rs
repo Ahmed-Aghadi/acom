@@ -845,8 +845,8 @@ impl Workspace {
                 continue;
             }
             let outcome = match action {
-                "pause" => engine.pause_all(Some(1), by).map(|ids| json!({"ids":ids})),
-                "resume" => engine.resume_all(Some(1), by).map(|ids| json!({"ids":ids})),
+                "pause" => engine.pause_all(Some(1), by),
+                "resume" => engine.resume_all(Some(1), by),
                 "resume-restart" => engine.resume_restart(Some(1), by),
                 _ => unreachable!(),
             };

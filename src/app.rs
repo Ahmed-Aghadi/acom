@@ -3597,21 +3597,26 @@ impl App {
         )?)
     }
 
-    pub fn pause_all(self: &Arc<Self>, project: Option<i64>, by: &str) -> R<Vec<i64>> {
+    pub fn pause_all(self: &Arc<Self>, project: Option<i64>, by: &str) -> R<Value> {
         let mut st = self.lock();
         let ids = Self::action_ids(&st, project, PAUSE_ELIGIBLE)?;
+        let mut paused = Vec::new();
+        let mut errors = Vec::new();
         for &id in &ids {
-            self.pause_locked(
+            match self.pause_locked(
                 &mut st,
                 id,
                 if project.is_some() { "user" } else { "all" },
                 by,
-            )?;
+            ) {
+                Ok(()) => paused.push(id),
+                Err(e) => errors.push(format!("agent {id}: {}", e.1)),
+            }
         }
-        Ok(ids)
+        Ok(json!({"ids":paused,"errors":errors}))
     }
 
-    pub fn resume_all(self: &Arc<Self>, project: Option<i64>, by: &str) -> R<Vec<i64>> {
+    pub fn resume_all(self: &Arc<Self>, project: Option<i64>, by: &str) -> R<Value> {
         let st = self.lock();
         let ids = Self::action_ids(&st, project, RESUME_ELIGIBLE)?;
         let through = st
@@ -3620,6 +3625,7 @@ impl App {
         let mut st = self.wait_stopped(st, &ids);
         Self::check_action_project(&st, project)?;
         let mut resumed = Vec::new();
+        let mut errors = Vec::new();
         for id in ids {
             // Waiting releases the mutex; a new pause belongs to the newer action.
             if !Self::unchanged_pause(&st, id, project, RESUME_ELIGIBLE, through)?
@@ -3628,10 +3634,12 @@ impl App {
             {
                 continue;
             }
-            self.resume_locked(&mut st, id, by)?;
-            resumed.push(id);
+            match self.resume_locked(&mut st, id, by) {
+                Ok(()) => resumed.push(id),
+                Err(e) => errors.push(format!("agent {id}: {}", e.1)),
+            }
         }
-        Ok(resumed)
+        Ok(json!({"ids":resumed,"errors":errors}))
     }
 
     /// Unlike Resume all, leave manual and usage-limit pauses alone.
@@ -9995,7 +10003,7 @@ mod tests {
                 )
                 .unwrap();
         }
-        assert_eq!(app.pause_all(Some(1), "user").unwrap(), vec![1]);
+        assert_eq!(app.pause_all(Some(1), "user").unwrap()["ids"], json!([1]));
         drop(app.wait_stopped(app.lock(), &[1]));
         {
             let st = app.lock();
@@ -10019,12 +10027,50 @@ mod tests {
                 "user"
             );
         }
-        assert_eq!(app.resume_all(Some(2), "user").unwrap(), Vec::<i64>::new());
-        assert_eq!(app.resume_all(Some(1), "user").unwrap(), vec![1]);
-        assert_eq!(app.pause_all(None, "user").unwrap(), vec![1, 2]);
+        assert_eq!(app.resume_all(Some(2), "user").unwrap()["ids"], json!([]));
+        assert_eq!(app.resume_all(Some(1), "user").unwrap()["ids"], json!([1]));
+        assert_eq!(app.pause_all(None, "user").unwrap()["ids"], json!([1, 2]));
         drop(app.wait_stopped(app.lock(), &[1, 2]));
-        assert_eq!(app.resume_all(None, "user").unwrap(), vec![1, 2]);
+        assert_eq!(app.resume_all(None, "user").unwrap()["ids"], json!([1, 2]));
         assert!(app.lock().procs.is_empty());
+    }
+
+    #[test]
+    fn bulk_resume_reports_partial_results_and_attempts_later_agents() {
+        let app = app_with_two_projects();
+        app.lock().db.execute_batch(
+            "UPDATE agents SET state='paused',pause_reason='user',pause_from='idle' WHERE id=1;
+             INSERT INTO agents(id,project,name,task,harness,model,effort,state,launched_by,launched_at,pause_reason,pause_from)
+             VALUES(3,1,'fails','t','codex','gpt-6-sol','medium','paused',0,0,'user','working'),
+                   (4,1,'later','t','claude','m','e','paused',0,0,'user','idle');"
+        ).unwrap();
+        let result = serde_json::to_value(app.resume_all(Some(1), "user").unwrap()).unwrap();
+        assert_eq!(result["ids"], json!([1, 4]));
+        assert_eq!(result["errors"].as_array().unwrap().len(), 1);
+        assert!(result["errors"][0].as_str().unwrap().contains("agent 3:"));
+        assert_eq!(app.agent_view(1).unwrap()["state"], "idle");
+        assert_eq!(app.agent_view(3).unwrap()["state"], "paused");
+        assert_eq!(app.agent_view(4).unwrap()["state"], "idle");
+    }
+
+    #[test]
+    fn bulk_pause_reports_partial_results_and_attempts_later_agents() {
+        let app = app_with_two_projects();
+        app.lock().db.execute_batch(
+            "INSERT INTO agents(id,project,name,task,harness,model,effort,state,launched_by,launched_at)
+             VALUES(3,1,'fails','t','claude','m','e','idle',0,0),
+                   (4,1,'later','t','claude','m','e','idle',0,0);
+             CREATE TRIGGER reject_middle_pause BEFORE UPDATE OF state ON agents
+             WHEN NEW.id=3 AND NEW.state='paused' BEGIN SELECT RAISE(ABORT,'synthetic pause failure'); END;"
+        ).unwrap();
+        let result = serde_json::to_value(app.pause_all(Some(1), "user").unwrap()).unwrap();
+        assert_eq!(result["ids"], json!([1, 4]));
+        assert_eq!(result["errors"].as_array().unwrap().len(), 1);
+        assert!(result["errors"][0].as_str().unwrap().contains("agent 3:"));
+        assert_eq!(app.agent_view(1).unwrap()["state"], "paused");
+        assert_eq!(app.agent_view(3).unwrap()["state"], "idle");
+        assert_eq!(app.agent_view(4).unwrap()["state"], "paused");
+        drop(app.wait_stopped(app.lock(), &[1, 4]));
     }
 
     #[test]
@@ -10053,7 +10099,10 @@ mod tests {
             app.resume_restart(Some(2), "user").unwrap()["ids"],
             json!([2])
         );
-        assert_eq!(app.resume_all(Some(1), "user").unwrap(), vec![3, 4]);
+        assert_eq!(
+            app.resume_all(Some(1), "user").unwrap()["ids"],
+            json!([3, 4])
+        );
         assert!(app.lock().procs.is_empty());
     }
 
@@ -10105,7 +10154,7 @@ mod tests {
         assert!(st.stopping_agents.remove(&1));
         assert!(!App::unchanged_pause(&st, 1, Some(1), RESUME_ELIGIBLE, through).unwrap());
         drop(st);
-        assert_eq!(app.resume_all(Some(1), "user").unwrap(), vec![1]);
+        assert_eq!(app.resume_all(Some(1), "user").unwrap()["ids"], json!([1]));
         assert_eq!(app.lock().agent(1).unwrap().state, "idle");
     }
 
@@ -11780,7 +11829,7 @@ mod tests {
         }
         app.turn_ended(1, 0, false, Some("late callback")).unwrap();
         app.tick().unwrap();
-        assert!(app.resume_all(None, "user").unwrap().is_empty());
+        assert_eq!(app.resume_all(None, "user").unwrap()["ids"], json!([]));
         let view = app.agent_view(1).unwrap();
         assert_eq!(view["state"], "replaced");
         assert_eq!(view["problem"], "original failure");

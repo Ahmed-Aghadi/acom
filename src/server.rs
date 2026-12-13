@@ -1534,12 +1534,8 @@ fn route(app: &Arc<App>, method: &str, p: &[&str], q: &Query, b: &Value) -> R<Re
             app.reopen(id(a)?, &user(b))?;
             J(json!({}))
         }
-        ("POST", ["pause-all"]) => {
-            J(json!({ "ids": app.pause_all(opt_int(b, "project"), &user(b))? }))
-        }
-        ("POST", ["resume-all"]) => {
-            J(json!({ "ids": app.resume_all(opt_int(b, "project"), &user(b))? }))
-        }
+        ("POST", ["pause-all"]) => J(app.pause_all(opt_int(b, "project"), &user(b))?),
+        ("POST", ["resume-all"]) => J(app.resume_all(opt_int(b, "project"), &user(b))?),
         ("POST", ["resume-restart"]) => J(app.resume_restart(opt_int(b, "project"), &user(b))?),
         ("GET", ["hook", a, "compact"]) | ("POST", ["hook", a]) => {
             let agent = id(a)?;
