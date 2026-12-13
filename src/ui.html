@@ -1259,7 +1259,7 @@
         <button type="button" id="scheduled-refresh" class="small">Refresh list</button>
         <p class="meta" role="status" id="scheduled-status"></p>
         <div id="scheduled-list"></div>
-        <button type="button" hidden id="scheduled-more">Older launches</button>
+        <button type="button" hidden id="scheduled-more">Older launches</button> <button type="button" hidden id="scheduled-newer">Newer launches</button>
       </details>
       <details><summary>Additional launch guidance</summary><label>Instructions for this agent<textarea name="launch_guidance" rows="2"></textarea></label><p class="meta">Saved in this project as a selected-agent launch rule. Permanent replacements inherit the selection.</p></details>
       <details id="launch-permissions"><summary>Delegated controls <span class="meta" id="launch-permission-count">· none</span></summary>
@@ -1803,7 +1803,7 @@
       deferredContent.delete(node);
       if (html) {
         const focused = node.contains(document.activeElement) ? document.activeElement : null;
-        let selector = focused?.id ? `#${CSS.escape(focused.id)}` : focused ? ['data-action','data-id','data-name','data-thread','data-thread-member','data-usage','data-window','data-check-usage','data-record','data-record-id','data-record-path','data-cancel-subscription'].filter(key => focused.hasAttribute(key)).map(key => `[${key}="${CSS.escape(focused.getAttribute(key))}"]`).join('') : '';
+        let selector = focused?.id ? `#${CSS.escape(focused.id)}` : focused ? ['data-action','data-id','data-lock-id','data-shared','data-name','data-thread','data-thread-member','data-usage','data-window','data-check-usage','data-record','data-record-id','data-record-path','data-cancel-subscription'].filter(key => focused.hasAttribute(key)).map(key => `[${key}="${CSS.escape(focused.getAttribute(key))}"]`).join('') : '';
         const agent = focused?.closest('[data-agent]');
         if (selector && agent && node.contains(agent)) selector = `[data-agent="${CSS.escape(agent.dataset.agent)}"] ${selector}`;
         node.innerHTML = value; node._renderedHTML = value;
@@ -6394,7 +6394,7 @@
 
     $('#launch-project-select').addEventListener('change', setLaunchProject);
     const scheduled=$('#scheduled'),timing=$('#launch-timing');
-    let scheduleRequest=0,schedulePage;
+    let scheduleRequest=0,schedulePage,scheduleProject=null,schedulePages=[{offset:0}],scheduleIndex=0;
     function syncTiming(){
       $('#launch-zone').textContent=Intl.DateTimeFormat().resolvedOptions().timeZone;
       for(const [id,key] of [['at','time'],['window','reset']]){
@@ -6404,34 +6404,68 @@
       $('#launch-form button.primary').textContent=timing.value==='now'?'Launch':'Schedule';
     }
     timing.onchange=syncTiming;
-    async function loadScheduled(more=false){
-      const request=++scheduleRequest,project=$('#launch-project-select').value;
-      const status=$('#scheduled-status'),list=$('#scheduled-list'),next=$('#scheduled-more');
-      const previous=more?schedulePage:null;
-      list.replaceChildren();status.textContent='Loading…';next.hidden=true;
-      if(!scheduled.open||!project)return;
-      try{
-        const result=await api(projectPath(query('/launches',{limit:10,...(previous?{before:previous.next_before,through:previous.through,revision:previous.revision}:{})}),project));
-        if(request!==scheduleRequest)return;
-        schedulePage=result;next.hidden=!result.has_more;
-        status.textContent=result.items.length?'Showing '+result.items.length+' of '+result.total:'No scheduled launches.';
-        list.innerHTML=result.items.map(r=>`<div class="bulk-item"><b>#${r.id} · ${esc(r.name||r.model)} · ${esc(r.state)}</b>
+    function syncScheduledControls() {
+      $('#scheduled-more').hidden=!schedulePage?.has_more;
+      $('#scheduled-newer').hidden=scheduleIndex===0;
+    }
+    function renderScheduledRows(project,items) {
+      const list=$('#scheduled-list');
+      list.innerHTML=items.map(r=>`<div class="bulk-item"><b>#${r.id} · ${esc(r.name||r.model)} · ${esc(r.state)}</b>
           <p class="meta">${esc([when(r.due),r.provider,r.model,r.effort,r.window,who(r.launcher),r.assigned?'Agent #'+r.assigned:null,r.reason].filter(Boolean).join(' · '))}</p>
           ${r.state==='queued'?`<button type="button" class="small" data-cancel-launch="${r.id}">Cancel launch #${r.id}</button>`:''}</div>`).join('');
-        for(const button of list.querySelectorAll('button'))button.onclick=async()=>{
-          const id=button.dataset.cancelLaunch;
-          if(request!==scheduleRequest||!confirm('Cancel scheduled launch #'+id+'?'))return;
-          button.disabled=true;
-          try{
-            await api(projectPath('/launches/'+id+'/cancel',project),{method:'POST',body:'{}'});
-            if(request===scheduleRequest)loadScheduled();
-          }catch(error){if(request===scheduleRequest)status.textContent=error.message;}
-        };
-      }catch(error){if(request===scheduleRequest)status.textContent=error.message;}
+      for(const button of list.querySelectorAll('button'))button.onclick=async()=>{
+        const id=button.dataset.cancelLaunch;
+        const current=()=>button.isConnected&&project===scheduleProject&&project===$('#launch-project-select').value&&scheduled.open&&$('#launch-dialog').open;
+        if(!current()||!confirm('Cancel scheduled launch #'+id+'?'))return;
+        button.disabled=true;
+        try{
+          await api(projectPath('/launches/'+id+'/cancel',project),{method:'POST',body:'{}'});
+          if(current())loadScheduled();
+        }catch(error){if(current())$('#scheduled-status').textContent=error.message;}
+      };
+    }
+    async function loadScheduled(direction='refresh'){
+      const request=++scheduleRequest,project=$('#launch-project-select').value;
+      const status=$('#scheduled-status'),list=$('#scheduled-list'),older=$('#scheduled-more'),newer=$('#scheduled-newer');
+      if(scheduleProject!==project){
+        scheduleProject=project;schedulePage=null;schedulePages=[{offset:0}];scheduleIndex=0;list.replaceChildren();
+      }
+      if(!scheduled.open||!project){
+        schedulePage=null;schedulePages=[{offset:0}];scheduleIndex=0;list.replaceChildren();status.textContent='';syncScheduledControls();return;
+      }
+      if((direction==='older'&&!schedulePage?.has_more)||(direction==='newer'&&scheduleIndex===0))return;
+      const currentPage=schedulePages[scheduleIndex];
+      const target=direction==='older'
+        ? {before:schedulePage.next_before,through:schedulePage.through,revision:schedulePage.revision,offset:currentPage.offset+schedulePage.items.length}
+        : direction==='newer' ? schedulePages[scheduleIndex-1] : {offset:0};
+      status.textContent=direction==='refresh'?'Loading launches…':`Loading ${direction} launches…`;
+      older.disabled=newer.disabled=true;
+      try{
+        const result=await api(projectPath(query('/launches',{limit:10,...(target.before==null?{}:{before:target.before,through:target.through,revision:target.revision})}),project));
+        if(request!==scheduleRequest||project!==$('#launch-project-select').value||!scheduled.open)return;
+        if(direction==='older'){
+          schedulePages=schedulePages.slice(0,scheduleIndex+1);schedulePages.push(target);scheduleIndex++;
+        }else if(direction==='newer')scheduleIndex--;
+        else{schedulePages=[target];scheduleIndex=0;}
+        schedulePage=result;syncScheduledControls();
+        status.textContent=result.items.length?`Showing ${target.offset+1}–${target.offset+result.items.length} of ${result.total}`:'No scheduled launches.';
+        renderScheduledRows(project,result.items);
+      }catch(error){
+        if(request===scheduleRequest&&project===$('#launch-project-select').value&&scheduled.open){
+          if(error.status===409&&direction!=='refresh'){
+            status.textContent='Scheduled launches changed. Reloading newest…';
+            void loadScheduled();
+          }else{
+            status.textContent=`Could not load ${direction==='refresh'?'':direction+' '}launches. ${error.message}`;
+            syncScheduledControls();
+          }
+        }
+      }finally{if(request===scheduleRequest){older.disabled=false;newer.disabled=false;}}
     }
     scheduled.ontoggle=()=>loadScheduled();
     $('#scheduled-refresh').onclick=()=>loadScheduled();
-    $('#scheduled-more').onclick=()=>loadScheduled(true);
+    $('#scheduled-more').onclick=()=>loadScheduled('older');
+    $('#scheduled-newer').onclick=()=>loadScheduled('newer');
     async function setLaunchProject() {
       syncTiming();loadScheduled();
       syncLaunchHold();

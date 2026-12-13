@@ -8910,6 +8910,21 @@ test('a slow receipt check does not hold up newly arrived messages',async()=>fix
   }finally{held.release();await held.remove();}
 }));
 
+test('polling keeps focus on the same project or shared lock action', async () => fixture(async (page,data) => {
+  const project=projectId(1);
+  data.locks=[{id:1,project,name:'Local A',about:'First',disabled:false},{id:2,project,name:'Local B',about:'Second',disabled:false}];
+  data['global-locks']=[{id:1,name:'Shared A',about:'First',disabled:false,project_count:null,max_ttl:900},{id:2,name:'Shared B',about:'Second',disabled:false,project_count:null,max_ttl:900}];
+  await manualPolling(page); await reloadPage(page);
+  for (const [selector,key] of [['#locks','locks'],['#global-lock-list','global-locks']]) {
+    const buttons=page.locator(`${selector} [data-action="disable-lock"]`);
+    await buttons.nth(1).focus();
+    const focused=await page.evaluate(()=>document.activeElement.dataset.lockId);
+    data[key][0].about='Changed first lock';
+    await page.evaluate(()=>refresh());
+    assert.equal(await page.evaluate(()=>document.activeElement.dataset.lockId),focused,`${key} focus must stay on the same lock`);
+  }
+}));
+
 test('project and cross-project locks can be disabled and enabled independently of the lease', async () => fixture(async (page,data) => {
   const project = projectId(1), name = 'Device & tools';
   data.locks = [{id:1,project,name,about:'Local test device',holder:null,disabled:false}];
@@ -9786,6 +9801,53 @@ test('model notes page back with keyboard and retain the chosen agent context on
   assert.match(await notes.innerText(),/fiction-a/);assert.equal(await prev.isHidden(),true);
   assert.equal(await page.locator('#cost-filter [name=agent]').inputValue(),'1');
   assert.ok(await page.locator('#cost-dialog').evaluate(node=>node.scrollWidth<=node.clientWidth+2));
+}));
+
+test('scheduled launches keep a bounded page on failure and navigate newer or older', async () => fixture(async (page,data) => {
+  const launches=Array.from({length:23},(_,index)=>({id:23-index,name:`Example ${23-index}`,state:'queued',launcher:0,model:'gpt-6-luna',provider:'codex',due:1800000000+index}));
+  let failOlder=false,staleOlder=false;
+  await page.route('**/launches**',route=>{
+    if(route.request().method()==='POST')return route.fulfill({json:{canceled:true}});
+    const url=new URL(route.request().url()),before=Number(url.searchParams.get('before')||24);
+    if(before<24&&failOlder){failOlder=false;return route.fulfill({status:503,json:{error:'Temporary list error'}});}
+    if(before<24&&staleOlder){staleOlder=false;launches[0].name='Updated 23';return route.fulfill({status:409,json:{error:'List changed'}});}
+    const matches=launches.filter(item=>item.id<before),items=matches.slice(0,10);
+    return route.fulfill({json:{items,total:23,has_more:matches.length>10,next_before:items.at(-1)?.id,through:23,revision:'example-1'}});
+  });
+  await openLaunch(page);
+  await page.locator('#scheduled > summary').click();
+  await page.waitForFunction(()=>document.querySelectorAll('#scheduled-list .bulk-item').length===10);
+  failOlder=true;
+  await page.locator('#scheduled-more').click();
+  await page.getByText('Temporary list error').waitFor();
+  assert.equal(await page.locator('#scheduled-list .bulk-item').count(),10,'failed older request keeps the current page');
+  const cancellation=page.waitForResponse(response=>response.request().method()==='POST'&&response.url().includes('/cancel'),{timeout:3000});
+  await page.locator('#scheduled-list [data-cancel-launch]').first().click();
+  await cancellation;
+  await page.locator('#scheduled-status').filter({hasText:'Showing 1–10 of 23'}).waitFor();
+  await page.locator('#scheduled-more').click();
+  await page.locator('#scheduled-status').filter({hasText:'Showing 11–20 of 23'}).waitFor();
+  assert.equal(await page.locator('#scheduled-list .bulk-item').count(),10);
+  await page.locator('#scheduled-more').click();
+  await page.waitForFunction(()=>document.querySelectorAll('#scheduled-list .bulk-item').length===3);
+  assert.match(await page.locator('#scheduled-status').textContent(),/Showing 21–23 of 23/);
+  for(const width of [1280,390,320]) {
+    await page.setViewportSize({width,height:844});
+    assert.ok(await page.locator('#launch-dialog').evaluate(node=>node.scrollWidth<=node.clientWidth+1));
+    if(process.env.ACOM_UI_SCREENSHOT_DIR)await page.screenshot({path:path.join(process.env.ACOM_UI_SCREENSHOT_DIR,`scheduled-pagination-${width}.png`)});
+  }
+  await page.locator('#scheduled-newer').focus();
+  await page.keyboard.press('Enter');
+  await page.locator('#scheduled-status').filter({hasText:'Showing 11–20 of 23'}).waitFor();
+  assert.equal(await page.locator('#scheduled-newer').isHidden(),false);
+  await page.locator('#scheduled-newer').click();
+  await page.locator('#scheduled-status').filter({hasText:'Showing 1–10 of 23'}).waitFor();
+  assert.equal(await page.locator('#scheduled-list .bulk-item').first().textContent().then(text=>text.includes('#23')),true);
+  assert.equal(await page.locator('#scheduled-newer').isHidden(),true);
+  staleOlder=true;
+  await page.locator('#scheduled-more').click();
+  await page.getByText('Updated 23').waitFor();
+  assert.equal(await page.locator('#scheduled-list .bulk-item').count(),10,'a changed cursor reloads the newest page');
 }));
 
 test('scheduling a launch uses the selected project and reset window, with cancellation',async()=>fixture(async(page,data)=>{
