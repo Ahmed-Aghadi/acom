@@ -111,7 +111,7 @@ test('pagination is bounded and cleanup needs preview, typed confirmation and a 
         calls.push({path,options});
         if(path.includes('/revisions'))return pruned?{...revisions,items:revisions.items.filter(row=>row.revision!==7)}:calls.filter(x=>x.path.includes('/revisions')).length===1?{...revisions,items:revisions.items.slice(0,2),has_more:true,next_after:8}:{...revisions,items:revisions.items.slice(2)};
         if(path.includes('/changes'))return pruned?{items:[],has_more:false}:changes;
-        if(path.includes('/prune')){if(JSON.parse(options.body).confirm){pruned=true;return {versions:1,latest_revision:9};}return {through:7,latest_revision:9,versions:1,bytes:100,preview_token:'preview-1'};}
+        if(path.includes('/prune')){if(JSON.parse(options.body).confirm){pruned=true;return {versions:1,latest_revision:9};}return {through:7,latest_revision:9,versions:1,bytes:100,releasable_payload_bytes:25,preview_token:'preview-1'};}
       },
       recoverCommand:revision=>`recover --revision ${revision}`
     });
@@ -122,6 +122,7 @@ test('pagination is bounded and cleanup needs preview, typed confirmation and a 
   await page.getByRole('button',{name:/Revision 7/}).click();
   await page.getByRole('button',{name:/Preview cleanup/}).click();
   await page.getByRole('button',{name:/Delete older revisions/}).waitFor();
+  assert.match(await page.locator('.abh-cleanup').textContent(), /25 bytes of compressed data/);
   assert.equal(await page.getByRole('button',{name:/Delete older revisions/}).isDisabled(),true);
   await page.getByLabel('Type DELETE to confirm').fill('DELETE');
   await page.getByRole('button',{name:/Delete older revisions/}).click();

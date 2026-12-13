@@ -168,7 +168,10 @@
         return box;
       }
       const preview=state.preview;
-      add(box,element('p','abh-meta',`Preview: ${Number(preview.versions||0).toLocaleString()} revisions · ${bytes(preview.bytes)} of revision data. Latest revision ${preview.latest_revision} will be kept. Disk space reclaimed may differ when chunks are shared.`));
+      const amount=Number.isFinite(preview.releasable_payload_bytes)
+        ?`This releases ${bytes(preview.releasable_payload_bytes)} of compressed data. SQLite may keep that space for reuse.`
+        :'Shared data can reduce the space released.';
+      add(box,element('p','abh-meta',`${Number(preview.versions||0).toLocaleString()} revisions · ${bytes(preview.bytes)} before compression. Latest revision ${preview.latest_revision} will be kept. ${amount}`));
       const label=element('label','','Type DELETE to confirm');
       const input=element('input','');input.type='text';input.autocomplete='off';input.setAttribute('aria-label','Type DELETE to confirm');input.dataset.key='cleanup-confirm';input.value=state.confirmText;
       const confirm=button('Delete older revisions',()=>void commitCleanup(preview),'delete-cleanup');confirm.className='abh-delete';confirm.disabled=state.confirmText!=='DELETE'||state.pruning||!preview.preview_token;
@@ -331,6 +334,9 @@
           const detail=item.status==='in_progress'?'In progress · captured through this time':item.status==='captured'?'Captured at turn end':item.status;
           add(node,element('div','log-kind',[item.provider,item.provider_version,detail].filter(Boolean).join(' · ')),
             element('div','meta',`${when(item.captured_at)} · ${fmt(item.files)} file${item.files===1?'':'s'} · ${fmt(item.bytes)} bytes`));
+          if(Number.isFinite(item.retained_history_payload_bytes)&&item.retained_history_payload_bytes>0){
+            add(node,element('div','meta',`${bytes(item.retained_history_payload_bytes)} of compressed history · Data shared with other sessions is counted here too.`));
+          }
           const line=element('div','copy-line'), code=element('code','log-title',command(item.session));
           code.id='backup-command-'+item.id;
           add(line,code,copy(code.id));node.append(line);

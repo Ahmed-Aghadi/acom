@@ -9571,11 +9571,13 @@ for(const width of [375,1280])test(`activity shows reported work, pages on upwar
 
 test('native backups refresh from the first page after cleanup and copy a project-scoped recovery command',async()=>fixture(async(page,data)=>{
   data.agents=[{id:1,name:'Worker',state:'idle',harness:'codex',project:projectId(1)}];
-  data.backups=Array.from({length:13},(_,i)=>({id:i+1,session:'test-'+(i+1),provider:'codex',files:1,bytes:150,captured_at:1720000010,status:'captured'}));
+  data.backups=Array.from({length:13},(_,i)=>({id:i+1,session:'test-'+(i+1),provider:'codex',files:1,bytes:150,retained_history_payload_bytes:35,captured_at:1720000010,status:'captured'}));
   await manualPolling(page);await reloadPage(page);
   await page.locator('[data-action=details]').click();await page.locator('#agent-tabs-configuration').click();
   await page.locator('#agent-backups > summary').click();
   const commands=page.locator('#backup-items [data-copy-target]');
+  await commands.first().waitFor();
+  assert.match(await page.locator('#backup-items').textContent(), /35 bytes of compressed history/);
   await page.locator('#backups-more').click();
   await page.waitForFunction(()=>document.querySelectorAll('#backup-items [data-copy-target]').length===13);
   data.backups=data.backups.slice(2);
