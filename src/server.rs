@@ -103,8 +103,15 @@ pub fn serve(port: u16, hold: bool) {
                 if let Err(e) = app.tick() {
                     e.report("tick");
                 }
+                let issue = app
+                    .global
+                    .issue(crate::issues::USAGE_SAVE, None)
+                    .subject("schedule");
                 if let Err(e) = crate::usage::schedule(&app.global) {
+                    issue.record(json!({"operation":"schedule","status":e.0}));
                     e.report("schedule usage checks");
+                } else {
+                    issue.resolved();
                 }
             }
         });
@@ -153,7 +160,12 @@ fn handle(app: &Arc<Workspace>, mut req: tiny_http::Request) {
         Ok(Reply::Text(t)) => (200, t.to_string(), "text/plain; charset=utf-8"),
         Ok(Reply::Script(s)) => (200, s.to_string(), "text/javascript; charset=utf-8"),
         Ok(Reply::Json(v)) => (200, v.to_string(), "application/json"),
-        Err(Fail(code, msg)) => (code, error_body(&msg), "application/json"),
+        Err(Fail(code, msg)) => {
+            if code >= 500 {
+                record_request_error(app, &method, path, code);
+            }
+            (code, error_body(&msg), "application/json")
+        }
     };
     let header = tiny_http::Header::from_bytes("Content-Type", ctype).unwrap();
     let response = tiny_http::Response::from_string(body)
@@ -170,11 +182,49 @@ fn handle(app: &Arc<Workspace>, mut req: tiny_http::Request) {
             .raw_print(&mut writer, version, &headers, false, None)
             .and_then(|()| std::io::Write::flush(&mut writer));
         if let Err(error) = confirm(written.is_ok()) {
+            app.global
+                .issue(crate::issues::RECEIPTS, None)
+                .record(json!({"status":error.0}));
             error.report("record delivered message receipts");
         }
     } else {
         let _ = req.respond(response);
     }
+}
+
+// Paths, parameters and arbitrary errors can all contain private project data.
+// Store only the known route family and the owner-visible result.
+fn record_request_error(ws: &Workspace, method: &str, path: &str, status: u16) {
+    let mut segments = path.split('/').filter(|v| !v.is_empty());
+    let mut family = segments.next().unwrap_or("");
+    let engine = if family == "p" {
+        let Some(id) = segments.next() else {
+            return;
+        };
+        let Ok(engine) = ws.lookup(id) else {
+            return;
+        };
+        family = segments.next().unwrap_or("");
+        engine
+    } else {
+        ws.global.clone()
+    };
+    let family = match family {
+        "issues" => return,
+        "projects" | "agents" | "threads" | "messages" | "settings" | "usage" | "storage"
+        | "activity" | "metrics" | "locks" | "history" | "overview" | "dashboard" | "configs"
+        | "global-settings" | "subscriptions" | "inbox" => family,
+        _ => "other",
+    };
+    let kind = if method == "GET" {
+        crate::issues::HTTP_READ
+    } else {
+        crate::issues::HTTP_WRITE
+    };
+    engine
+        .issue(kind, None)
+        .subject(family)
+        .record(json!({"resource":family,"status":status}));
 }
 
 fn request_body(app: &App, req: &mut tiny_http::Request, method: &str) -> R<Value> {
@@ -1209,17 +1259,17 @@ fn route(app: &Arc<App>, method: &str, p: &[&str], q: &Query, b: &Value) -> R<Re
                 b["preview_token"].as_str(),
                 confirm,
             )?;
-            if confirm {
-                if let Err(error) = app.lock().log_for(
+            if confirm
+                && let Err(error) = app.lock().log_for(
                     agent,
                     "user",
                     &format!(
                         "pruned native revisions through {} for agent {agent}",
                         b["through"]
                     ),
-                ) {
-                    result["audit_warning"] = json!(error.1);
-                }
+                )
+            {
+                result["audit_warning"] = json!(error.1);
             }
             J(result)
         }

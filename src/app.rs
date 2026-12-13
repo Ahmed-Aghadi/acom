@@ -219,7 +219,7 @@ impl Fail {
     }
 }
 
-fn report_diagnostic(message: std::fmt::Arguments<'_>) {
+pub(crate) fn report_diagnostic(message: std::fmt::Arguments<'_>) {
     let timestamp: chrono::DateTime<chrono::Utc> = SystemTime::now().into();
     eprintln!("[{}] {message}", timestamp.format("%Y-%m-%dT%H:%M:%SZ"));
 }
@@ -817,6 +817,7 @@ struct DashboardCache {
 }
 
 pub struct App {
+    pub(crate) issues: Arc<crate::issues::Store>,
     dashboard_cache: Mutex<DashboardCache>,
     pub(crate) activity: crate::activity::Capture,
     pub(crate) project_names: Arc<std::sync::RwLock<ProjectNames>>,
@@ -1180,6 +1181,7 @@ pub struct Agent {
     pub pause_from: Option<String>,
     pub paused_at: Option<i64>,
     pub done_req: bool,
+    pub turns: i64,
     pub problem: Option<String>,
 }
 
@@ -1422,7 +1424,7 @@ impl St {
         self.db
             .query_row(
                 "SELECT name,grp,task,harness,model,effort,state,rest,session_id,launched_by,
-                        pause_from,paused_at,done_req,project,problem FROM agents WHERE id=?1",
+                        pause_from,paused_at,done_req,project,problem,turns FROM agents WHERE id=?1",
                 [id],
                 |r| {
                     Ok(Agent {
@@ -1442,6 +1444,7 @@ impl St {
                         done_req: r.get::<_, i64>(12)? != 0,
                         project: r.get(13)?,
                         problem: r.get(14)?,
+                        turns: r.get(15)?,
                     })
                 },
             )
@@ -2421,7 +2424,8 @@ impl App {
     #[cfg(test)]
     pub fn open(home: PathBuf, url: String) -> R<Arc<App>> {
         let shared = home.join("shared.db");
-        let app = Self::open_shared(home, url, &shared, Default::default())?;
+        let issues = Arc::new(crate::issues::Store::new(home.join("issues.db")));
+        let app = Self::open_shared(home, url, &shared, Default::default(), issues)?;
         app.lock()
             .db
             .execute("UPDATE global.usage_checks SET in_flight=0", [])?;
@@ -2433,6 +2437,7 @@ impl App {
         url: String,
         shared: &std::path::Path,
         project_names: Arc<std::sync::RwLock<ProjectNames>>,
+        issues: Arc<crate::issues::Store>,
     ) -> R<Arc<App>> {
         private_directory(&home.join("logs")).map_err(|e| Fail(500, e.to_string()))?;
         let home = std::fs::canonicalize(home).map_err(|e| Fail(500, e.to_string()))?;
@@ -2511,6 +2516,7 @@ impl App {
             home.join("metrics.db"),
         ));
         let app = Arc::new(App {
+            issues,
             dashboard_cache: Mutex::default(),
             activity: Default::default(),
             project_names,
@@ -2539,6 +2545,18 @@ impl App {
         })?;
         std::fs::write(app.home.join("server-url"), &app.url)
             .map_err(|e| Fail(500, format!("cannot save server ownership marker: {e}")))?;
+        let recorder = app.issue(crate::issues::METRICS, None).subject("open");
+        if app
+            .metric_history
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .store
+            .is_none()
+        {
+            recorder.record(json!({"phase":"open"}));
+        } else {
+            recorder.resolved();
+        }
         Ok(app)
     }
 
@@ -2634,6 +2652,8 @@ impl App {
                 }
                 Ok(())
             })?;
+                self.issue(crate::issues::START, Some(id))
+                    .record(json!({"phase":"launch","status":e.0}));
                 return Err(e);
             }
         };
@@ -3180,6 +3200,21 @@ impl App {
             }
             Ok(())
         })?;
+        let incident = self
+            .issue(crate::issues::TURN, Some(id))
+            .session(a.session.as_deref())
+            .turn(a.turns);
+        if failed {
+            let cause = failure
+                .as_ref()
+                .map_or(crate::harness::FailureKind::ProcessExit, |failure| {
+                    failure.kind
+                });
+            incident.record(json!({"provider":a.harness,"cause":cause}));
+        } else {
+            incident.resolved();
+            self.issue(crate::issues::START, Some(id)).resolved();
+        }
         st.procs.remove(&id);
         st.reaped.remove(&id);
         if let Err(e) = self.maybe_wake(&mut st, id) {
@@ -3317,9 +3352,14 @@ impl App {
                     Ok(())
                 });
                 match result {
-                    Ok(()) => break,
+                    Ok(()) => {
+                        app.issue(crate::issues::CLEANUP, Some(id)).resolved();
+                        break;
+                    }
                     Err(e) => {
                         if last_error.as_deref() != Some(e.1.as_str()) {
+                            app.issue(crate::issues::CLEANUP, Some(id))
+                                .record(json!({"status":e.0,"operation":action}));
                             app.report_agent_error(
                                 id,
                                 format_args!("{action} cleanup incomplete; retrying: {}", e.1),

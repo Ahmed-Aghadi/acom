@@ -130,7 +130,13 @@ impl Input {
                 if sent { "written" } else { "failed" },
                 &text,
             );
+            if !sent {
+                app.issue(crate::issues::INPUT, Some(id))
+                    .record(serde_json::json!({"streaming":self.stream.is_some()}));
+            }
             if let Err(error) = app.finish_notifications(id, &notifications, sent) {
+                app.issue(crate::issues::RECEIPTS, Some(id))
+                    .record(serde_json::json!({"status":error.0,"phase":"prompt"}));
                 app.report_agent_error(
                     id,
                     format_args!("record prompt notification receipts: {}", error.1),

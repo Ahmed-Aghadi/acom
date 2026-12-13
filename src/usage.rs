@@ -363,6 +363,9 @@ pub fn schedule(app: &Arc<App>) -> R<()> {
 
 fn complete(app: &Arc<App>, provider: &str, result: Result<Vec<Window>, String>) {
     if let Err(e) = finish(app, provider, result) {
+        app.issue(crate::issues::USAGE_SAVE, None)
+            .subject(provider)
+            .record(json!({"provider":provider,"status":e.0}));
         e.report(format_args!("save {provider} usage check"));
         let mut st = app.lock();
         // Retain ownership until storage recovers. Retry cleanup, not the provider
@@ -389,6 +392,14 @@ fn complete(app: &Arc<App>, provider: &str, result: Result<Vec<Window>, String>)
 pub fn finish(app: &Arc<App>, provider: &str, result: Result<Vec<Window>, String>) -> R<()> {
     let st = app.lock();
     let interval = st.global_settings()?.usage_poll_secs;
+    let success = result.is_ok();
+    // A machine with only one installed client does not have an incident
+    // just because the other provider has never supplied a reading.
+    let previous: Option<i64> = st.db.query_row(
+        "SELECT max(checked_at) FROM global.usage_checks WHERE provider=?1",
+        [provider],
+        |r| r.get(0),
+    )?;
     match result {
         Ok(mut windows) => {
             let marker = rows(
@@ -438,6 +449,16 @@ pub fn finish(app: &Arc<App>, provider: &str, result: Result<Vec<Window>, String
             )?;
         }
     }
+    drop(st);
+    let issue = app.issue(crate::issues::USAGE, None).subject(provider);
+    if success {
+        issue.resolved();
+    } else if let Some(last) = previous {
+        issue.record(json!({"provider":provider,"last_success":last}));
+    }
+    app.issue(crate::issues::USAGE_SAVE, None)
+        .subject(provider)
+        .resolved();
     Ok(())
 }
 

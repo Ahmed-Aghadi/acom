@@ -3,6 +3,7 @@ mod app;
 mod archive;
 mod compression;
 mod harness;
+mod issues;
 mod lock_run;
 mod metrics;
 mod native_backup;
@@ -1526,6 +1527,11 @@ enum Cmd {
     UsageCheck {
         #[arg(value_parser = ["claude", "codex"])]
         provider: String,
+    },
+    /// Inspect and acknowledge operational issues for this installation.
+    Issues {
+        #[command(subcommand)]
+        cmd: issues::cli::Command,
     },
     /// On-demand disk usage and optional logs/native cleanup.
     Storage {
@@ -3085,6 +3091,7 @@ fn main() {
             owner_cli::require_owner();
             owner_cli::emit(post("/usage/check", json!({"provider":provider})));
         }
+        Cmd::Issues { cmd } => cmd.run(),
         Cmd::Storage { cmd } => owner_cli::storage(cmd),
         Cmd::Metrics { cmd, global } => owner_cli::metrics(cmd, global),
         Cmd::Watch { args } => owner_watch::run(args),

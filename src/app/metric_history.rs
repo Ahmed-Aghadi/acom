@@ -309,6 +309,10 @@ impl App {
                 history.sampled_at = None;
                 history.captured_generations.clear();
                 history.error = None;
+                self.issue(crate::issues::METRICS, None)
+                    .subject("open")
+                    .resolved();
+                self.issue(crate::issues::METRICS, None).resolved();
                 history.error_at = None;
             }
             Err(error) => {
@@ -1035,6 +1039,8 @@ impl App {
             Err(std::sync::TryLockError::WouldBlock) => return,
         };
         if history.store.is_some() {
+            self.issue(crate::issues::METRICS, None)
+                .record(json!({"phase":"capture","status":error.0}));
             history.error = Some(error.1.chars().take(500).collect());
             history.error_at = Some(now());
         }

@@ -154,6 +154,27 @@ test('a synthetic resumed session retains, compares, recovers and explicitly pru
   const latest = revisions.latest_revision;
   assert.ok(latest > first);
   assert.equal(revisions.items.length, 2, 'no automatic pruning');
+  const issue = await waitFor(async () => {
+    const result = await request('/issues?project=' + project.id + '&agent_id=' + agent);
+    return result.value.items.find(item => item.code === 'native.rewrite');
+  }, 'rewrite alert');
+  assert.equal(issue.session, session);
+  assert.equal(issue.details.previous, first);
+  assert.equal(issue.details.revision, latest);
+  assert.equal(issue.turn, 2);
+  assert.equal(issue.occurrences, 1);
+  assert.doesNotMatch(JSON.stringify(issue), /alpha|omega|rollout-/);
+  const issues = ['--project', project.id, 'issues'];
+  const inspect = await cli([...issues, 'read', String(issue.id)]);
+  assert.equal(inspect.code, 0, inspect.err);
+  assert.deepEqual(JSON.parse(inspect.out), issue);
+  const wrongProject = '00000000-0000-4000-8000-000000000001';
+  const action = '/issues/' + issue.id + '/acknowledge';
+  assert.equal((await request(action, { project: wrongProject, version: issue.version })).status, 404);
+  const reviewed = await cli([...issues, 'acknowledge', String(issue.id), '--version', String(issue.version)]);
+  assert.equal(reviewed.code, 0, reviewed.err);
+  assert.ok(JSON.parse(reviewed.out).acknowledged_at);
+  assert.equal((await request(action, { version: issue.version })).status, 409);
   const cliBase = ['--project', project.id, 'storage'];
   const listed = await cli([...cliBase, 'revisions', String(agent), session, '--limit', '1']);
   assert.equal(listed.code, 0, listed.err);
@@ -199,4 +220,6 @@ test('a synthetic resumed session retains, compares, recovers and explicitly pru
   const unavailable = await api(`${base}/recover`, { session, destination: deletedOutput, revision: first });
   assert.notEqual(unavailable.status, 200, 'removed revisions cannot be recovered');
   assert.equal(fs.existsSync(deletedOutput), false);
+  const retained = await request('/issues/' + issue.id);
+  assert.equal(retained.value.details.previous, first, 'review history survives explicit removal of the older bytes');
 }, true));

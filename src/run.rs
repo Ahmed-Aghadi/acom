@@ -363,6 +363,8 @@ fn capture(app: &App, id: i64, source: u8, line: impl AsRef<[u8]>, at: i64) -> b
     match app.activity.write(&app.home, id, source, line.as_ref(), at) {
         Ok(new_second) => new_second,
         Err(e) => {
+            app.issue(crate::issues::ACTIVITY, Some(id))
+                .record(serde_json::json!({"phase":"write","status":e.0}));
             app.report_agent_error(id, format_args!("could not capture activity: {}", e.1));
             true
         }
@@ -386,6 +388,8 @@ pub(crate) fn record_input(app: &App, id: i64, title: &str, state: &str, text: &
 
 fn flush_capture(app: &App, id: i64) {
     if let Err(e) = app.activity.flush(id) {
+        app.issue(crate::issues::ACTIVITY, Some(id))
+            .record(serde_json::json!({"phase":"flush","status":e.0}));
         app.report_agent_error(id, format_args!("could not flush activity: {}", e.1));
     }
 }
@@ -411,6 +415,8 @@ fn stdout_line(
     if capture(app, id, source, line, at)
         && let Err(error) = app.record_output(id, at)
     {
+        app.issue(crate::issues::EVENT, Some(id))
+            .record(serde_json::json!({"phase":"output","status":error.0}));
         app.report_agent_error(id, format_args!("couldn't record output time: {}", error.1));
     }
     let Ok(value) = serde_json::from_slice(line) else {
@@ -782,6 +788,8 @@ pub(crate) fn activate_turn(app: &Arc<App>, st: &mut St, id: i64, mut turn: Prep
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
                     Err(e) => {
+                        app.issue(crate::issues::OUTPUT, Some(id))
+                            .record(serde_json::json!({"io_kind":format!("{:?}",e.kind())}));
                         app.report_agent_error(
                             id,
                             format_args!("could not read harness output: {e}"),
@@ -812,11 +820,15 @@ pub(crate) fn activate_turn(app: &Arc<App>, st: &mut St, id: i64, mut turn: Prep
             ended_at,
         );
         if let Err(e) = app.activity.finish(id) {
+            app.issue(crate::issues::ACTIVITY, Some(id))
+                .record(serde_json::json!({"phase":"finish","status":e.0}));
             app.report_agent_error(id, format_args!("could not close activity log: {}", e.1));
         }
         let mut last_error = None;
         while let Err(e) = app.turn_ended(id, pid, ok, exit_error.as_deref()) {
             if last_error.as_deref() != Some(e.1.as_str()) {
+                app.issue(crate::issues::EXIT, Some(id))
+                    .record(serde_json::json!({"status":e.0}));
                 app.report_agent_error(
                     id,
                     format_args!("couldn't save turn exit; retrying: {}", e.1),
@@ -825,6 +837,7 @@ pub(crate) fn activate_turn(app: &Arc<App>, st: &mut St, id: i64, mut turn: Prep
             }
             thread::sleep(Duration::from_secs(1));
         }
+        app.issue(crate::issues::EXIT, Some(id)).resolved();
         app.capture_agent_metrics(id, true);
     });
 }
@@ -858,6 +871,8 @@ fn cleanup_ended_turn(app: &Arc<App>, id: i64, pid: u32, ok: bool, drained: bool
     if (kill || finishing)
         && let Err(error) = app.finish_stop(&mut st, id, "turn", None)
     {
+        app.issue(crate::issues::CLEANUP, Some(id))
+            .record(serde_json::json!({"operation":"turn","status":error.0}));
         app.report_agent_error(
             id,
             format_args!("couldn't begin owned-tool cleanup: {}", error.1),
@@ -895,6 +910,8 @@ fn apply(app: &Arc<App>, id: i64, harness: &str, asked: &str, ev: Event) {
         Event::Model(m) => app.check_model(id, asked, &m),
     };
     if let Err(e) = r {
+        app.issue(crate::issues::EVENT, Some(id))
+            .record(serde_json::json!({"phase":"event","status":e.0}));
         app.report_agent_error(id, format_args!("{}", e.1));
     }
 }
@@ -942,13 +959,26 @@ fn follow_side_file(
     let mut partial = Vec::new();
     let mut backup_at = None;
     let mut backup_report = BackupReport::default();
-    let project_path = app.lock().project(1).ok().map(|(_, path)| path);
+    let (project_path, turn) = {
+        let st = app.lock();
+        (
+            st.project(1).ok().map(|(_, path)| path),
+            st.db
+                .query_row("SELECT turns FROM agents WHERE id=?", [id], |r| {
+                    r.get::<_, i64>(0)
+                })
+                .unwrap_or_default(),
+        )
+    };
     'follow: loop {
         let finished = done.load(Ordering::SeqCst);
         flush_capture(app, id);
         let current = match current_session(app, id) {
             Ok(session) => session,
             Err(error) => {
+                app.issue(crate::issues::NATIVE_READ, Some(id))
+                    .turn(turn)
+                    .record(serde_json::json!({"status":error.0,"provider":harness}));
                 app.report_agent_error(
                     id,
                     format_args!("couldn't check native session: {}", error.1),
@@ -999,6 +1029,9 @@ fn follow_side_file(
                         continue 'follow;
                     }
                     Err(error) => {
+                        app.issue(crate::issues::NATIVE_READ, Some(id))
+                            .turn(turn)
+                            .record(serde_json::json!({"status":error.0,"provider":harness}));
                         app.report_agent_error(
                             id,
                             format_args!("couldn't check native session: {}", error.1),
@@ -1026,9 +1059,51 @@ fn follow_side_file(
                 path.as_deref(),
                 finished,
             ) {
-                Ok(()) => backup_report.reset(),
+                Ok(notice) => {
+                    backup_report.reset();
+                    let key = crate::paging::fingerprint(session);
+                    app.issue(crate::issues::NATIVE_BACKUP, Some(id))
+                        .subject(&key)
+                        .resolved();
+                    if finished {
+                        app.issue(crate::issues::NATIVE_FINAL, Some(id))
+                            .subject(&key)
+                            .resolved();
+                    }
+                    if let Some(change) = notice {
+                        // The backup transaction has committed. The incident is a pointer
+                        // to the retained evidence, never a second copy of its contents.
+                        app.issue(crate::issues::NATIVE_REWRITE, Some(id))
+                            .turn(turn)
+                            .session(Some(session))
+                            .subject(&format!("{}-{}", key, change.revision))
+                            .record(
+                                serde_json::json!({"provider":harness,"revision":change.revision,
+                                "previous":change.previous,"changes":change.changes,
+                                "first_difference":change.first_difference,"kind":change.kind}),
+                            );
+                        app.report_agent_error(id,format_args!(
+                            "native backup: earlier content changed, retained revisions {} and {} for review",
+                            change.previous,change.revision));
+                    }
+                }
                 Err(e) => {
                     if let Some(consecutive) = backup_report.failure(&e, finished, Instant::now()) {
+                        let kind = if finished {
+                            crate::issues::NATIVE_FINAL
+                        } else {
+                            crate::issues::NATIVE_BACKUP
+                        };
+                        let mut facts = crate::native_backup::change_evidence(&e)
+                            .unwrap_or_else(|| serde_json::json!({}));
+                        facts["provider"] = serde_json::json!(harness);
+                        facts["io_kind"] = serde_json::json!(format!("{:?}", e.kind()));
+                        facts["consecutive"] = serde_json::json!(consecutive);
+                        app.issue(kind, Some(id))
+                            .turn(turn)
+                            .session(Some(session))
+                            .subject(&crate::paging::fingerprint(session))
+                            .record(facts);
                         app.report_agent_error(
                             id,
                             format_args!(

@@ -272,3 +272,23 @@ test('user guide, API reference and command help work offline without creating s
     assert.equal(fs.existsSync(env.ACOM_HOME),false);
   } finally {fs.rmSync(root,{recursive:true,force:true});}
 });
+
+test('the issues directory is owner-only, validates scope and keeps empty reads cheap',()=>fixture(async({api,cli,ok,project,base})=>{
+  const all=await ok(['issues','list']);
+  assert.deepEqual(all.items,[]);
+  assert.deepEqual(all.counts,{open:0,acknowledged:0,resolved:0,all:0});
+  assert.deepEqual((await api('/issues/summary')).value,all.counts);
+  assert.deepEqual(await ok(['--project',project.id,'issues','list','--agent-id','1','--state','all']), (await api('/issues?project='+project.id+'&agent_id=1&state=all')).value);
+  const poll=await api('/issues?since='+all.revision);
+  assert.equal(poll.value.unchanged,true);
+  assert.equal((await api('/issues?state=resolved&revision='+all.revision)).status,409);
+  for(const suffix of ['?state=invalid','?agent_id=1','?project=000','?agent_id=0&project='+project.id,'?limit=0','?state=open&state=open','?via=1','/summary?unknown=1']){
+    assert.equal((await api('/issues'+suffix)).status,400,suffix);
+  }
+  for(const body of [{},{version:0},{version:null},{version:'1'},{version:1,agent:1}]){
+    assert.equal((await api('/issues/1/acknowledge',body)).status,400);
+  }
+  assert.equal((await api('/issues/1/acknowledge',{version:1})).status,404);
+  assert.notEqual((await cli(['issues','list'],{extraEnv:{ACOM_ID:'1',ACOM_URL:base+'/p/'+project.id}})).code,0);
+  assert.deepEqual(await ok(['issues','list']),all);
+}));

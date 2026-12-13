@@ -217,3 +217,25 @@ test('recognized quota interruption after a reconnect diagnostic pauses without 
   assert.deepEqual(await f.failures(id), []);
   await delay(2200); assert.equal(f.runs(id).length, 1, 'quota interruptions do not enter crash recovery');
 }));
+
+test('operational issues follow real crash and recovery without copying private provider text',async()=>fixture(async f=>{
+  f.config.crash_retries['gpt-6-sol']=retryRule;await f.save();
+  const id=await f.launch('TERMINAL_FAILURE');f.release(id);
+  await until(async()=>(await f.view(id)).state==='crashed','committed crash');
+  const path='/issues?project='+f.project+'&agent_id='+id;
+  const issues=await f.api('GET',path);
+  const crash=issues.items.find(item=>item.code==='agent.failed');
+  assert.ok(crash);
+  assert.equal(crash.turn,1);
+  assert.equal(crash.project,f.project);assert.equal(crash.agent,id);
+  assert.equal(crash.severity,'error');
+  assert.ok(!JSON.stringify(issues).includes(terminal));
+  const ack=await f.api('POST','/issues/'+crash.id+'/acknowledge',{version:crash.version});
+  assert.ok(ack.acknowledged_at);
+  assert.equal((await f.api('GET',path)).counts.acknowledged,1);
+  const reopened=await f.api('POST','/issues/'+crash.id+'/reopen',{version:ack.version});
+  assert.equal(reopened.acknowledged_at,null);
+  await until(async()=>(await f.view(id)).state==='idle','retry succeeds');
+  const history=await f.api('GET',path+'&state=resolved');
+  assert.ok(history.items.some(item=>item.id===crash.id&&item.resolved_at>=item.last_at));
+}));

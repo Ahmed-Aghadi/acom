@@ -478,6 +478,51 @@ fn route_inner(ws: &Arc<Workspace>, method: &str, p: &[&str], q: &Query, b: &Val
         return reply;
     }
     match (method, p) {
+        ("GET", ["issues"] | ["issues", "summary"]) => {
+            let summary = p.len() == 2;
+            allowed_query(
+                q,
+                if summary {
+                    "project agent_id"
+                } else {
+                    "project agent_id state before after through since revision max_bytes limit"
+                },
+            )?;
+            let project = q.get("project");
+            let filter = crate::issues::Filter {
+                project: project.as_deref(),
+                agent: q.int("agent_id")?,
+            };
+            let store = &ws.global.issues;
+            if summary {
+                return Ok(J(store.counts(filter)?));
+            }
+            Ok(J(store.list(
+                filter,
+                q.get("state").as_deref().unwrap_or("open"),
+                page(q)?,
+            )?))
+        }
+        ("GET", ["issues", key]) => {
+            allowed_query(q, "project offset max_bytes version")?;
+            let value = ws.global.issues.read(id(key)?)?;
+            check_issue_project(&value, q.get("project").as_deref())?;
+            Ok(J(record(&ws.global, value, q)?))
+        }
+        ("POST", ["issues", key, action @ ("acknowledge" | "reopen")]) => {
+            archive_body(q, b, &["version", "project"])?;
+            let key = id(key)?;
+            let version = int(b, "version")?;
+            if b.get("project").is_some() {
+                let project = text(b, "project")?;
+                check_issue_project(&ws.global.issues.read(key)?, Some(&project))?;
+            }
+            Ok(J(ws.global.issues.acknowledge(
+                key,
+                version,
+                *action == "acknowledge",
+            )?))
+        }
         ("GET", ["storage"]) => {
             allowed_query(q, "project")?;
             Ok(J(ws.storage_usage(q.get("project").as_deref())?))
@@ -691,6 +736,16 @@ fn route_inner(ws: &Arc<Workspace>, method: &str, p: &[&str], q: &Query, b: &Val
             "project-owned commands require /p/<project UUID>/ in the URL",
         )),
     }
+}
+
+fn check_issue_project(issue: &Value, project: Option<&str>) -> R<()> {
+    if let Some(id) = project {
+        crate::workspace::validate_uuid(id)?;
+        if issue["project"] != id {
+            return Err(not_found("issue does not belong to this project"));
+        }
+    }
+    Ok(())
 }
 
 fn archive_body(q: &Query, b: &Value, allowed: &[&str]) -> R<()> {

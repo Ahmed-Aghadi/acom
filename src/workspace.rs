@@ -85,7 +85,14 @@ impl Workspace {
             require_directory(&global_home)?;
         }
         let shared = global_home.join("shared.db");
-        let global = App::open_shared(global_home, url.clone(), &shared, Default::default())?;
+        let issues = Arc::new(crate::issues::Store::new(global_home.join("issues.db")));
+        let global = App::open_shared(
+            global_home,
+            url.clone(),
+            &shared,
+            Default::default(),
+            issues,
+        )?;
         let instance_id = {
             let st = global.lock();
             st.db.execute_batch(SCHEMA)?;
@@ -255,6 +262,7 @@ impl Workspace {
             self.engine_url(id),
             &self.home.join("global/shared.db"),
             self.global.project_names.clone(),
+            self.global.issues.clone(),
         )?;
         engine.lock().starts_held = self.startup_hold(Some(id))?.project_held;
         Ok(engine)
@@ -877,12 +885,32 @@ impl Workspace {
         self.global.sample_metrics();
         let mut errors = Vec::new();
         for (id, engine) in self.engines() {
+            let issue = engine.issue(crate::issues::TICK, None);
             if let Err(error) = engine
                 .sync_accounts()
                 .map_err(|e| e.at("sync shared account state"))
                 .and_then(|_| engine.tick())
             {
+                let stage = error
+                    .1
+                    .split_once(':')
+                    .map(|(stage, _)| stage)
+                    .filter(|stage| {
+                        matches!(
+                            *stage,
+                            "sync shared account state"
+                                | "process subscriptions"
+                                | "expire locks"
+                                | "list projects for limit checks"
+                                | "start scheduled launches"
+                                | "drain pending wakes"
+                        )
+                    })
+                    .unwrap_or("maintenance");
+                issue.record(json!({"stage":stage,"status":error.0}));
                 errors.push(format!("project {id}: {}", error.1));
+            } else {
+                issue.resolved();
             }
             engine.sample_metrics();
         }
@@ -899,10 +927,16 @@ impl Workspace {
         let mut errors = Vec::new();
         for (id, engine) in engines {
             if let Err(error) = engine.shutdown() {
+                engine
+                    .issue(crate::issues::SHUTDOWN, None)
+                    .record(json!({"status":error.0}));
                 errors.push(format!("project {id}: {}", error.1));
             }
         }
         if let Err(error) = self.global.shutdown() {
+            self.global
+                .issue(crate::issues::SHUTDOWN, None)
+                .record(json!({"status":error.0}));
             errors.push(format!("global state: {}", error.1));
         }
         combined_errors(errors)
@@ -1097,10 +1131,25 @@ mod tests {
             )
         );
         assert_eq!(cursor(&blocked), before);
+        let pending = ws
+            .global
+            .issues
+            .list(Default::default(), "open", Default::default())
+            .unwrap();
+        assert_eq!(pending["total"], 1);
+        assert_eq!(pending["items"][0]["project"], id(&first));
+        assert_eq!(
+            pending["items"][0]["details"]["stage"],
+            "sync shared account state"
+        );
         assert!(cursor(&other) > before);
         locker.execute_batch("ROLLBACK").unwrap();
         ws.tick().unwrap();
         assert_eq!(cursor(&blocked), cursor(&other));
+        assert_eq!(
+            ws.global.issues.counts(Default::default()).unwrap()["resolved"],
+            1
+        );
     }
 
     #[test]
