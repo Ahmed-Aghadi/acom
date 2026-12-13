@@ -188,6 +188,7 @@ User commands (they act on the project the current folder is in):
   config create NAME --file FILE         Save settings JSON (- reads stdin)
   config update ID --file FILE [--name NAME] / config rename ID NAME / config delete ID
                                           Edits affect every project using that config; Default is read-only
+  permission-rules [--file FILE [--apply VERSION] [--notify]]   List, preview or apply grants
   wake-rule [--group NAME] [--set JSON --if-version V]   Project or group message wakes
   settings read / settings apply ID / settings custom --file FILE
                                           Inspect effective settings or select saved/Custom settings
@@ -1690,6 +1691,19 @@ enum Cmd {
         #[arg(long, conflicts_with = "replace")]
         preferences: Option<String>,
     },
+    /// List live rules. Preview a JSON change from a file, then apply with its version.
+    PermissionRules {
+        #[arg(long)]
+        file: Option<String>,
+        #[arg(long,requires="file",conflicts_with_all=["offset","after","version"])]
+        apply: Option<String>,
+        #[arg(long, requires = "file")]
+        notify: bool,
+        #[arg(long,requires="file",value_parser=clap::value_parser!(i64).range(0..))]
+        after: Option<i64>,
+        #[command(flatten)]
+        record: RecordArgs,
+    },
     /// Read preferences, or patch them with a JSON object and the observed version.
     Preferences {
         #[arg(value_parser=clap::value_parser!(i64).range(1..))]
@@ -3158,6 +3172,38 @@ fn main() {
                 return;
             }
             println!("group set to {}", short_label(&name));
+        }
+        Cmd::PermissionRules {
+            file,
+            apply,
+            notify,
+            after,
+            record,
+        } => {
+            owner_cli::require_owner();
+            let mut command = "acom permission-rules".to_string();
+            let v = if let Some(path) = file {
+                command += &format!(" --file {}", shell_word(&path));
+                let mut b = json!({"change":owner_cli::read_json(&path),"notify":notify});
+                if notify {
+                    command += " --notify";
+                }
+                if let Some(version) = apply {
+                    b["version"] = json!(version);
+                    post("/permission-rules", b)
+                } else {
+                    if let Some(id) = after {
+                        command += &format!(" --after {id}");
+                        b["after"] = json!(id);
+                    }
+                    post(&format!("/permission-rules/preview?{}", record.query()), b)
+                }
+            } else {
+                get(&format!("/permission-rules?{}", record.query()))
+            };
+            if !record_output(&v, &record, &command) {
+                println!("{}", serde_json::to_string_pretty(&v).unwrap());
+            }
         }
         Cmd::Preferences {
             id,

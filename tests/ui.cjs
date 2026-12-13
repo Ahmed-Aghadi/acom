@@ -9479,3 +9479,33 @@ test('peer wake rules and multi-occasion agent preferences stay scoped to the op
   assert.deepEqual(saves[0].preferences.guidance.occasions.sort(),['compact','launch','resume','wake']);
   assert.equal(saves[0].notify,false);
 }));
+
+test('bulk permissions preview current and future recipients and invalidate on edits',async()=>fixture(async(page,data)=>{
+  let saved;
+  await page.route('**/permission-rules**',route=>{
+    if(route.request().method()==='GET')return route.fulfill({json:{items:[]}});
+    const body=route.request().postDataJSON();
+    if(route.request().url().endsWith('/preview'))return route.fulfill({json:{version:'version',recipients:1,changed:1,rule:body.change.rule,items:[{id:1,name:'Worker',direct:[],after:[],changed:true,remaining_rules:[],applicable:body.change.rule.grants}]}});
+    saved=body;return route.fulfill({json:{changed:1}});
+  });
+  await page.locator('[data-page=settings]').click();await page.locator('#settings-jump-behavior').click();
+  await page.locator('#permission-bulk-open').click();
+  const form=page.locator('#bulk-form');
+  await form.locator('[name=audience]').selectOption('group');
+  await form.locator('[name=group]').fill('Review');
+  await form.locator('[name=future]').check();
+  assert.match(await form.locator('#bulk-warning').innerText(),/join groups themselves/);
+  await form.locator('[data-scope=launched] [data-permission-all]').check();
+  for(const width of [1280,375]){
+    await page.setViewportSize({width,height:860});
+    if(process.env.ACOM_UI_SCREENSHOT_DIR)await page.screenshot({path:path.join(process.env.ACOM_UI_SCREENSHOT_DIR,'bulk-'+width+'.png')});
+    assert.ok(await form.evaluate(n=>n.scrollWidth<=n.clientWidth+1));
+  }
+  await form.locator('#bulk-preview').click();await form.locator('#bulk-save').waitFor();
+  await form.locator('[name=notify]').check();
+  assert.ok(await form.locator('#bulk-save').isHidden());
+  await form.locator('#bulk-preview').click();await form.locator('#bulk-save').click();
+  await page.locator('#permission-bulk-dialog').waitFor({state:'hidden'});
+  assert.equal(saved.version,'version');assert.equal(saved.notify,true);
+  assert.equal(saved.change.operation,'live');assert.equal(saved.change.rule.grants.length,4);
+}));

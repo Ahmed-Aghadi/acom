@@ -54,6 +54,20 @@ In the agent scopes under **Delegated controls**, each row pairs an allowed acti
 
 `--file -`, `--grants-file -` and `--selection-file -` read JSON from stdin. Duplicate keys, invalid UTF-8 and input larger than 16 MiB are rejected. Supply `--task` when launch grants use stdin so the task and grants do not compete for the same input.
 
+### Project permissions
+
+Open **Project settings → Locks & behavior → Project permissions**. Choose who receives access, then which workers or locks they can control. Preview changes before applying. Direct grants can be added, replaced in full or revoked by matching scope and states. Revoking a selected set matches that exact set of IDs. Overlapping rules remain in force. The lifecycle shortcut leaves guidance, wake and lock permissions alone.
+
+**Include future matching agents** creates a separate live rule. Agents can change their group or choose one for a helper, so a group rule can give them access without your review. Exclusions apply only to that rule and follow replacements. A live rule follows the current group. A one-time change affects current recipients and their true successors. Remove live rules in the same dialog.
+
+`acom permission-rules` lists live rules. Preview a file with `acom permission-rules --file change.json`, page with `--after ID` and apply the same request with `--apply VERSION`. Use `--notify` on both steps for immediate notices. For example,
+
+```json
+{"operation":"add","rule":{"recipients":{"type":"selected","ids":[1,2]},"grants":[{"action":"pause","scope":"launched","states":["working"]}]}}
+```
+
+Use `replace` or `revoke` for other direct changes. For a live grant use `live`, recipients `{"type":"all"}` or `{"type":"group","name":"Review"}`, and optional `exclude` IDs inside the rule. Remove by source with `{"operation":"remove","id":1}`. Each controller can act only on other workers. Agent Details lists direct and live sources separately.
+
 ### Message wakes and instructions
 
 In Project settings → Prompt guidance, open **Peer message wakes** to set a project rule or type a group name and load its rule. In Agent Details → Configuration, **Guidance and peer message wakes** edits one agent. Your agent override wins, followed by its current group, project and delegated preference. With no rule, every peer message qualifies. Your messages always qualify. Quiet messages remain in the inbox for the next update. An eligible wake still respects pauses, startup hold and capacity.

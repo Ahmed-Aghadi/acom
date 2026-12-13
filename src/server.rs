@@ -584,8 +584,11 @@ fn validate_request(method: &str, p: &[&str], q: &Query, b: &Value) -> R<()> {
         ("POST", ["agents", _, "preferences"]) => ("agent preferences version notify", "", ""),
         ("GET", ["wake-rule"]) => ("", "group", RECORD),
         ("POST", ["wake-rule"]) => ("group version rule", "", ""),
+        ("GET", ["permission-rules"]) => ("", "", RECORD),
+        ("POST", ["permission-rules", "preview"]) => ("change notify after limit", RECORD, ""),
+        ("POST", ["permission-rules"]) => ("change notify version", "", ""),
         ("GET", ["agents", _, "permissions"]) => ("", "viewer", RECORD),
-        ("PUT", ["agents", _, "permissions"]) => ("grants version via", "", ""),
+        ("PUT", ["agents", _, "permissions"]) => ("grants version via notify", "", ""),
         ("POST", ["controls"]) => ("agent action agents if_states limit after through", "", ""),
         ("GET", ["agents", _, "log"]) => ("", "agent before after limit max_bytes generation", ""),
         ("GET", ["agents", _, "log", _]) => ("", "agent offset revision max_bytes generation", ""),
@@ -785,7 +788,7 @@ fn validate_body_value(method: &str, p: &[&str], key: &str, value: &Value) -> R<
         }
         "lock" if matches!(p, ["wait", _] | ["subscriptions"]) => value.is_object(),
         "rule" if p == ["wake-rule"] => value.is_object() || value.is_null(),
-        "preferences" => value.is_object(),
+        "preferences" | "change" => value.is_object(),
         "global" | "run" | "notify" => value.is_boolean(),
         "renew" | "run_id" => value
             .as_str()
@@ -1113,6 +1116,25 @@ fn route(app: &Arc<App>, method: &str, p: &[&str], q: &Query, b: &Value) -> R<Re
                 Some((&text(b, "version")?, rule)),
             )?)
         }
+        ("GET", ["permission-rules"]) => J(record(app, app.permission_rules()?, q)?),
+        ("POST", ["permission-rules", "preview"]) => J(record(
+            app,
+            app.change_permissions(
+                &b["change"],
+                b["notify"] == true,
+                None,
+                opt_int(b, "after").unwrap_or(0),
+                opt_int(b, "limit").unwrap_or(20).min(20) as usize,
+            )?,
+            q,
+        )?),
+        ("POST", ["permission-rules"]) => J(app.change_permissions(
+            &b["change"],
+            b["notify"] == true,
+            Some(&text(b, "version")?),
+            0,
+            0,
+        )?),
         ("GET", ["agents", a, "permissions"]) => {
             J(record(app, app.permissions(id(a)?, q.int("viewer")?)?, q)?)
         }
@@ -1123,7 +1145,13 @@ fn route(app: &Arc<App>, method: &str, p: &[&str], q: &Query, b: &Value) -> R<Re
             let grants =
                 serde_json::from_value::<Vec<crate::app::PermissionGrant>>(b["grants"].clone())
                     .map_err(|e| bad(format!("invalid grants: {e}")))?;
-            J(app.set_permissions_if_current(id(a)?, grants, &text(b, "version")?, &user(b))?)
+            J(app.save_permissions(
+                id(a)?,
+                grants,
+                &text(b, "version")?,
+                &user(b),
+                b["notify"] == true,
+            )?)
         }
         ("POST", ["controls"]) => {
             let request = serde_json::from_value::<crate::app::ControlRequest>(b.clone())
@@ -1196,9 +1224,11 @@ fn route(app: &Arc<App>, method: &str, p: &[&str], q: &Query, b: &Value) -> R<Re
                 opt_int(b, "via"),
                 opt_int(b, "project"),
                 req,
-                grants,
-                opt_text(b, "launch_guidance"),
-                b.get("preferences").cloned(),
+                crate::app::LaunchOptions {
+                    grants,
+                    launch_guidance: opt_text(b, "launch_guidance"),
+                    preferences: b.get("preferences").cloned(),
+                },
             )?;
             J(json!({ "id": new, "warnings": warnings }))
         }

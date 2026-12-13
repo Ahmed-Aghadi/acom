@@ -1,6 +1,8 @@
 use super::*;
+mod bulk;
 
 pub(super) const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS permission_rules(id INTEGER PRIMARY KEY AUTOINCREMENT,project INTEGER NOT NULL REFERENCES projects(id),rule TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS control_grants (
  agent INTEGER PRIMARY KEY, grants TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS control_lineage (
@@ -207,6 +209,7 @@ fn normalize_rules(
 }
 
 pub(super) fn validate_archive(db: &Connection) -> R<()> {
+    bulk::validate_archive(db)?;
     let mut statement = db.prepare(
         "SELECT g.agent,a.project,a.state,
           CASE WHEN length(CAST(g.grants AS BLOB))<=524288 THEN g.grants END
@@ -368,7 +371,7 @@ pub(super) fn authorize(st: &St, caller: i64, target: i64, action: &str, state: 
             "controls require another agent in this project and a current controller".into(),
         ));
     }
-    for rule in grants(st, caller)? {
+    for rule in bulk::effective(st, caller)? {
         let PermissionGrant::Lifecycle(grant) = rule else {
             continue;
         };
@@ -407,13 +410,15 @@ pub(super) fn check_lock(st: &St, caller: i64, project: i64, name: &str, enabled
     } else {
         LockAction::Disable
     };
-    let allowed = grants(st, caller)?.iter().any(|grant| match grant {
-        PermissionGrant::Lock(LockGrant::Project { action }) => *action == operation,
-        PermissionGrant::Lock(LockGrant::Selected { action, locks }) => {
-            *action == operation && locks.iter().any(|lock| lock == name)
-        }
-        PermissionGrant::Lifecycle(_) => false,
-    });
+    let allowed = bulk::effective(st, caller)?
+        .iter()
+        .any(|grant| match grant {
+            PermissionGrant::Lock(LockGrant::Project { action }) => *action == operation,
+            PermissionGrant::Lock(LockGrant::Selected { action, locks }) => {
+                *action == operation && locks.iter().any(|lock| lock == name)
+            }
+            PermissionGrant::Lifecycle(_) => false,
+        });
     if !allowed {
         let action = if enabled { "enable" } else { "disable" };
         return Err(Fail(
@@ -496,9 +501,17 @@ impl App {
         {
             return Err(Fail(403, "viewer is outside this project".into()));
         }
-        Ok(self.permission_value(id, a.project, &grants(&st, id)?))
+        let direct = grants(&st, id)?;
+        let mut value = self.permission_value(id, a.project, &direct);
+        let sources = bulk::sources(&st, id)?;
+        if !sources.is_empty() {
+            value["sources"] = json!(sources);
+            value["effective"] = json!(bulk::effective(&st, id)?);
+        }
+        Ok(value)
     }
 
+    #[cfg(test)]
     pub fn set_permissions_if_current(
         &self,
         id: i64,
@@ -506,17 +519,28 @@ impl App {
         version: &str,
         by: &str,
     ) -> R<Value> {
+        self.save_permissions(id, rules, version, by, false)
+    }
+
+    pub fn save_permissions(
+        &self,
+        id: i64,
+        rules: Vec<PermissionGrant>,
+        version: &str,
+        by: &str,
+        notify: bool,
+    ) -> R<Value> {
         if version.len() != 16 || !version.bytes().all(|c| c.is_ascii_hexdigit()) {
             return Err(bad(
                 "version must be the permissions version returned by acom",
             ));
         }
-        self.set_permissions_inner(id, rules, Some(version), by)
+        self.set_permissions_inner(id, rules, Some(version), by, notify)
     }
 
     #[cfg(test)]
     pub fn set_permissions(&self, id: i64, rules: Vec<PermissionGrant>, by: &str) -> R<Value> {
-        self.set_permissions_inner(id, rules, None, by)
+        self.set_permissions_inner(id, rules, None, by, false)
     }
 
     fn set_permissions_inner(
@@ -525,6 +549,7 @@ impl App {
         rules: Vec<PermissionGrant>,
         expected: Option<&str>,
         by: &str,
+        notify: bool,
     ) -> R<Value> {
         let mut st = self.lock();
         let a = st.agent(id)?;
@@ -533,17 +558,18 @@ impl App {
         }
         let rules = normalize_rules(&st.db, id, a.project, rules)?;
         st.atomic(|st| {
-            let previous = grants(st,id)?;
+            let previous = grants(st, id)?;
             if let Some(expected) = expected
-                && self.permission_value(id,a.project,&previous)["version"] != expected {
-                return Err(conflict("delegated permissions changed; reload before saving"));
+                && self.permission_value(id, a.project, &previous)["version"] != expected
+            {
+                return Err(conflict(
+                    "delegated permissions changed; reload before saving",
+                ));
             }
-            if previous == rules { return Ok(()) }
-            if rules.is_empty() { st.db.execute("DELETE FROM control_grants WHERE agent=?1", [id])?; }
-            else { st.db.execute("INSERT INTO control_grants(agent,grants) VALUES(?1,?2) ON CONFLICT(agent) DO UPDATE SET grants=excluded.grants", params![id,json!(rules).to_string()])?; }
-            st.event(a.project, Some(id), None, "agent.permissions", by, json!({"grants":rules}))?;
-            st.log_for(id, by, &format!("updated agent {id} delegated permissions"))?;
-            st.notify_change(id,"The user changed your delegated controls. Read acom permissions.","next")?;
+            if previous == rules {
+                return Ok(());
+            }
+            bulk::write_direct(st, id, &rules, by, notify)?;
             Ok(())
         })?;
         self.cv.notify_all();

@@ -15,6 +15,14 @@ pub use crate::paging::{PageQuery, bounded_record};
 mod accounts;
 mod agent_query;
 mod controls;
+
+#[derive(Default)]
+pub struct LaunchOptions {
+    pub grants: Option<Vec<PermissionGrant>>,
+    pub launch_guidance: Option<String>,
+    pub preferences: Option<Value>,
+}
+
 mod diagnostics;
 mod drafts;
 mod globals;
@@ -2443,7 +2451,16 @@ impl App {
         req: LaunchReq,
         grants: Option<Vec<PermissionGrant>>,
     ) -> R<(i64, Vec<String>)> {
-        self.launch_with_guidance(by, via, project, req, grants, None, None)
+        self.launch_with_guidance(
+            by,
+            via,
+            project,
+            req,
+            LaunchOptions {
+                grants,
+                ..Default::default()
+            },
+        )
     }
     pub fn launch_with_guidance(
         self: &Arc<Self>,
@@ -2451,10 +2468,13 @@ impl App {
         via: Option<i64>,
         project: Option<i64>,
         req: LaunchReq,
-        grants: Option<Vec<PermissionGrant>>,
-        launch_guidance: Option<String>,
-        preferences: Option<Value>,
+        options: LaunchOptions,
     ) -> R<(i64, Vec<String>)> {
+        let LaunchOptions {
+            grants,
+            launch_guidance,
+            preferences,
+        } = options;
         if launch_guidance.is_some() && (by != 0 || via.is_some_and(|v| v > 0)) {
             return Err(Fail(403, "only the user can set launch guidance".into()));
         }
@@ -12874,9 +12894,10 @@ mod tests {
                 None,
                 Some(1),
                 replacement_request(),
-                None,
-                Some("Unique launch-only instruction.".into()),
-                None,
+                LaunchOptions {
+                    launch_guidance: Some("Unique launch-only instruction.".into()),
+                    ..Default::default()
+                },
             )
             .unwrap();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
@@ -12907,9 +12928,10 @@ mod tests {
             None,
             None,
             replacement_request(),
-            None,
-            Some("not owner".into()),
-            None,
+            LaunchOptions {
+                launch_guidance: Some("not owner".into()),
+                ..Default::default()
+            },
         );
         assert_eq!(result.unwrap_err().0, 403);
         let result = app.launch_with_guidance(
@@ -12917,9 +12939,10 @@ mod tests {
             None,
             Some(1),
             replacement_request(),
-            None,
-            Some(" ".into()),
-            None,
+            LaunchOptions {
+                launch_guidance: Some(" ".into()),
+                ..Default::default()
+            },
         );
         assert_eq!(result.unwrap_err().0, 400);
         let st = app.lock();

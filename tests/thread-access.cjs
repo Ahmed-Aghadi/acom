@@ -981,3 +981,48 @@ test('one-shot tag filtering keeps peer updates pending and user messages eligib
     await denied('POST','/subscriptions',{agent:1,message_tag:'test'});
   });
 });
+
+test('permission previews bind recipients, scopes and notification mode, live sources follow groups',async()=>{
+  await isolated(async({api,denied,db,cli,root})=>{
+    const grants=[{action:'reopen',scope:'project',states:['closed']}];
+    const rule={recipients:{type:'group',name:'team'},exclude:[2],grants};
+    const preview=change=>api('POST','/permission-rules/preview',{change});
+    const apply=async change=>api('POST','/permission-rules',{change,version:(await preview(change)).version});
+    const permission=id=>api('GET','/agents/'+id+'/permissions');
+    const change={operation:'add',rule};
+    const p=await preview(change);
+    assert.deepEqual(p.items.map(x=>x.id),[1,3,4]);
+    await denied('POST','/permission-rules',{change,notify:true,version:p.version});
+    db(c=>c.exec("UPDATE agents SET grp='other' WHERE id=3"));
+    await denied('POST','/permission-rules',{change,version:p.version});
+    assert.deepEqual((await permission(1)).grants,[]);
+    const file=path.join(root,'grants.json');fs.writeFileSync(file,JSON.stringify(change));
+    const run=(...args)=>{
+      const p=cli(['--json','permission-rules',...args]);
+      assert.equal(p.status,0,p.stderr);return JSON.parse(p.stdout);
+    };
+    const {version}=run('--file',file);
+    assert.equal(run('--file',file,'--apply',version).changed,2);
+    assert.deepEqual((await permission(1)).grants,grants);
+    const live=await apply({operation:'live',rule});
+    assert.equal(run().items[0].id,live.source);
+    db(c=>c.exec("UPDATE agents SET grp='team',state='working' WHERE id=3"));
+    assert.equal((await permission(3)).sources[0].id,live.source);
+    assert.deepEqual((await permission(3)).grants,[]);
+    assert.equal((await permission(2)).sources,undefined);
+    db(c=>c.exec("UPDATE agents SET grp='other' WHERE id=3"));
+    assert.equal((await permission(3)).sources,undefined);
+    assert.equal((await permission(1)).sources.length,1);
+    await apply({operation:'remove',id:live.source});
+    assert.equal((await permission(1)).sources,undefined);
+    assert.deepEqual((await permission(1)).grants,grants);
+    assert.equal(db(c=>c.prepare("SELECT count(*) n FROM notices WHERE delivery<>'next'").get().n),0);
+    const global=await apply({operation:'live',rule:{recipients:{type:'all'},grants}});
+    db(c=>c.exec("INSERT INTO agents(id,project,name,task,harness,model,effort,state,launched_by,launched_at) VALUES(5,1,'New','test','codex','gpt-6-sol','low','closed',0,0)"));
+    assert.equal((await permission(5)).sources[0].id,global.source);
+    assert.deepEqual((await permission(5)).grants,[]);
+    await denied('POST','/permission-rules/preview',{change:{operation:'live',rule:{recipients:{type:'selected',ids:[1]},grants}}});
+    assert.equal((await apply({operation:'revoke',rule})).changed,2);
+    assert.equal((await permission(1)).effective.length,1);
+  });
+});
