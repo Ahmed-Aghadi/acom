@@ -391,7 +391,7 @@ pub(super) fn validate_archive(db: &Connection) -> R<()> {
         let key: String = row.get(3)?;
         let cause: Option<String> = row.get(4)?;
         if subscription_owner != Some(owner)
-            || !matches!(delivered, 0 | 1 | 2)
+            || !matches!(delivered, 0..=2)
             || key.is_empty()
             || key.len() > 256
         {

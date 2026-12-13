@@ -84,6 +84,14 @@ mod message_receipts;
 pub(crate) use message_receipts::{FetchEvidence, NotificationRange};
 
 #[derive(Default)]
+struct UpdateBatch {
+    text: String,
+    subscriptions: Vec<i64>,
+    ranges: Vec<NotificationRange>,
+    token: Option<String>,
+}
+
+#[derive(Default)]
 pub(crate) struct UpdateDelivery {
     pub token: Option<String>,
     pub receipt: Option<i64>,
@@ -2095,7 +2103,12 @@ impl St {
     ) -> R<(String, Vec<NotificationRange>, UpdateDelivery)> {
         subscriptions::process(self)?;
         let Some((id, previous)) = self.pending_delivery(agent)? else {
-            let (text, updates, ranges, token) = self.take_updates_batch(agent, 11000, starting)?;
+            let UpdateBatch {
+                text,
+                subscriptions: updates,
+                ranges,
+                token,
+            } = self.take_updates_batch(agent, 11000, starting)?;
             if starting {
                 subscriptions::record_wake(self, agent, &updates)?;
             }
@@ -2120,8 +2133,12 @@ impl St {
             "[acom] Recovered delivery #{id} (same batch; ignore if already received).\n{previous}"
         );
         let remaining = 14900usize.saturating_sub(json!({"text":previous}).to_string().len());
-        let (fresh, updates, mut ranges, token) =
-            self.take_updates_batch(agent, remaining, true)?;
+        let UpdateBatch {
+            text: fresh,
+            subscriptions: updates,
+            mut ranges,
+            token,
+        } = self.take_updates_batch(agent, remaining, true)?;
         ranges.extend(self.wait_notification_ranges(id, agent)?);
         delivered.extend(updates);
         if starting {
@@ -2164,10 +2181,10 @@ impl St {
         agent: i64,
         max_bytes: usize,
         starting: bool,
-    ) -> R<(String, Vec<i64>, Vec<NotificationRange>, Option<String>)> {
+    ) -> R<UpdateBatch> {
         let mut ranges = Vec::new();
         if max_bytes < 512 {
-            return Ok((String::new(), Vec::new(), ranges, None));
+            return Ok(UpdateBatch::default());
         }
         // Reserve room for the remaining-notice and message-count lines below.
         let has_subscription_updates: bool = self.db.query_row(
@@ -2177,7 +2194,7 @@ impl St {
         )?;
         if !starting && !has_subscription_updates && !self.has_pending_messages(agent)? && !self.db.query_row(
             "SELECT EXISTS(SELECT 1 FROM notices WHERE agent_id=?1 AND shown=0 AND delivery<>'next')",[agent],|r|r.get::<_,bool>(0))? {
-            return Ok((String::new(), Vec::new(), ranges, None));
+            return Ok(UpdateBatch::default());
         }
         let reserve = if has_subscription_updates {
             (max_bytes / 2).min(4500)
@@ -2261,7 +2278,12 @@ impl St {
         if !updates.is_empty() {
             lines.push(updates);
         }
-        Ok((lines.join("\n"), ids, ranges, token))
+        Ok(UpdateBatch {
+            text: lines.join("\n"),
+            subscriptions: ids,
+            ranges,
+            token,
+        })
     }
 
     /// Nonzero coordination counts only. Consumed with the turn-start transaction,
@@ -2322,7 +2344,6 @@ impl St {
     }
 }
 
-/// "agent 2, agent 5, user", cut in the middle when long.
 /// Whether the model that answered is the one asked for. A dated ID such as
 /// claude-haiku-4-5-20251001 is the same model as claude-haiku-4-5.
 pub fn same_model(asked: &str, answered: &str) -> bool {
@@ -4764,7 +4785,7 @@ impl App {
                         [id],
                         |row| row.get(0),
                     )?;
-                    let (updates, _subscription_updates,ranges,token) =
+                    let UpdateBatch {text:updates,ranges,token,..} =
                         st.take_updates_batch(id, if watch.is_some() { 8000 } else { 11000 },lock_changed||!watched.is_empty())?;
                     if updates.is_empty() && watched.is_empty() && !lock_changed {
                         return Ok(None);

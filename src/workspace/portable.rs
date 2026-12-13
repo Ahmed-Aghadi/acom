@@ -387,7 +387,7 @@ impl Workspace {
             stages.push((id.to_owned(), entry.path()));
         }
         for (id, stage) in &stages {
-            require_directory(&stage)?;
+            require_directory(stage)?;
             let trash = self
                 .home
                 .join("trash")
