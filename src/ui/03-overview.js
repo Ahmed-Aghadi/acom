@@ -191,10 +191,17 @@
       setText($('#attention-title'),status === 'loading' ? 'Checking agent state…' : count > 0
         ? `${fmt(count)} ${count === 1 ? 'agent needs' : 'agents need'} review`
         : total === 0 ? 'No agents launched yet' : 'No agents need review');
-      setText($('#attention-description'),status === 'loading' ? 'The project summary will appear here.' : count > 0
-        ? `Paused, crashed, stopping, and queued agents are included. Open the filtered directory to review each task.${state.agentSearch ? ' Your current search still applies.' : ''}`
-        : total === 0 ? 'Launch an agent to begin work in this project.'
-        : 'No paused, crashed, stopping, or queued agents are recorded in this project.');
+      const {crashed, paused} = state.agentCounts || {};
+      const breakdown = [];
+      if (crashed) breakdown.push(`${fmt(crashed)} crashed`);
+      if (paused) breakdown.push(`${fmt(paused)} paused`);
+      const other = count - crashed - paused;
+      if (other > 0) breakdown.push(`${fmt(other)} stopping or queued`);
+      const description = !count ? (total === 0 ? 'Launch an agent to begin work in this project.' : '')
+        : Number.isFinite(other) && other >= 0 ? breakdown.join(' · ') : 'Check the agents waiting for review.';
+      const note = $('#attention-description');
+      setText(note, description + (count && state.agentSearch ? ' · Your current search still applies.' : ''));
+      note.hidden = !description;
       review.hidden = status !== 'review';
     }
     $('#review-attention').addEventListener('click',()=>{

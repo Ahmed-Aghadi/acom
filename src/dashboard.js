@@ -76,13 +76,14 @@ window.createProjectDashboard = function ({api, onStatus}) {
     const totals = (count, noun) => count.toLocaleString() + ' ' + noun + (count === 1 ? '' : 's');
     for (const field of view.querySelectorAll('[data-total]')) write(field, page[field.dataset.total]?.toLocaleString() ?? '—');
     const summary = {
-      projects: page.total_projects,
-      agents: page.total_agents,
       active: page.total_working == null || page.total_idle == null ? null : page.total_working + page.total_idle,
       attention: page.total_crashed == null || page.total_paused == null ? null : page.total_crashed + page.total_paused,
-      unread: page.total_unread
     };
-    for (const field of view.querySelectorAll('[data-dashboard-summary]')) write(field, summary[field.dataset.dashboardSummary]?.toLocaleString() ?? '—');
+    for (const field of view.querySelectorAll('[data-dashboard-summary]')) {
+      const count = summary[field.dataset.dashboardSummary];
+      write(field, count?.toLocaleString() ?? '—');
+      field.toggleAttribute('data-clear', !count);
+    }
     const keep = new Set(page.items.map(project => project.id));
     for (const [id, item] of rows) {
       if (!keep.has(id)) { item.row.remove(); rows.delete(id); }
@@ -100,7 +101,7 @@ window.createProjectDashboard = function ({api, onStatus}) {
       ].filter(([key]) => project[key] > 0).map(([key, label]) => `${project[key].toLocaleString()} ${label}`);
       if (project.starts_held) signals.push('starts on hold');
       const statusKnown = ['crashed', 'unread', 'paused'].every(key => project[key] != null);
-      write(item.signal, signals.join(' · ') || (statusKnown ? 'No paused, crashed or unread' : 'Status unavailable'));
+      write(item.signal, signals.join(' · ') || (statusKnown ? '' : 'Status unavailable'));
       item.row.dataset.attention = signals.length ? 'true' : 'false';
       const priority = project.crashed > 0 ? ['Review crashes', 'agents-crashed']
         : project.unread > 0 ? ['Read messages', 'threads-unread']

@@ -81,7 +81,7 @@
     <section class="page" id="page-dashboard" aria-labelledby="dashboard-title">
       <div class="dashboard-directory">
         <div class="dashboard-head">
-          <div><p class="eyebrow">Installation workspace</p><h1 id="dashboard-title">All projects</h1><p class="dashboard-intro">Find work that needs review, then open the right project.</p></div>
+          <h1 id="dashboard-title">All projects</h1>
           <div class="dashboard-head-actions">
             <button type="button" class="small" id="dashboard-issues"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M10.3 4a2 2 0 0 1 3.4 0l8.1 14a2 2 0 0 1-1.7 3H3.9a2 2 0 0 1-1.7-3zM12 9v4M12 17h.01"/></svg>Issues</button>
             <button class="primary directory-add" data-open="project-dialog"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></svg>Add project</button>
@@ -89,13 +89,10 @@
         </div>
         <div class="dashboard-toolbar">
           <label class="search-field dashboard-search"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/></svg><input id="dashboard-search" type="search" aria-label="Search projects by name or path" placeholder="Search by name or path"></label>
-          <span class="dashboard-scope">Projects are alphabetical · totals cover the installation</span>
-        </div>
-        <div class="dashboard-summary" role="group" aria-label="Installation summary">
-          <div><span>Projects</span><strong data-dashboard-summary="projects">—</strong></div>
-          <div><span>Agents</span><strong data-dashboard-summary="agents">—</strong><small><span data-dashboard-summary="active">—</span> active now</small></div>
-          <div><span>Need review</span><strong data-dashboard-summary="attention">—</strong><small>Paused or crashed agents</small></div>
-          <div><span>Unread</span><strong data-dashboard-summary="unread">—</strong><small>Messages to read</small></div>
+          <div class="dashboard-summary" role="group" aria-label="Installation summary">
+            <span><strong data-dashboard-summary="active">—</strong> active</span>
+            <span><strong data-dashboard-summary="attention">—</strong> paused or crashed</span>
+          </div>
         </div>
         <p id="dashboard-matches" role="status"></p>
         <p id="dashboard-error" role="alert" hidden></p>
@@ -123,19 +120,19 @@
     </section>
 
     <section class="page active" id="page-overview" aria-labelledby="overview-title">
-      <div class="overview-heading"><div><p class="eyebrow">Project operations</p><h1 id="overview-title">Overview</h1><p class="page-description">Review what needs a decision, then find each agent and its task.</p></div></div>
+      <h1 class="overview-heading" id="overview-title">Overview</h1>
       <div class="stats" id="workspace-stats" aria-label="Project summary"></div>
       <div class="overview-lead">
         <section class="overview-attention" id="overview-attention" aria-labelledby="attention-title" data-state="loading">
           <div class="attention-mark" id="attention-icon" aria-hidden="true"></div>
-          <div class="attention-copy"><p class="eyebrow">Operational attention</p><h2 id="attention-title" aria-live="polite">Checking agent state…</h2><p id="attention-description">The project summary will appear here.</p></div>
+          <div class="attention-copy"><h2 id="attention-title" aria-live="polite">Checking agent state…</h2><p id="attention-description">The project summary will appear here.</p></div>
           <button type="button" class="small" id="review-attention" aria-controls="agents" hidden>Review agents <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14m-6-6 6 6-6 6"/></svg></button>
         </section>
         <section class="usage-bar" aria-label="Account usage"><div class="usage-heading"><strong>Account usage</strong><span>Shared across projects</span></div><div class="usage" id="usage"></div></section>
       </div>
       <section class="panel roster" aria-labelledby="agent-directory-title">
             <div class="panel-head">
-              <div class="directory-title"><p class="eyebrow">Task directory</p><h2 id="agent-directory-title">Agents</h2></div><span class="count" id="agent-count"></span>
+              <div class="directory-title"><h2 id="agent-directory-title">Agents</h2></div><span class="count" id="agent-count"></span>
               <div class="roster-options">
                 <button type="button" class="small" id="row-details" aria-pressed="false" aria-controls="agents" title="Show full previews, launch times and action labels"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 5h16M4 10h10M4 15h16M4 20h10"/></svg>Row details</button>
                 <button type="button" class="small" id="toggle-agents" aria-controls="agent-panel-body" aria-label="Collapse agents" aria-expanded="true" title="Collapse agents"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="m6 15 6-6 6 6"/></svg></button>

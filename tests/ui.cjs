@@ -10523,6 +10523,7 @@ test('Overview leads with full-project attention and opens its filtered task dir
   await manualPolling(page);await reloadPage(page);
   const attention=page.locator('#overview-attention');
   assert.match(await attention.locator('#attention-title').textContent(),/2 agents need review/);
+  assert.match(await attention.locator('#attention-description').textContent(),/1 crashed · 1 paused/);
   assert.equal(await attention.getAttribute('data-state'),'review');
   const action=page.locator('#review-attention');
   assert.equal(await action.getAttribute('aria-controls'),'agents');
@@ -10581,10 +10582,11 @@ test('installation directory gives an actionable project scan across themes and 
   data.threads=[{id:1,project:projectId(2),title:'Review',members:[0],messages:[{id:1,sender:3,at:1720000000,text:'Please review'}]}];
   await page.goto(new URL('/',page.url()).href);
   await page.locator('#dashboard-rows tr').last().waitFor();
-  assert.equal(await page.locator('[data-dashboard-summary=projects]').innerText(),'2');
+  assert.equal(await page.locator('[data-total=total_projects]').innerText(),'2');
+  assert.equal(await page.locator('.dashboard-summary strong').count(),2,'the summary adds active and review counts without repeating column totals');
   assert.equal(await page.locator('[data-dashboard-summary=active]').innerText(),'1');
   assert.equal(await page.locator('[data-dashboard-summary=attention]').innerText(),'2');
-  assert.equal(await page.locator('[data-dashboard-summary=unread]').innerText(),'1');
+  assert.equal(await page.locator('[data-total=total_unread]').innerText(),'1');
   const projectRows=page.locator('#dashboard-rows tr');
   assert.equal(await projectRows.first().locator('.dashboard-next-action').getAttribute('href'),`/?project=${projectId(1)}#agents-crashed`);
   assert.equal(await projectRows.last().locator('.dashboard-next-action').getAttribute('href'),`/?project=${projectId(2)}#threads-unread`);
