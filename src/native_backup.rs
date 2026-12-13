@@ -13,6 +13,11 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant};
 
+mod versioned;
+pub use versioned::{
+    RevisionNotice, cleanup_revisions, compare_window, list_changes, list_revisions,
+};
+
 const CHUNK: usize = 512 * 1024;
 const MAX_FILES: usize = 16_384;
 const MAX_SESSION: u64 = 32 * 1024 * 1024 * 1024;
@@ -175,6 +180,8 @@ fn db_at(path: &Path, writable: bool) -> io::Result<Connection> {
     db.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA foreign_keys=ON")
         .map_err(invalid)?;
     if writable {
+        db.execute_batch("PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL")
+            .map_err(invalid)?;
         if !db.table_exists(None, "sessions").map_err(invalid)? {
             db.execute_batch("PRAGMA page_size=2048").map_err(invalid)?;
         }
@@ -183,6 +190,7 @@ fn db_at(path: &Path, writable: bool) -> io::Result<Connection> {
         db.execute_batch("PRAGMA auto_vacuum=FULL")
             .map_err(invalid)?;
         db.execute_batch(SCHEMA).map_err(invalid)?;
+        db.execute_batch(versioned::SCHEMA).map_err(invalid)?;
     }
     Ok(db)
 }
@@ -262,7 +270,8 @@ fn capture_file(
     name: &str,
     expected: Stamp,
 ) -> io::Result<bool> {
-    let mut f = below(&source.root, Path::new(name), false)?;
+    let mut f = below(&source.root, Path::new(name), false)
+        .map_err(|e| changed_if_missing(e, "open", expected.0))?;
     let m = f.metadata()?;
     let size = m.len();
     if size > MAX_SESSION {
@@ -290,7 +299,7 @@ fn capture_file(
         .optional())?;
     let before = stamp(&m);
     if before != expected {
-        return Err(session_changed());
+        return Err(session_changed_stamp("open-stamp", expected, before));
     }
     // Growth alone cannot distinguish an append from a rewritten prefix plus
     // an append. Verify changed source files before publishing, but only write
@@ -310,7 +319,8 @@ fn capture_file(
         sql(tx.prepare("SELECT hash FROM chunks WHERE session=? AND path=? AND seq=?"))?;
     while pos < size {
         let len = (size - pos).min(CHUNK as u64) as usize;
-        f.read_exact(&mut buf[..len])?;
+        f.read_exact(&mut buf[..len])
+            .map_err(|e| changed_if_short(e, &f, "read", before.0))?;
         let hash = digest(&SHA256, &buf[..len]);
         signature.update(hash.as_ref());
         let seq = pos / CHUNK as u64;
@@ -318,6 +328,7 @@ fn capture_file(
             .query_row(params![sid, name, seq], |r| r.get::<_, Vec<u8>>(0))
             .optional())?;
         if prior.as_deref() != Some(hash.as_ref()) {
+            versioned::archive_displaced(tx, sid, name, seq)?;
             let z = crate::compression::compress(&buf[..len], 3)?;
             if crate::compression::decompress(&z, len)? != buf[..len] {
                 return Err(invalid("native backup compression verification failed"));
@@ -329,9 +340,11 @@ fn capture_file(
         }
         pos += len as u64;
     }
-    if stamp(&f.metadata()?) != before {
-        return Err(session_changed());
+    let after = stamp(&f.metadata()?);
+    if after != before {
+        return Err(session_changed_stamp("read-stamp", before, after));
     }
+    versioned::archive_trailing(tx, sid, name, size.div_ceil(CHUNK as u64))?;
     sql(tx.execute(
         "DELETE FROM chunks WHERE session=? AND path=? AND seq>=?",
         params![sid, name, size.div_ceil(CHUNK as u64)],
@@ -341,17 +354,21 @@ fn capture_file(
     Ok(true)
 }
 
-fn capture(store: &Path, source: &Source<'_>, finished: bool) -> io::Result<()> {
+fn capture(
+    store: &Path,
+    source: &Source<'_>,
+    finished: bool,
+) -> io::Result<Option<RevisionNotice>> {
     if !valid_main(source.provider, source.session, source.main) {
         return Err(invalid("unrecognized native transcript location"));
     }
     let mut main = below(&source.root, Path::new(source.main), false)?;
-    let files = source_files(source)?;
+    let files = source_files(source).map_err(|e| changed_if_missing(e, "list", 0))?;
     let mut db = db_at(store, true)?;
     let tx = sql(db.transaction())?;
     let prior = sql(tx
         .query_row(
-            "SELECT id,complete,version,transcript FROM sessions WHERE session=?",
+            "SELECT id,complete,version,transcript,captured FROM sessions WHERE session=?",
             [source.session],
             |r| {
                 Ok((
@@ -359,11 +376,15 @@ fn capture(store: &Path, source: &Source<'_>, finished: bool) -> io::Result<()> 
                     r.get::<_, bool>(1)?,
                     r.get::<_, Option<String>>(2)?,
                     r.get::<_, String>(3)?,
+                    r.get::<_, i64>(4)?,
                 ))
             },
         )
         .optional())?;
-    if prior.as_ref().is_some_and(|(_, _, _, p)| p != source.main) {
+    if prior
+        .as_ref()
+        .is_some_and(|(_, _, _, p, _)| p != source.main)
+    {
         return Err(invalid("native session path changed unexpectedly"));
     }
     let known = prior
@@ -375,6 +396,7 @@ fn capture(store: &Path, source: &Source<'_>, finished: bool) -> io::Result<()> 
         .as_ref()
         .map_or_else(|| tx.last_insert_rowid(), |r| r.0);
     let was_complete = prior.as_ref().is_some_and(|r| r.1);
+    let plan = versioned::prepare(&tx, id, source, &files, prior.as_ref().map(|r| (r.4, r.1)))?;
     let mut changed = false;
     for (name, expected) in &files {
         changed |= capture_file(&tx, id, source, name, *expected)?;
@@ -391,45 +413,126 @@ fn capture(store: &Path, source: &Source<'_>, finished: bool) -> io::Result<()> 
     }
     drop(previous);
     for path in removed {
+        versioned::archive_all(&tx, id, &path)?;
         sql(tx.execute(
             "DELETE FROM files WHERE session=? AND path=?",
             params![id, path],
         ))?;
         changed = true;
     }
-    if changed || !was_complete && finished {
-        if source_files(source)? != files {
-            return Err(session_changed());
+    let updated = changed || !was_complete && finished;
+    let captured_at = app::now();
+    if updated {
+        if source_files(source).map_err(|e| changed_if_missing(e, "recheck", 0))? != files {
+            return Err(session_changed_at("recheck", None, None));
         }
         sql(tx.execute(
             "UPDATE sessions SET captured=?,complete=?,version=? WHERE id=?",
-            params![app::now(), finished, known, id],
+            params![captured_at, finished, known, id],
         ))?;
     }
+    let notice = versioned::finalize(&tx, id, plan, finished, updated, captured_at)?;
     sql(tx.commit())?;
-    Ok(())
+    Ok(notice)
 }
 
 #[derive(Debug)]
-struct SessionChanged;
+struct SessionChanged {
+    stage: &'static str,
+    expected: Option<u64>,
+    observed: Option<u64>,
+    identity_changed: bool,
+}
 
 impl std::fmt::Display for SessionChanged {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("native session changed during capture")
+        write!(
+            f,
+            "native session changed during capture (stage={}",
+            self.stage
+        )?;
+        if let Some(n) = self.expected {
+            write!(f, ", expected_bytes={n}")?;
+        }
+        if let Some(n) = self.observed {
+            write!(f, ", observed_bytes={n}")?;
+        }
+        f.write_str(")")
     }
 }
 
 impl std::error::Error for SessionChanged {}
 
 fn session_changed() -> io::Error {
-    io::Error::new(io::ErrorKind::WouldBlock, SessionChanged)
+    session_changed_at("metadata", None, None)
 }
 
-fn retry_changed_capture(mut attempt: impl FnMut() -> io::Result<()>) -> io::Result<()> {
+fn session_changed_at(
+    stage: &'static str,
+    expected: Option<u64>,
+    observed: Option<u64>,
+) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::WouldBlock,
+        SessionChanged {
+            stage,
+            expected,
+            observed,
+            identity_changed: false,
+        },
+    )
+}
+
+fn session_changed_stamp(stage: &'static str, expected: Stamp, observed: Stamp) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::WouldBlock,
+        SessionChanged {
+            stage,
+            expected: Some(expected.0),
+            observed: Some(observed.0),
+            identity_changed: expected.1 != observed.1 || expected.2 != observed.2,
+        },
+    )
+}
+
+pub(crate) fn change_evidence(error: &io::Error) -> Option<Value> {
+    let changed = error.get_ref()?.downcast_ref::<SessionChanged>()?;
+    Some(
+        json!({"stage":changed.stage,"expected_bytes":changed.expected,
+        "observed_bytes":changed.observed,"identity_changed":changed.identity_changed}),
+    )
+}
+
+fn changed_if_missing(error: io::Error, stage: &'static str, expected: u64) -> io::Error {
+    if error.kind() == io::ErrorKind::NotFound {
+        session_changed_at(stage, (expected > 0).then_some(expected), None)
+    } else {
+        error
+    }
+}
+
+fn changed_if_short(
+    error: io::Error,
+    file: &File,
+    stage: &'static str,
+    expected: u64,
+) -> io::Error {
+    if error.kind() == io::ErrorKind::UnexpectedEof {
+        if let Ok(meta) = file.metadata() {
+            if meta.len() != expected {
+                return session_changed_at(stage, Some(expected), Some(meta.len()));
+            }
+        }
+    }
+    error
+}
+
+fn retry_changed_capture<T>(mut attempt: impl FnMut() -> io::Result<T>) -> io::Result<T> {
     let started = Instant::now();
     for _ in 1..CAPTURE_ATTEMPTS {
-        let Err(error) = attempt() else {
-            return Ok(());
+        let error = match attempt() {
+            Ok(value) => return Ok(value),
+            Err(error) => error,
         };
         if !error.get_ref().is_some_and(|e| e.is::<SessionChanged>())
             || started.elapsed() + CHANGE_RETRY_DELAY >= CHANGE_RETRY_BUDGET
@@ -452,18 +555,24 @@ pub fn capture_session(
     project: &str,
     source: Option<&Path>,
     finished: bool,
-) -> io::Result<()> {
+) -> io::Result<Option<RevisionNotice>> {
     if !safe_session(session) {
         return Err(invalid("invalid provider session identity"));
     }
     let Some(root) = provider_home(provider) else {
-        return Ok(());
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "provider home unavailable for native backup",
+        ));
     };
     let Some(path_on_disk) = source
         .map(Path::to_owned)
         .or_else(|| crate::harness::history_file(provider, session))
     else {
-        return Ok(());
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "confirmed native transcript unavailable",
+        ));
     };
     let main = path_on_disk
         .strip_prefix(&root)
@@ -497,15 +606,23 @@ pub fn list(home: &Path, agent: i64, after: i64, limit: usize, max_bytes: usize)
     let mut has_more = false;
     let mut bytes = 128;
     if let Some(db) = read_db(&path(home, agent)).map_err(crate::archive::io)? {
-        let mut stmt=db.prepare("SELECT s.id,s.session,s.provider,s.version,s.project,s.transcript,s.captured,s.complete,
+        let history = db.table_exists(None, "revisions")?;
+        let revision_sql = if history {
+            "(SELECT coalesce(max(id),0) FROM revisions WHERE session=s.id)"
+        } else {
+            "0"
+        };
+        let mut stmt=db.prepare(&format!("SELECT s.id,s.session,s.provider,s.version,s.project,s.transcript,s.captured,s.complete,
+            {revision_sql},
             count(f.path),coalesce(sum(f.size),0) FROM sessions s LEFT JOIN files f ON f.session=s.id
-            WHERE s.id>? GROUP BY s.id ORDER BY s.id LIMIT ?")?;
+            WHERE s.id>? GROUP BY s.id ORDER BY s.id LIMIT ?"))?;
         let rows=stmt.query_map(params![after,limit+1],|r|Ok(json!({
             "id":r.get::<_,i64>(0)?,"session":r.get::<_,String>(1)?,"provider":r.get::<_,String>(2)?,
             "provider_version":r.get::<_,Option<String>>(3)?,"project_path":r.get::<_,String>(4)?,
             "transcript":r.get::<_,String>(5)?,"captured_at":r.get::<_,i64>(6)?,
             "status":if r.get::<_,bool>(7)?{"captured"}else{"in_progress"},
-            "files":r.get::<_,usize>(8)?,"bytes":r.get::<_,u64>(9)?
+            "latest_revision":r.get::<_,i64>(8)?,
+            "files":r.get::<_,usize>(9)?,"bytes":r.get::<_,u64>(10)?
         })))?;
         for r in rows {
             let r = r?;
@@ -580,7 +697,6 @@ struct Manifest {
     session: String,
     provider: String,
     main: String,
-    complete: bool,
 }
 fn manifest(row: &rusqlite::Row<'_>) -> rusqlite::Result<Manifest> {
     Ok(Manifest {
@@ -588,7 +704,6 @@ fn manifest(row: &rusqlite::Row<'_>) -> rusqlite::Result<Manifest> {
         session: row.get(1)?,
         provider: row.get(2)?,
         main: row.get(3)?,
-        complete: row.get(4)?,
     })
 }
 
@@ -645,6 +760,10 @@ pub fn validate_snapshot(path: &Path) -> io::Result<()> {
     let db = db_at(path, false)?;
     let expected = sql(Connection::open_in_memory())?;
     sql(expected.execute_batch(SCHEMA))?;
+    let has_history = sql(db.table_exists(None, "revisions"))?;
+    if has_history {
+        sql(expected.execute_batch(versioned::SCHEMA))?;
+    }
     fn schema(c: &Connection) -> io::Result<Vec<(String, String)>> {
         let mut stmt=sql(c.prepare("SELECT name,coalesce(sql,'') FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*' ORDER BY name LIMIT 16"))?;
         sql(sql(stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?))))?.collect())
@@ -681,6 +800,9 @@ pub fn validate_snapshot(path: &Path) -> io::Result<()> {
     for m in sessions {
         materialize(&db, &sql(m)?, None)?;
     }
+    if has_history {
+        versioned::validate_history(&db)?;
+    }
     Ok(())
 }
 
@@ -695,6 +817,16 @@ fn sync_tree(dir: &Path) -> io::Result<()> {
 }
 
 pub fn recover(home: &Path, agent: i64, session: &str, destination: &Path) -> R<Value> {
+    recover_revision(home, agent, session, 0, destination)
+}
+
+pub fn recover_revision(
+    home: &Path,
+    agent: i64,
+    session: &str,
+    revision: i64,
+    destination: &Path,
+) -> R<Value> {
     if !safe_session(session) || !destination.is_absolute() {
         return Err(bad(
             "specify a session ID and a new absolute destination directory",
@@ -752,8 +884,11 @@ pub fn recover(home: &Path, agent: i64, session: &str, destination: &Path) -> R<
         )
         .optional()?
         .ok_or_else(|| app::not_found("no captured native session with that ID"))?;
+    let selected = versioned::selected_revision(&tx, m.id, revision)?;
+    let (captured_at, complete) = versioned::revision_info(&tx, m.id, selected)?;
     let stage = Stage::new(&handle)?;
-    let (files, bytes) = materialize(&tx, &m, Some(&stage.0)).map_err(crate::archive::io)?;
+    let (files, bytes) = versioned::materialize_selected(&tx, &m, selected, Some(&stage.0))
+        .map_err(crate::archive::io)?;
     sync_tree(&stage.0).map_err(crate::archive::io)?;
     let from = CString::new(stage.0.as_os_str().as_bytes())
         .map_err(|_| bad("invalid recovery destination"))?;
@@ -775,7 +910,7 @@ pub fn recover(home: &Path, agent: i64, session: &str, destination: &Path) -> R<
             crate::archive::io(err)
         });
     }
-    let mut result = json!({"recovered":true,"session":session,"provider":m.provider,"status":if m.complete{"captured"}else{"in_progress"},"destination":target,"transcript":target.join(&m.main),"files":files,"bytes":bytes});
+    let mut result = json!({"recovered":true,"session":session,"provider":m.provider,"revision":selected,"captured_at":captured_at,"status":if complete{"captured"}else{"in_progress"},"destination":target,"transcript":target.join(&m.main),"files":files,"bytes":bytes});
     if let Err(e) = pinned.sync_all() {
         result["warning"] = json!(format!(
             "Recovered files were published, but synchronizing the directory failed: {e}"
@@ -801,6 +936,7 @@ pub fn test_backup(store: &Path) -> io::Result<()> {
         },
         true,
     )
+    .map(|_| ())
 }
 
 #[cfg(test)]
@@ -837,6 +973,9 @@ mod tests {
             }
         }
         fn capture(&self, done: bool) -> io::Result<()> {
+            self.capture_notice(done).map(|_| ())
+        }
+        fn capture_notice(&self, done: bool) -> io::Result<Option<RevisionNotice>> {
             let src = Source {
                 root: File::open(&self.provider_home)?,
                 provider: self.provider,
@@ -962,6 +1101,161 @@ mod tests {
         assert_eq!(
             fs::read(f.extract("last-good").join(&f.main)).unwrap(),
             data
+        );
+    }
+
+    #[test]
+    fn native_revisions_keep_rewrites_but_not_pure_appends() {
+        let f = Fixture::new("codex");
+        let main = f.provider_home.join(&f.main);
+        fs::write(&main, b"A B C").unwrap();
+        f.capture(true).unwrap();
+        fs::write(&main, b"A B C D").unwrap();
+        f.capture(true).unwrap();
+        assert_eq!(
+            list_changes(&f.home, 1, "test-session", 0, 20, 16000).unwrap()["items"][0]["kind"],
+            "append"
+        );
+        fs::write(&main, b"A B D").unwrap();
+        let notice = f.capture_notice(true).unwrap().unwrap();
+        assert_eq!(notice.kind, "rewrite");
+        assert_eq!(notice.first_difference, 4);
+        assert_eq!(notice.changes, 1);
+        let changes = list_changes(&f.home, 1, "test-session", 0, 20, 16000).unwrap();
+        assert_eq!(changes["items"][1]["kind"], "rewrite");
+        assert_eq!(changes["items"][1]["first_difference"], 4);
+        let prior = changes["items"][0]["revision"].as_i64().unwrap();
+        assert_eq!(notice.previous, prior);
+        assert_eq!(
+            notice.revision,
+            changes["items"][1]["revision"].as_i64().unwrap()
+        );
+        let out = f.tmp.0.join("prior-version");
+        recover_revision(&f.home, 1, "test-session", prior, &out).unwrap();
+        assert_eq!(fs::read(out.join(&f.main)).unwrap(), b"A B C D");
+        assert_eq!(
+            fs::read(f.extract("latest-version").join(&f.main)).unwrap(),
+            b"A B D"
+        );
+        let selected = changes["items"][1]["revision"].as_i64().unwrap();
+        let window = compare_window(&f.home, 1, "test-session", selected, &f.main, 4, 4).unwrap();
+        assert_eq!(window["before_revision"], prior);
+        assert_eq!(window["revision"], selected);
+        assert_eq!(window["first_difference"], 4);
+        assert_eq!(window["before_hex"], "41204220432044");
+        assert_eq!(window["after_hex"], "4120422044");
+        assert_eq!(window["old_bytes"], 7);
+        assert_eq!(window["new_bytes"], 5);
+        assert_eq!(
+            window["before_captured_at"],
+            changes["items"][1]["before_captured_at"]
+        );
+        let preview = cleanup_revisions(&f.home, 1, "test-session", prior, None, false).unwrap();
+        assert_eq!(preview["latest_revision"], selected);
+        assert!(cleanup_revisions(&f.home, 1, "test-session", prior, Some("wrong"), true).is_err());
+        fs::write(&main, b"A B D E").unwrap();
+        f.capture(true).unwrap();
+        fs::write(&main, b"A B D E F").unwrap();
+        f.capture(true).unwrap();
+        let progress = list_changes(&f.home, 1, "test-session", 0, 20, 16000).unwrap();
+        assert_eq!(progress["items"].as_array().unwrap().len(), 3);
+        assert_eq!(progress["items"][2]["kind"], "append");
+        assert_eq!(progress["items"][2]["old_bytes"], 5);
+        assert_eq!(progress["items"][2]["new_bytes"], 9);
+        assert!(
+            cleanup_revisions(
+                &f.home,
+                1,
+                "test-session",
+                prior,
+                preview["preview_token"].as_str(),
+                true
+            )
+            .is_err()
+        );
+        let preview = cleanup_revisions(&f.home, 1, "test-session", prior, None, false).unwrap();
+        cleanup_revisions(
+            &f.home,
+            1,
+            "test-session",
+            prior,
+            preview["preview_token"].as_str(),
+            true,
+        )
+        .unwrap();
+        assert!(
+            recover_revision(&f.home, 1, "test-session", prior, &f.tmp.0.join("pruned")).is_err()
+        );
+        assert_eq!(
+            list_changes(&f.home, 1, "test-session", 0, 20, 16000).unwrap()["items"][1]["revision"],
+            selected
+        );
+        fs::write(&main, b"A B X E F").unwrap();
+        f.capture(true).unwrap();
+        let newest =
+            list_revisions(&f.home, 1, "test-session", 0, 20, 16000).unwrap()["latest_revision"]
+                .as_i64()
+                .unwrap();
+        assert!(newest > selected);
+    }
+
+    #[test]
+    fn versioned_chunks_preserve_rewrite_growth_partial_tail_and_same_size_edit() {
+        let f = Fixture::new("codex");
+        let main = f.provider_home.join(&f.main);
+        let mut data = vec![b'a'; CHUNK * 3 + 7];
+        data[0] = b'x';
+        let initial = data.clone();
+        fs::write(&main, &data).unwrap();
+        f.capture(true).unwrap();
+        let initial_revision =
+            list_revisions(&f.home, 1, "test-session", 0, 10, 16000).unwrap()["latest_revision"]
+                .as_i64()
+                .unwrap();
+        data[11] = b'b';
+        data.extend_from_slice(b"growth");
+        fs::write(&main, &data).unwrap();
+        f.capture(true).unwrap();
+        let changes = list_changes(&f.home, 1, "test-session", 0, 10, 16000).unwrap();
+        assert_eq!(changes["items"][0]["kind"], "rewrite");
+        assert_eq!(changes["items"][0]["first_difference"], 11);
+        let store = path(&f.home, 1);
+        let db = db_at(&store, true).unwrap();
+        let archived: i64 = db
+            .query_row("SELECT count(*) FROM history_blobs", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(archived, 2);
+        let old = f.tmp.0.join("before-growth");
+        recover_revision(&f.home, 1, "test-session", initial_revision, &old).unwrap();
+        assert_eq!(fs::read(old.join(&f.main)).unwrap(), initial);
+        data[CHUNK + 3] = b'c';
+        fs::write(&main, &data).unwrap();
+        f.capture(true).unwrap();
+        validate_snapshot(&store).unwrap();
+        assert_eq!(
+            fs::read(f.extract("after-same-size").join(&f.main)).unwrap(),
+            data
+        );
+        let middle = changes["items"][0]["revision"].as_i64().unwrap();
+        let out = f.tmp.0.join("middle");
+        recover_revision(&f.home, 1, "test-session", middle, &out).unwrap();
+        assert_eq!(fs::read(out.join(&f.main)).unwrap()[CHUNK + 3], b'a');
+        db.execute(
+            "DELETE FROM history_blobs WHERE hash IN
+             (SELECT hash FROM revision_chunks WHERE revision=? AND seq=0)",
+            [initial_revision],
+        )
+        .unwrap();
+        assert!(validate_snapshot(&store).is_err());
+        assert!(
+            recover_revision(
+                &f.home,
+                1,
+                "test-session",
+                initial_revision,
+                &f.tmp.0.join("bad")
+            )
+            .is_err()
         );
     }
 
@@ -1151,10 +1445,11 @@ mod tests {
         let mut calls = 0;
         let error = retry_changed_capture(|| {
             calls += 1;
-            Err(io::Error::from(io::ErrorKind::WouldBlock))
+            Err::<(), _>(io::Error::from(io::ErrorKind::WouldBlock))
         })
         .unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+        assert!(change_evidence(&error).is_none());
         assert_eq!(calls, 1);
     }
 
@@ -1166,7 +1461,7 @@ mod tests {
         let mut attempts = 0;
         let error = retry_changed_capture(|| {
             attempts += 1;
-            Err(session_changed())
+            Err::<(), _>(session_changed())
         })
         .unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
@@ -1178,7 +1473,7 @@ mod tests {
         attempts = 0;
         let error = retry_changed_capture(|| {
             attempts += 1;
-            Err(io::Error::new(
+            Err::<(), _>(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 "not a source change",
             ))
@@ -1190,7 +1485,7 @@ mod tests {
         let error = retry_changed_capture(|| {
             attempts += 1;
             std::thread::sleep(CHANGE_RETRY_BUDGET);
-            Err(session_changed())
+            Err::<(), _>(session_changed())
         })
         .unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
@@ -1242,8 +1537,36 @@ mod tests {
         fs::write(dir.join("removed"), b"obsolete").unwrap();
         fs::write(dir.join("output"), b"old layout").unwrap();
         f.capture(true).unwrap();
+        let original =
+            list_revisions(&f.home, 1, "test-session", 0, 10, 16000).unwrap()["latest_revision"]
+                .as_i64()
+                .unwrap();
         fs::remove_file(dir.join("removed")).unwrap();
         f.capture(true).unwrap();
+        let newest =
+            list_revisions(&f.home, 1, "test-session", 0, 10, 16000).unwrap()["latest_revision"]
+                .as_i64()
+                .unwrap();
+        let removed = results.join("removed");
+        let comparison = compare_window(
+            &f.home,
+            1,
+            "test-session",
+            newest,
+            removed.to_str().unwrap(),
+            4,
+            8,
+        )
+        .unwrap();
+        assert_eq!(comparison["before_revision"], original);
+        assert_eq!(comparison["first_difference"], 0);
+        assert_eq!(comparison["old_bytes"], 8);
+        assert_eq!(comparison["new_bytes"], 0);
+        assert_eq!(comparison["before_hex"], "6f62736f6c657465");
+        assert_eq!(comparison["after_hex"], "");
+        let prior = f.tmp.0.join("before-removal");
+        recover_revision(&f.home, 1, "test-session", original, &prior).unwrap();
+        assert_eq!(fs::read(prior.join(&removed)).unwrap(), b"obsolete");
         assert_eq!(
             list(&f.home, 1, 0, 20, 16000).unwrap()["items"][0]["files"],
             2
@@ -1271,7 +1594,44 @@ mod tests {
     }
 
     #[test]
-    fn removed_native_artifacts_release_disk_space() {
+    fn vanished_listed_source_reports_stable_change_evidence_without_publishing() {
+        let f = Fixture::new("codex");
+        let main = f.provider_home.join(&f.main);
+        fs::write(&main, b"stable transcript").unwrap();
+        f.capture(true).unwrap();
+        let source = Source {
+            root: File::open(&f.provider_home).unwrap(),
+            provider: f.provider,
+            session: "test-session",
+            main: &f.main,
+            project: "/example",
+        };
+        let expected = source_files(&source).unwrap()[&f.main];
+        fs::remove_file(&main).unwrap();
+        let mut db = db_at(&path(&f.home, 1), true).unwrap();
+        let tx = db.transaction().unwrap();
+        let sid: i64 = tx
+            .query_row("SELECT id FROM sessions", [], |r| r.get(0))
+            .unwrap();
+        let error = capture_file(&tx, sid, &source, &f.main, expected).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(change_evidence(&error).unwrap()["stage"], "open");
+        assert_eq!(change_evidence(&error).unwrap()["expected_bytes"], 17);
+        assert!(
+            error
+                .to_string()
+                .starts_with("native session changed during capture")
+        );
+        assert!(!error.to_string().contains(&f.main));
+        drop(tx);
+        assert_eq!(
+            fs::read(f.extract("still-good").join(&f.main)).unwrap(),
+            b"stable transcript"
+        );
+    }
+
+    #[test]
+    fn removed_native_artifacts_release_disk_space_after_explicit_history_cleanup() {
         let f = Fixture::new("claude");
         fs::write(f.provider_home.join(&f.main), b"conversation").unwrap();
         let artifacts = f.provider_home.join(Path::new(&f.main).with_extension(""));
@@ -1290,6 +1650,27 @@ mod tests {
 
         fs::remove_file(&side).unwrap();
         f.capture(true).unwrap();
+        let revisions = list_revisions(&f.home, 1, "test-session", 0, 10, 16000).unwrap();
+        let prior = revisions["items"][0]["revision"].as_i64().unwrap();
+        let old = f.tmp.0.join("prior-sidecar");
+        recover_revision(&f.home, 1, "test-session", prior, &old).unwrap();
+        assert_eq!(
+            fs::metadata(old.join(&f.main).with_extension("").join("large-result"))
+                .unwrap()
+                .len(),
+            (CHUNK * 4) as u64
+        );
+        assert!(fs::metadata(&db).unwrap().len() >= initial / 2);
+        let preview = cleanup_revisions(&f.home, 1, "test-session", prior, None, false).unwrap();
+        cleanup_revisions(
+            &f.home,
+            1,
+            "test-session",
+            prior,
+            preview["preview_token"].as_str(),
+            true,
+        )
+        .unwrap();
         assert!(fs::metadata(&db).unwrap().len() < initial / 4);
         assert_eq!(
             fs::read(f.extract("recovered").join(f.main)).unwrap(),
