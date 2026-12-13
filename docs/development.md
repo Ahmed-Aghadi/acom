@@ -100,6 +100,7 @@ npx playwright install chromium
 node --test tests/ui.cjs tests/dashboard.cjs
 node --test tests/charts.cjs tests/project-data.cjs tests/permission-options.cjs
 node --test tests/backup-history.cjs tests/issues-ui.cjs
+ACOM_BROWSER_TEST=1 node --test tests/backup-revisions.cjs
 ACOM_BROWSER_TEST=1 node --test tests/controls.cjs tests/subscriptions.cjs
 ACOM_BROWSER_TEST=1 node --test tests/server.cjs
 ACOM_BROWSER_TEST=1 node --test tests/search.cjs

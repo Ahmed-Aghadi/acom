@@ -74,7 +74,7 @@ async function fixture(run, fakeClient = false) {
     db = new DatabaseSync(path.join(projectHome(home, project.id), 'acom.db'));
     db.exec('PRAGMA busy_timeout=5000');
     db.exec("INSERT INTO agents(id,project,name,task,harness,model,effort,state,launched_by,launched_at) VALUES(1,1,'Fixture','Synthetic','codex','synthetic','medium','closed',0,0)");
-    await run({ request, cli, project, db, root, home });
+    await run({ request, cli, project, db, root, home, url:base });
   } finally {
     db?.close();
     if (server.exitCode === null) {
@@ -121,7 +121,63 @@ test('owner CLI exposes bounded revision and guarded prune syntax', () => fixtur
   assert.notEqual(unsafe.code, 0, 'confirmation requires an explicit latest revision from preview');
 }));
 
-test('a synthetic resumed session retains, compares, recovers and explicitly prunes a rewrite', () => fixture(async ({ request, cli, project, root }) => {
+async function reviewCapturedChange(base, project, issue) {
+  const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
+  const browser = await chromium.launch({ headless: true, executablePath: process.env.PLAYWRIGHT_CHROMIUM || undefined });
+  try {
+    const page = await browser.newPage({viewport:{width:1400,height:950}, colorScheme:'light'});
+    page.setDefaultTimeout(10000);
+    const errors = [], compares = [];
+    page.on('pageerror', error => errors.push(error.message));
+    page.on('request', request => { if (request.url().includes('/compare?')) compares.push(request.url()); });
+    const capture = async name => {
+      if (process.env.ACOM_SCREENSHOT_DIR) {
+        fs.mkdirSync(process.env.ACOM_SCREENSHOT_DIR,{recursive:true});
+        await page.screenshot({path:path.join(process.env.ACOM_SCREENSHOT_DIR, name+'.png'),animations:'disabled'});
+      }
+    };
+    await page.goto(base);
+    await page.locator('#dashboard-issues').click();
+    await page.locator('[data-issue-id="'+issue.id+'"]').click();
+    const detail = page.locator('#page-issues .is-detail');
+    await detail.getByText('native.rewrite',{exact:true}).waitFor();
+    assert.doesNotMatch(await detail.innerText(), /alpha|omega/);
+    await capture('issues-desktop');
+    await page.setViewportSize({width:390,height:844});
+    await capture('issues-phone');
+    await detail.getByRole('button',{name:'Inspect context'}).click();
+    const panel = page.locator('#agent-backups');
+    const compare = panel.getByRole('button',{name:/Compare revision/});
+    await compare.waitFor();
+    assert.equal(new URL(page.url()).searchParams.get('project'),project);
+    assert.deepEqual(compares, [], 'reviewing an issue does not retrieve a transcript excerpt');
+    await panel.getByText(/bytes of compressed history/).waitFor();
+    await compare.click();
+    const evidence = panel.locator('.abh-compare');
+    await evidence.waitFor();
+    assert.match(await evidence.innerText(), /alpha[\s\S]*omega/);
+    assert.equal(compares.length, 1);
+    assert.ok(await panel.evaluate(element => element.scrollWidth <= element.clientWidth + 1));
+    await evidence.scrollIntoViewIfNeeded();
+    await capture('comparison-phone');
+    await page.setViewportSize({width:1400,height:950});
+    await evidence.scrollIntoViewIfNeeded();
+    await capture('comparison-desktop');
+    const previous = issue.details.previous;
+    await panel.locator('[data-key="rev-'+previous+'"]').click();
+    assert.ok((await panel.locator('[data-recovery-command]').innerText()).includes('--revision '+previous));
+    await panel.getByRole('button',{name:/Preview cleanup/}).click();
+    const cleanup = panel.locator('.abh-cleanup');
+    await cleanup.getByLabel('Type DELETE to confirm').waitFor();
+    assert.match(await cleanup.innerText(), /bytes of compressed data/);
+    assert.ok(await cleanup.getByRole('button',{name:'Delete older revisions'}).isDisabled());
+    assert.deepEqual(errors,[]);
+  } finally {
+    await browser.close();
+  }
+}
+
+test('a synthetic resumed session retains, compares, recovers and explicitly prunes a rewrite', () => fixture(async ({ request, cli, project, root, url }) => {
   const scope = `/p/${project.id}`;
   const api = (route, body) => request(scope + route, body);
   const waitFor = async (check, label) => {
@@ -164,6 +220,7 @@ test('a synthetic resumed session retains, compares, recovers and explicitly pru
   assert.equal(issue.turn, 2);
   assert.equal(issue.occurrences, 1);
   assert.doesNotMatch(JSON.stringify(issue), /alpha|omega|rollout-/);
+  if (process.env.ACOM_BROWSER_TEST === '1') await reviewCapturedChange(url, project.id, issue);
   const issues = ['--project', project.id, 'issues'];
   const inspect = await cli([...issues, 'read', String(issue.id)]);
   assert.equal(inspect.code, 0, inspect.err);

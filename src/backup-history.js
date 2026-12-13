@@ -301,7 +301,7 @@
     const status=host.querySelector('#backup-status'), help=host.querySelector('#backup-help');
     const more=host.querySelector('#backups-more'), refresh=host.querySelector('#backups-refresh');
     const items=host.querySelector('#backup-items'), panels=new Map();
-    let disposed=false,loading=false,after=null;
+    let disposed=false,loading=false,after=null,targetInfo=null;
     function history(session,node) {
       const panel=mount(node,{agent,project,session,request,recoverCommand:revision=>command(session,revision)});
       panels.set(session,panel);
@@ -310,6 +310,10 @@
     if(target?.session) {
       const lead=element('div','log-row');
       add(lead,element('strong','',`Session ${target.session} · Issue #${target.id}`));
+      // An issue can open a revision before the session list arrives. Leave
+      // space for that session's metadata without replacing the live panel.
+      targetInfo=element('div','');
+      lead.append(targetInfo);
       items.append(lead);
       void history(target.session,lead).open(target.details?.revision);
     }
@@ -329,8 +333,9 @@
             help.textContent=`Run the recovery command on this server to verify and extract a backup into a new directory under your home. To resume, stop any writer to that session, restore the extracted files under the provider home, then run ${resume} from the original project.`;
             help.hidden=false;
           }
-          if(panels.has(item.session))continue;
-          const node=element('div','log-row');
+          const atTarget=targetInfo && item.session===target.session;
+          if(!atTarget && panels.has(item.session))continue;
+          const node=atTarget ? targetInfo : element('div','log-row');
           const detail=item.status==='in_progress'?'In progress · captured through this time':item.status==='captured'?'Captured at turn end':item.status;
           add(node,element('div','log-kind',[item.provider,item.provider_version,detail].filter(Boolean).join(' · ')),
             element('div','meta',`${when(item.captured_at)} · ${fmt(item.files)} file${item.files===1?'':'s'} · ${fmt(item.bytes)} bytes`));
@@ -344,8 +349,11 @@
             const path=element('p','meta','Original path: ');
             path.append(element('code','',item.transcript));node.append(path);
           }
-          items.append(node);
-          history(item.session,node);
+          if(atTarget) targetInfo=null;
+          else {
+            items.append(node);
+            history(item.session,node);
+          }
         }
         after=page.next_after;
         more.hidden=!page.has_more;
