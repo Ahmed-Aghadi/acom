@@ -39,12 +39,16 @@ function generate() {
   check(Array.isArray(inventory.packages) && inventory.packages.length, 'Inventory needs reviewed packages');
   const reviewed = new Map();
   for (const pkg of inventory.packages) {
-    keys(pkg, ['name', 'version', 'license', 'selected', 'files', 'file_sha256', 'headers', 'note'], 'package');
+    keys(pkg, ['name', 'version', 'license', 'selected', 'files', 'file_sha256', 'source_sha256', 'headers', 'note'], 'package');
     for (const field of ['name', 'version', 'license', 'selected']) check(typeof pkg[field] === 'string' && pkg[field].length, `Missing reviewed package ${field}`);
     const id = `${pkg.name}@${pkg.version}`;
     check(!reviewed.has(id), `Duplicate reviewed package: ${id}`);
     check(Array.isArray(pkg.files) && pkg.files.length && new Set(pkg.files).size === pkg.files.length, `Missing or duplicate notice files for ${id}`);
     keys(pkg.file_sha256, pkg.files, `${id} file hashes`);
+    if (pkg.source_sha256 !== undefined) {
+      check(pkg.source_sha256 && typeof pkg.source_sha256 === 'object' && !Array.isArray(pkg.source_sha256), `Invalid source hashes for ${id}`);
+      check(Object.keys(pkg.source_sha256).length > 0, `Empty source hashes for ${id}`);
+    }
     check(pkg.headers === undefined || Array.isArray(pkg.headers), `Invalid source headers for ${id}`);
     check(pkg.note === undefined || (typeof pkg.note === 'string' && pkg.note.length), `Invalid license note for ${id}`);
     reviewed.set(id, pkg);
@@ -57,6 +61,9 @@ function generate() {
       check(!ids.has(id), `Ambiguous resolved package: ${id}`);
       ids.add(id);
       check(entry && entry.license === pkg.license, `Unreviewed dependency or license for ${target}: ${id}`);
+      for (const [file, hash] of Object.entries(entry.source_sha256 || {})) {
+        verified(source(path.dirname(pkg.manifest_path), file), hash, `${id}/${file}`);
+      }
     }
     for (const id of reviewed.keys()) check(ids.has(id), `Stale inventory dependency for ${target}: ${id}`);
     packages ||= resolved;

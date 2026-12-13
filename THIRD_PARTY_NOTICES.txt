@@ -3517,7 +3517,7 @@ tiny_http 0.12.0
 Upstream license: MIT OR Apache-2.0
 Selected terms: MIT
 Source: https://crates.io/crates/tiny_http/0.12.0
-Locally patched for bounded discard and rejection of truncated chunked bodies; upstream license unchanged. Provenance and source checksums: vendor/tiny_http/ACOM_PATCH.md.
+Locally patched for bounded discard and rejection of truncated chunked bodies; upstream license unchanged. Provenance and upstream checksums: vendor/tiny_http/ACOM_PATCH.md. Patched source checksums: licenses/rust.json.
 
 LICENSE-MIT
 ----------------------------------------

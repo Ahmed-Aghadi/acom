@@ -227,3 +227,19 @@ test('license generator rejects unknown and conflicting arguments without writes
     assert.deepEqual(snapshot(root), before);
   }
 }));
+
+test('license generator pins complete vendored source bytes before notices can be checked or written', () => generatorFixture(({ root, write, inventory, command }) => {
+  const source = path.join(root, 'crates/fixture-arm/src/lib.rs');
+  inventory.packages[0].source_sha256 = { 'src/lib.rs': digest(fs.readFileSync(source)) };
+  write('licenses/rust.json', JSON.stringify(inventory));
+  const valid = command(['--check']);
+  assert.equal(valid.status, 0, valid.stderr);
+  fs.appendFileSync(source, '// Changed implementation after reviewed attribution header\n');
+  const before = snapshot(root);
+  for (const mode of ['--check', '--write']) {
+    const result = command([mode]);
+    assert.notEqual(result.status, 0, `${mode} must reject changed vendored source`);
+    assert.match(result.stderr, /Reviewed content changed: fixture-arm@1\.0\.0\/src\/lib\.rs/);
+    assert.deepEqual(snapshot(root), before, 'a rejected source change must leave notices untouched');
+  }
+}));
