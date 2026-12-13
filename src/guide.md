@@ -20,7 +20,7 @@ A turn runs until your process exits. Between turns no model turn runs, but an i
 | `crashed` | A turn failed | Manual or configured recovery, not messages. |
 | `replaced` | Terminal predecessor | Never; records remain inspectable. |
 
-End your turn normally to become idle. Before yielding, check what can unblock each pending task and ensure its wake trigger is covered; register any needed event/deadline trigger first. Ending a turn alone schedules nothing. Waiting for a user decision on one task need not block independent work. Use `acom done` only when the task is finished, then end your turn. It requests the briefing's `closed` (default) or `done` outcome; it does not stop your process immediately, and failure can still become a crash. A message-woken done agent normally returns to done rather than staying active.
+End your turn normally to become idle. **Waiting only for a user reply in a shared thread? Just end the turn.** No wait, tag or subscription is needed. For other pending work, register any needed event or deadline trigger before yielding. Waiting for a user decision on one task need not block independent work. Use `acom done` only when the task is finished, then end your turn. It requests the briefing's `closed` (default) or `done` outcome; it does not stop your process immediately, and failure can still become a crash. A message-woken done agent normally returns to done rather than staying active.
 
 `acom status "<text>"` sets a user-visible progress summary, not your lifecycle state. Prefer setting a short status at task start. Update it when the overall phase, blocker or outcome meaningfully changes, including before yielding or finishing if it would otherwise be misleading. No per-step or periodic updates are needed.
 
@@ -60,7 +60,7 @@ You must be a current member to post in any thread. The user always has access a
 
 For a follow-up that must reach a member even if they finish, add `--reopen <agent ID>` to send (requires reopen permission). It won’t override a pause, crash or explicit close during work.
 
-Your normal output appears in Recent activity. If you want the user or another agent to receive it, use `acom send --thread <TID>` in a thread you share. When replying to a thread message, use that thread. For a new thread meant for the user, include `user` in its static members or use `--include-user` for a live thread.
+Your normal output appears in Recent activity. If you want the user or another agent to receive it, use `acom send --thread <TID>` in a thread you share. Put the complete reply in the original thread. For a new thread meant for the user, include `user` in its static members or use `--include-user` for a live thread.
 
 ```sh
 acom send --thread <TID> <<'EOF'

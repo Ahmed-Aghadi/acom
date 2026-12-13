@@ -1002,6 +1002,24 @@ test('separate initial and ongoing preference grants, atomic edits, owner preced
   });
 });
 
+test('editing prompt guidance alone preserves a pending idle wait', async()=>{
+  await isolated(async({db,api,cli,project})=>{
+    db(c=>c.exec("UPDATE agents SET state='working' WHERE id=1"));
+    const wait=cli(['wait','--idle','--timeout','10m'],1);
+    assert.equal(wait.status,0,wait.stderr);
+    const config=(await api('GET','/configs/default')).settings;
+    const save=()=>api('PUT','/projects/'+project.id+'/config',{custom:config});
+    const notices=()=>db(c=>c.prepare('SELECT text FROM notices WHERE agent_id=1 AND shown=0').all());
+    config.prompts.compact='Remember to check the final output.';
+    await save();
+    assert.deepEqual(notices(),[]);
+    assert.equal((await api('GET','/agents/1')).subscriptions.active,1);
+    config.limits.active.hard=12;
+    await save();
+    assert.match(notices()[0].text,/changed the limits or rules/);
+  });
+});
+
 test('one-shot tag filtering keeps peer updates pending and user messages eligible',async()=>{
   await isolated(async({api,cli,db,create,denied})=>{
     const {id:thread}=await create({members:['1','2']});

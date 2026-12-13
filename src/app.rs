@@ -6519,7 +6519,9 @@ impl App {
 
     /// Tell a project's agents its limits or rules changed, if they did.
     fn rules_changed(st: &St, project: i64, old: &Settings) -> R<()> {
-        let new = st.settings_for(Some(project));
+        let mut new = st.settings_for(Some(project));
+        // Prompt additions are read at their next occasion. A notice would resolve idle waits.
+        new.prompts.clone_from(&old.prompts);
         if old == &new {
             return Ok(());
         }

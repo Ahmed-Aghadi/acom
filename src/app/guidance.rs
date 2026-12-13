@@ -6,7 +6,7 @@ pub(super) const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS prompt_rules (
  project INTEGER PRIMARY KEY REFERENCES projects(id), rules TEXT NOT NULL);";
 
-pub const COMPACT: &str = "[acom] Normal output appears in Recent activity. To reach someone, use acom send in a thread they belong to. Run acom guide if you need to refresh the workflow.";
+pub const COMPACT: &str = "[acom] Normal output appears in Recent activity. Send the complete reply, including any requested details, with acom send in the original thread. Run acom guide as needed.";
 const INTERRUPTED: &str = "Commands may be partial. Unsaved work may be lost. Don't wait for old tools or monitors. Check outputs and external jobs before retrying. Previous locks released. Reacquire required locks before protected work.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
