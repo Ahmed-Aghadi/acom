@@ -301,6 +301,8 @@ pub(crate) fn prepare_import(
         DELETE FROM agent_continuations; DELETE FROM agent_handoffs; DELETE FROM agent_starts;
         DELETE FROM pending_config_changes;
         DELETE FROM active_recording_origin; DELETE FROM message_chunk_ranges;
+        UPDATE subscription_updates SET delivered=0 WHERE delivered=2;
+        DELETE FROM subscription_update_claims;
         UPDATE subscription_updates SET delivered=1 WHERE delivered=0 AND subscription IN
             (SELECT id FROM subscriptions WHERE json_extract(watch,'$.lock.global')=1);
         DELETE FROM wait_watch_cursors WHERE json_extract(filter,'$.lock.global')=1;

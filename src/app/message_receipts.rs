@@ -155,28 +155,18 @@ impl St {
 }
 
 impl App {
-    pub(crate) fn finish_notifications(
+    pub(crate) fn finish_delivery(
         &self,
         agent: i64,
         ranges: &[NotificationRange],
+        delivery: &UpdateDelivery,
         written: bool,
     ) -> R<()> {
-        if ranges.is_empty() {
+        if ranges.is_empty() && delivery.token.is_none() && delivery.receipt.is_none() {
             return Ok(());
         }
-        self.lock().atomic(|st|{
-            if written{return st.confirm_notifications(agent,ranges);}
-            // Restore only an unconfirmed tail of the same membership. Never rewind
-            // past a later delivery, a completed inbox read or a rejoin.
-            for range in ranges {
-                st.db.execute("UPDATE members SET last_notified=?3 WHERE agent_id=?1 AND thread_id=?2
-                    AND last_notified>=?4 AND EXISTS(SELECT 1 FROM member_intervals WHERE agent_id=?1 AND thread_id=?2 AND end_after IS NULL AND start_after<=?3)
-                    AND NOT EXISTS(SELECT 1 FROM messages m WHERE m.thread_id=?2 AND m.id>?4 AND m.id<=members.last_notified AND m.sender<>?1)
-                    AND NOT EXISTS(SELECT 1 FROM message_receipts r JOIN messages m ON m.id=r.message_id WHERE r.agent_id=?1 AND m.thread_id=?2 AND m.id>?3 AND m.id<=?4)",
-                    params![agent,range.thread,range.after,range.through])?;
-            }
-            Ok(())
-        })
+        self.lock()
+            .atomic(|st| st.finish_delivery_inner(agent, ranges, delivery, written))
     }
 
     pub(crate) fn confirm_fetch(&self, evidence: FetchEvidence) -> R<()> {
@@ -216,7 +206,59 @@ impl App {
             Ok(())
         })
     }
+}
 
+impl St {
+    pub(crate) fn finish_delivery_inner(
+        &self,
+        agent: i64,
+        ranges: &[NotificationRange],
+        delivery: &UpdateDelivery,
+        written: bool,
+    ) -> R<()> {
+        if written {
+            self.confirm_notifications(agent, ranges)?;
+        } else {
+            // Restore only an unconfirmed tail of the same membership. Never rewind
+            // past a later delivery, a completed inbox read or a rejoin.
+            for range in ranges {
+                self.db.execute("UPDATE members SET last_notified=?3 WHERE agent_id=?1 AND thread_id=?2
+                    AND last_notified>=?4 AND EXISTS(SELECT 1 FROM member_intervals WHERE agent_id=?1 AND thread_id=?2 AND end_after IS NULL AND start_after<=?3)
+                    AND NOT EXISTS(SELECT 1 FROM messages m WHERE m.thread_id=?2 AND m.id>?4 AND m.id<=members.last_notified AND m.sender<>?1)
+                    AND NOT EXISTS(SELECT 1 FROM message_receipts r JOIN messages m ON m.id=r.message_id WHERE r.agent_id=?1 AND m.thread_id=?2 AND m.id>?3 AND m.id<=?4)",
+                    params![agent,range.thread,range.after,range.through])?;
+            }
+        }
+        subscriptions::finish_claims(self, agent, delivery.token.as_deref(), written)?;
+        if written && let Some(receipt) = delivery.receipt {
+            let current: Option<i64> = self
+                .db
+                .query_row(
+                    "SELECT id FROM update_deliveries WHERE agent_id=?1 AND text IS NOT NULL",
+                    [agent],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if current == Some(receipt) {
+                self.db.execute(
+                    "DELETE FROM wait_message_receipts WHERE delivery_id=?1",
+                    [receipt],
+                )?;
+                self.db.execute(
+                    "UPDATE update_deliveries SET text=NULL WHERE id=?1",
+                    [receipt],
+                )?;
+                self.db.execute(
+                    "DELETE FROM subscription_updates WHERE delivery_id=?1",
+                    [receipt],
+                )?;
+            }
+        }
+        Ok(())
+    }
+}
+
+impl App {
     pub(super) fn message_page_tables(actor: i64) -> &'static [&'static str] {
         if actor == 0 {
             &[

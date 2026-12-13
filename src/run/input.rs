@@ -119,6 +119,7 @@ impl Input {
         id: i64,
         mut text: String,
         mut notifications: Vec<crate::app::NotificationRange>,
+        mut delivery: crate::app::UpdateDelivery,
     ) -> bool {
         let mut title = "Turn prompt";
         loop {
@@ -134,7 +135,7 @@ impl Input {
                 app.issue(crate::issues::INPUT, Some(id))
                     .record(serde_json::json!({"streaming":self.stream.is_some()}));
             }
-            if let Err(error) = app.finish_notifications(id, &notifications, sent) {
+            if let Err(error) = app.finish_delivery(id, &notifications, &delivery, sent) {
                 app.issue(crate::issues::RECEIPTS, Some(id))
                     .record(serde_json::json!({"status":error.0,"phase":"prompt"}));
                 app.report_agent_error(
@@ -162,7 +163,7 @@ impl Input {
                 }
                 match app.background_updates(id) {
                     Ok(Some(batch)) => {
-                        (text, notifications) = batch;
+                        (text, notifications, delivery) = batch;
                         title = "Background update";
                         break;
                     }

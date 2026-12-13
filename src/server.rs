@@ -1541,8 +1541,12 @@ fn route(app: &Arc<App>, method: &str, p: &[&str], q: &Query, b: &Value) -> R<Re
             let agent = id(a)?;
             let compact = p.len() == 3;
             let turn = app.lock().procs.get(&agent).map(|proc| proc.pid);
-            let (text, ranges) = if compact {
-                (app.compaction_guidance(agent)?, vec![])
+            let (text, ranges, delivery) = if compact {
+                (
+                    app.compaction_guidance(agent)?,
+                    vec![],
+                    crate::app::UpdateDelivery::default(),
+                )
             } else {
                 app.hook_delivery(agent)?
             };
@@ -1573,7 +1577,7 @@ fn route(app: &Arc<App>, method: &str, p: &[&str], q: &Query, b: &Value) -> R<Re
                                 &text,
                             );
                         }
-                        app.finish_notifications(agent, &ranges, ok)
+                        app.finish_delivery(agent, &ranges, &delivery, ok)
                     }),
                 )
             }

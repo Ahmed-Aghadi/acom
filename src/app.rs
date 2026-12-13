@@ -82,6 +82,12 @@ mod guidance;
 pub(crate) use guidance::{Occasion, PromptRule, continued};
 mod message_receipts;
 pub(crate) use message_receipts::{FetchEvidence, NotificationRange};
+
+#[derive(Default)]
+pub(crate) struct UpdateDelivery {
+    pub token: Option<String>,
+    pub receipt: Option<i64>,
+}
 mod message_search;
 pub(crate) mod metric_history;
 mod owner_watch;
@@ -2070,10 +2076,15 @@ impl St {
     /// Startup's surrounding transaction restores the receipt if spawning fails.
     #[cfg(test)]
     pub fn take_updates(&mut self, agent: i64) -> R<String> {
-        Ok(self.take_updates_inner(agent, false)?.0)
+        let (text, ranges, delivery) = self.take_updates_inner(agent, false)?;
+        self.finish_delivery_inner(agent, &ranges, &delivery, true)?;
+        Ok(text)
     }
 
-    pub fn take_turn_updates(&mut self, agent: i64) -> R<(String, Vec<NotificationRange>)> {
+    pub fn take_turn_updates(
+        &mut self,
+        agent: i64,
+    ) -> R<(String, Vec<NotificationRange>, UpdateDelivery)> {
         self.take_updates_inner(agent, true)
     }
 
@@ -2081,14 +2092,21 @@ impl St {
         &mut self,
         agent: i64,
         starting: bool,
-    ) -> R<(String, Vec<NotificationRange>)> {
+    ) -> R<(String, Vec<NotificationRange>, UpdateDelivery)> {
         subscriptions::process(self)?;
         let Some((id, previous)) = self.pending_delivery(agent)? else {
-            let (text, updates, ranges) = self.take_updates_batch(agent, 11000, starting)?;
+            let (text, updates, ranges, token) = self.take_updates_batch(agent, 11000, starting)?;
             if starting {
                 subscriptions::record_wake(self, agent, &updates)?;
             }
-            return Ok((text, ranges));
+            return Ok((
+                text,
+                ranges,
+                UpdateDelivery {
+                    token,
+                    receipt: None,
+                },
+            ));
         };
         let mut delivered: Vec<i64> = rows(
             &self.db,
@@ -2098,18 +2116,13 @@ impl St {
         .iter()
         .filter_map(|v| v["id"].as_i64())
         .collect();
-        self.db
-            .execute("UPDATE update_deliveries SET text=NULL WHERE id=?1", [id])?;
         let previous = format!(
             "[acom] Recovered delivery #{id} (same batch; ignore if already received).\n{previous}"
         );
         let remaining = 14900usize.saturating_sub(json!({"text":previous}).to_string().len());
-        let (fresh, updates, mut ranges) = self.take_updates_batch(agent, remaining, true)?;
+        let (fresh, updates, mut ranges, token) =
+            self.take_updates_batch(agent, remaining, true)?;
         ranges.extend(self.wait_notification_ranges(id, agent)?);
-        self.db.execute(
-            "DELETE FROM wait_message_receipts WHERE delivery_id=?1",
-            [id],
-        )?;
         delivered.extend(updates);
         if starting {
             subscriptions::record_wake(self, agent, &delivered)?;
@@ -2121,11 +2134,18 @@ impl St {
                 .collect::<Vec<_>>()
                 .join("\n"),
             ranges,
+            UpdateDelivery {
+                token,
+                receipt: Some(id),
+            },
         ))
     }
 
-    fn coordination_updates(&mut self, agent: i64) -> R<(String, Vec<NotificationRange>)> {
-        let (updates, ranges) = self.take_updates_inner(agent, false)?;
+    fn coordination_updates(
+        &mut self,
+        agent: i64,
+    ) -> R<(String, Vec<NotificationRange>, UpdateDelivery)> {
+        let (updates, ranges, delivery) = self.take_updates_inner(agent, false)?;
         let summary = self.coordination_summary(agent, false)?;
         Ok((
             [updates, summary]
@@ -2134,6 +2154,7 @@ impl St {
                 .collect::<Vec<_>>()
                 .join("\n"),
             ranges,
+            delivery,
         ))
     }
 
@@ -2143,10 +2164,10 @@ impl St {
         agent: i64,
         max_bytes: usize,
         starting: bool,
-    ) -> R<(String, Vec<i64>, Vec<NotificationRange>)> {
+    ) -> R<(String, Vec<i64>, Vec<NotificationRange>, Option<String>)> {
         let mut ranges = Vec::new();
         if max_bytes < 512 {
-            return Ok((String::new(), Vec::new(), ranges));
+            return Ok((String::new(), Vec::new(), ranges, None));
         }
         // Reserve room for the remaining-notice and message-count lines below.
         let has_subscription_updates: bool = self.db.query_row(
@@ -2156,7 +2177,7 @@ impl St {
         )?;
         if !starting && !has_subscription_updates && !self.has_pending_messages(agent)? && !self.db.query_row(
             "SELECT EXISTS(SELECT 1 FROM notices WHERE agent_id=?1 AND shown=0 AND delivery<>'next')",[agent],|r|r.get::<_,bool>(0))? {
-            return Ok((String::new(), Vec::new(), ranges));
+            return Ok((String::new(), Vec::new(), ranges, None));
         }
         let reserve = if has_subscription_updates {
             (max_bytes / 2).min(4500)
@@ -2236,11 +2257,11 @@ impl St {
         }
         let remaining =
             max_bytes.saturating_sub(json!({"text":lines.join("\n")}).to_string().len() + 128);
-        let (updates, ids) = subscriptions::take(self, agent, remaining.min(4500))?;
+        let (updates, ids, token) = subscriptions::take(self, agent, remaining.min(4500))?;
         if !updates.is_empty() {
             lines.push(updates);
         }
-        Ok((lines.join("\n"), ids, ranges))
+        Ok((lines.join("\n"), ids, ranges, token))
     }
 
     /// Nonzero coordination counts only. Consumed with the turn-start transaction,
@@ -2530,6 +2551,7 @@ impl App {
         });
         run::StopTools::new(&app, &agent_ids, &groups, &previous_url)?.stop(&app)?;
         app.lock().atomic(|st| {
+            subscriptions::reset_abandoned_claims(st)?;
             let interrupted_locks = rows(
                 &st.db,
                 "SELECT id,state FROM agents WHERE state IN ('paused','done','closed','crashed','replaced') AND id IN
@@ -4633,13 +4655,15 @@ impl App {
 
     #[cfg(test)]
     pub fn hook(&self, id: i64) -> R<String> {
-        Ok(self.hook_delivery(id)?.0)
+        let (text, ranges, delivery) = self.hook_delivery(id)?;
+        self.finish_delivery(id, &ranges, &delivery, true)?;
+        Ok(text)
     }
 
     pub(crate) fn background_updates(
         &self,
         id: i64,
-    ) -> R<Option<(String, Vec<NotificationRange>)>> {
+    ) -> R<Option<(String, Vec<NotificationRange>, UpdateDelivery)>> {
         let mut st = self.lock();
         if st.shutting_down
             || st.procs.get(&id).is_none_or(|p| p.stopping)
@@ -4662,14 +4686,14 @@ impl App {
         })
     }
 
-    pub fn hook_delivery(&self, id: i64) -> R<(String, Vec<NotificationRange>)> {
+    pub fn hook_delivery(&self, id: i64) -> R<(String, Vec<NotificationRange>, UpdateDelivery)> {
         let mut st = self.lock();
         if st.shutting_down
             || st.agent(id)?.state != "working"
             || st.waiting_updates.contains_key(&id)
             || st.pending_delivery(id)?.is_some()
         {
-            return Ok((String::new(), Vec::new()));
+            return Ok((String::new(), Vec::new(), UpdateDelivery::default()));
         }
         st.atomic(|st| st.coordination_updates(id))
     }
@@ -4764,7 +4788,7 @@ impl App {
                         [id],
                         |row| row.get(0),
                     )?;
-                    let (updates, subscription_updates,ranges) =
+                    let (updates, _subscription_updates,ranges,token) =
                         st.take_updates_batch(id, if watch.is_some() { 8000 } else { 11000 },lock_changed||!watched.is_empty())?;
                     if updates.is_empty() && watched.is_empty() && !lock_changed {
                         return Ok(None);
@@ -4795,12 +4819,7 @@ impl App {
                     for range in ranges {
                         st.db.execute("INSERT INTO wait_message_receipts(delivery_id,agent_id,thread_id,after_id,through_id) VALUES(?1,?2,?3,?4,?5)",params![delivery,id,range.thread,range.after,range.through])?;
                     }
-                    for update in subscription_updates {
-                        st.db.execute(
-                            "UPDATE subscription_updates SET delivery_id=?2 WHERE id=?1",
-                            params![update, delivery],
-                        )?;
-                    }
+                    subscriptions::claim_wait_receipt(st,id,token.as_deref(),delivery)?;
                     Ok(Some(
                         json!({"text":text,"delivery_id":delivery,"timed_out":false}),
                     ))
@@ -4866,6 +4885,10 @@ impl App {
                 st.db.execute(
                     "UPDATE update_deliveries SET text=NULL WHERE agent_id=?1",
                     [id],
+                )?;
+                st.db.execute(
+                    "DELETE FROM subscription_updates WHERE delivery_id=?1",
+                    [delivery],
                 )?;
                 Ok(())
             })?;

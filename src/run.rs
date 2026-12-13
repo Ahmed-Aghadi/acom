@@ -435,6 +435,7 @@ fn stdout_line(
 /// dropping this value stops and reaps it without delivering the task.
 pub(crate) struct PreparedTurn {
     notifications: Vec<crate::app::NotificationRange>,
+    delivery: crate::app::UpdateDelivery,
     child: Option<Child>,
     input: Option<String>,
     stream: bool,
@@ -556,7 +557,7 @@ pub(crate) fn prepare_turn(
     st.set_state(id, "working")?;
     st.db
         .execute("DELETE FROM agent_starts WHERE agent_id=?1", [id])?;
-    let (updates, notifications) = st.take_turn_updates(id)?;
+    let (updates, notifications, delivery) = st.take_turn_updates(id)?;
     let summary = st.coordination_summary(id, true)?;
     let prompt = [prompt.to_string(), updates, summary]
         .into_iter()
@@ -688,6 +689,9 @@ pub(crate) fn prepare_turn(
         }
         st.event(a.project,Some(id),None,"agent.turn-started","acom",
             serde_json::json!({"turn":turns+1,"cause":cause,"group":a.grp,"harness":a.harness,"model":a.model,"effort":a.effort}))?;
+        if input.is_none() {
+            st.finish_delivery_inner(id, &notifications, &delivery, true)?;
+        }
         st.db.execute_batch("RELEASE turn_start")?;
         Ok(())
     })();
@@ -702,6 +706,7 @@ pub(crate) fn prepare_turn(
     Ok(PreparedTurn {
         stream: a.harness == "claude" && harness::stream_input(&flags),
         notifications,
+        delivery,
         child: Some(child),
         input,
         harness: a.harness,
@@ -764,7 +769,8 @@ pub(crate) fn activate_turn(app: &Arc<App>, st: &mut St, id: i64, mut turn: Prep
                 exited: exited.clone(),
             };
             let notifications = std::mem::take(&mut turn.notifications);
-            thread::spawn(move || input.deliver(&app, id, text, notifications))
+            let delivery = std::mem::take(&mut turn.delivery);
+            thread::spawn(move || input.deliver(&app, id, text, notifications, delivery))
         });
     let app = app.clone();
     thread::spawn(move || {

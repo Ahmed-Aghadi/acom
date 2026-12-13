@@ -23,6 +23,10 @@ CREATE TABLE IF NOT EXISTS subscription_updates (
  delivered INTEGER NOT NULL DEFAULT 0, delivery_id INTEGER,
  UNIQUE(subscription,event_key));
 CREATE INDEX IF NOT EXISTS subscription_pending ON subscription_updates(agent,delivered,id);
+CREATE TABLE IF NOT EXISTS subscription_update_claims (
+ update_id INTEGER PRIMARY KEY, agent INTEGER NOT NULL, token TEXT NOT NULL, at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS subscription_claims_token ON subscription_update_claims(agent,token);
+CREATE INDEX IF NOT EXISTS subscription_claims_age ON subscription_update_claims(at);
 CREATE TABLE IF NOT EXISTS subscription_starts (agent INTEGER PRIMARY KEY, at INTEGER NOT NULL, error TEXT);
 CREATE TABLE IF NOT EXISTS usage_reset_notices (
  provider TEXT NOT NULL, win TEXT NOT NULL, resets_at INTEGER NOT NULL,
@@ -387,7 +391,7 @@ pub(super) fn validate_archive(db: &Connection) -> R<()> {
         let key: String = row.get(3)?;
         let cause: Option<String> = row.get(4)?;
         if subscription_owner != Some(owner)
-            || !matches!(delivered, 0 | 1)
+            || !matches!(delivered, 0 | 1 | 2)
             || key.is_empty()
             || key.len() > 256
         {
@@ -573,6 +577,67 @@ pub(super) fn pending(st: &St, agent: i64) -> R<bool> {
     Ok(st.db.query_row("SELECT EXISTS(SELECT 1 FROM subscription_updates u LEFT JOIN update_deliveries d ON d.id=u.delivery_id WHERE u.agent=?1 AND (u.delivered=0 OR d.text IS NOT NULL))",[agent],|r|r.get(0))?)
 }
 
+pub(super) fn finish_claims(st: &St, agent: i64, token: Option<&str>, written: bool) -> R<()> {
+    let Some(token) = token else { return Ok(()) };
+    if written {
+        st.db.execute(
+            "DELETE FROM subscription_updates WHERE delivered=2 AND id IN
+            (SELECT update_id FROM subscription_update_claims WHERE agent=?1 AND token=?2)",
+            params![agent, token],
+        )?;
+    } else {
+        st.db.execute("UPDATE subscription_updates SET delivered=CASE WHEN EXISTS(
+            SELECT 1 FROM subscriptions s WHERE s.id=subscription_updates.subscription AND s.state='canceled'
+        ) THEN 1 ELSE 0 END WHERE delivered=2 AND id IN
+            (SELECT update_id FROM subscription_update_claims WHERE agent=?1 AND token=?2)",params![agent,token])?;
+    }
+    st.db.execute(
+        "DELETE FROM subscription_update_claims WHERE agent=?1 AND token=?2",
+        params![agent, token],
+    )?;
+    Ok(())
+}
+
+pub(super) fn claim_wait_receipt(st: &St, agent: i64, token: Option<&str>, delivery: i64) -> R<()> {
+    let Some(token) = token else { return Ok(()) };
+    st.db.execute(
+        "UPDATE subscription_updates SET delivered=1,delivery_id=?3 WHERE delivered=2 AND id IN
+        (SELECT update_id FROM subscription_update_claims WHERE agent=?1 AND token=?2)",
+        params![agent, token, delivery],
+    )?;
+    st.db.execute(
+        "DELETE FROM subscription_update_claims WHERE agent=?1 AND token=?2",
+        params![agent, token],
+    )?;
+    Ok(())
+}
+
+pub(super) fn reset_abandoned_claims(st: &St) -> R<()> {
+    st.db.execute("UPDATE subscription_updates SET delivered=CASE WHEN EXISTS(
+        SELECT 1 FROM subscriptions s WHERE s.id=subscription_updates.subscription AND s.state='canceled'
+    ) THEN 1 ELSE 0 END WHERE delivered=2",[])?;
+    st.db
+        .execute("DELETE FROM subscription_update_claims", [])?;
+    Ok(())
+}
+
+fn reset_stale_claims(st: &St) -> R<()> {
+    for claim in rows(
+        &st.db,
+        "SELECT agent,token FROM subscription_update_claims WHERE at<=?1
+        GROUP BY agent,token ORDER BY min(at) LIMIT 16",
+        [now() - 300],
+    )? {
+        finish_claims(
+            st,
+            claim["agent"].as_i64().unwrap(),
+            claim["token"].as_str(),
+            false,
+        )?;
+    }
+    Ok(())
+}
+
 /// Called while replaying a project-specific access change, before moving its journal cursor.
 pub(super) fn revoke_shared_lock(st: &St, project: i64, name: &str) -> R<()> {
     let cause = json!({"kind":"canceled","summary":format!("your project lost access to global lock {name}")});
@@ -587,7 +652,7 @@ pub(super) fn revoke_shared_lock(st: &St, project: i64, name: &str) -> R<()> {
         let owner = sub["agent"].as_i64().unwrap();
         // Keep issued receipts and unrelated matches from a combined watch.
         let stale = st.db.execute(
-            "UPDATE subscription_updates SET delivered=1 WHERE subscription=?1 AND delivered=0
+            "UPDATE subscription_updates SET delivered=1 WHERE subscription=?1 AND delivered IN (0,2)
              AND (json_extract(cause,'$.kind')='lock' OR json_extract(cause,'$.event_kind')='shared-lock.available')",
             [id])?;
         if sub["state"] == "resolved" && stale == 0 {
@@ -627,6 +692,7 @@ pub(super) fn shared_lock_revocation(
 }
 
 pub(super) fn process(st: &St) -> R<()> {
+    reset_stale_claims(st)?;
     if st.db.query_row("SELECT CASE WHEN EXISTS(SELECT 1 FROM global.account_events WHERE id>(SELECT event_id FROM account_cursor WHERE id=1))
         THEN EXISTS(SELECT 1 FROM subscriptions s WHERE (state='active' OR (state='resolved' AND EXISTS(SELECT 1 FROM subscription_updates u WHERE u.subscription=s.id AND u.delivered=0)))
         AND json_extract(watch,'$.lock.global')=1) ELSE 0 END",[],|r|r.get::<_,bool>(0))? {
@@ -737,12 +803,13 @@ pub(super) fn foreground_updates(st: &St, agent: i64, issued_at: i64) -> R<()> {
     Ok(())
 }
 
-pub(super) fn take(st: &St, agent: i64, budget: usize) -> R<(String, Vec<i64>)> {
+pub(super) fn take(st: &St, agent: i64, budget: usize) -> R<(String, Vec<i64>, Option<String>)> {
     if budget < 256 {
-        return Ok((String::new(), Vec::new()));
+        return Ok((String::new(), Vec::new(), None));
     }
     let mut lines = Vec::new();
     let mut ids = Vec::new();
+    let mut token = None;
     for update in rows(
         &st.db,
         "SELECT u.*,s.mode FROM subscription_updates u JOIN subscriptions s ON s.id=u.subscription WHERE u.agent=?1 AND u.delivered=0 ORDER BY u.id LIMIT 26",
@@ -790,9 +857,16 @@ pub(super) fn take(st: &St, agent: i64, budget: usize) -> R<(String, Vec<i64>)> 
             break;
         }
         let id = update["id"].as_i64().unwrap();
+        if token.is_none() {
+            token = Some(crate::harness::try_new_uuid().map_err(|error| bad(error.to_string()))?);
+        }
         st.db.execute(
-            "UPDATE subscription_updates SET delivered=1 WHERE id=?1",
+            "UPDATE subscription_updates SET delivered=2 WHERE id=?1",
             [id],
+        )?;
+        st.db.execute(
+            "INSERT INTO subscription_update_claims(update_id,agent,token,at) VALUES(?1,?2,?3,?4)",
+            params![id, agent, token, now()],
         )?;
         ids.push(id);
     }
@@ -804,7 +878,7 @@ pub(super) fn take(st: &St, agent: i64, budget: usize) -> R<(String, Vec<i64>)> 
     if remaining > 0 {
         lines.push(format!("[acom] {remaining} subscription updates remain; subsequent hooks or turns deliver them. Inspect `acom subscriptions` and `acom history`."));
     }
-    Ok((lines.join("\n"), ids))
+    Ok((lines.join("\n"), ids, token))
 }
 
 pub(super) fn record_wake(st: &St, agent: i64, ids: &[i64]) -> R<()> {
@@ -1062,7 +1136,7 @@ impl App {
             return Err(not_found("only your own subscriptions can be canceled"));
         }
         let result=st.atomic(|st| {
-            let canceled=st.db.execute("UPDATE subscription_updates SET delivered=1 WHERE subscription=?1 AND delivered=0",[id])?;
+            let canceled=st.db.execute("UPDATE subscription_updates SET delivered=1 WHERE subscription=?1 AND delivered IN (0,2)",[id])?;
             if sub["state"]=="active" {
                 st.db.execute("UPDATE subscriptions SET state='canceled',completed_at=?2,completion=?3 WHERE id=?1",params![id,now(),json!({"kind":"canceled","summary":format!("canceled by {}",who(actor))}).to_string()])?;
             }
@@ -1759,6 +1833,180 @@ mod usage_tests {
 mod subscription_delivery_tests {
     use super::*;
 
+    fn status_subscription(app: &Arc<App>) {
+        app.subscribe(
+            1,
+            None,
+            WaitOptions {
+                agents: Some(WaitAgents::Selected(vec![2])),
+                status_text: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        app.lock()
+            .db
+            .execute("UPDATE agents SET status_text='changed' WHERE id=2", [])
+            .unwrap();
+    }
+
+    fn update_counts(app: &Arc<App>) -> (i64, i64, i64) {
+        app.lock()
+            .db
+            .query_row(
+                "SELECT
+            (SELECT count(*) FROM subscription_updates WHERE agent=1 AND delivered=0),
+            (SELECT count(*) FROM subscription_updates WHERE agent=1 AND delivered=2),
+            (SELECT count(*) FROM subscription_update_claims WHERE agent=1)",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap()
+    }
+
+    #[test]
+    fn failed_hook_response_replays_the_update_and_success_prunes_it() {
+        let app = app(false);
+        status_subscription(&app);
+        let (text, ranges, delivery) = app.hook_delivery(1).unwrap();
+        assert!(text.contains("changed"));
+        assert_eq!(update_counts(&app), (0, 1, 1));
+        app.finish_delivery(1, &ranges, &delivery, false).unwrap();
+        assert_eq!(update_counts(&app), (1, 0, 0));
+        assert!(app.hook(1).unwrap().contains("changed"));
+        assert_eq!(update_counts(&app), (0, 0, 0));
+        assert_eq!(
+            app.lock()
+                .db
+                .query_row(
+                    "SELECT count(*) FROM subscription_updates WHERE agent=1",
+                    [],
+                    |r| r.get::<_, i64>(0)
+                )
+                .unwrap(),
+            0
+        );
+    }
+
+    #[test]
+    fn restart_restores_an_unconfirmed_hook_update() {
+        let app = app(false);
+        status_subscription(&app);
+        let (text, _, _delivery) = app.hook_delivery(1).unwrap();
+        assert!(text.contains("changed"));
+        assert_eq!(update_counts(&app), (0, 1, 1));
+        let home = app.home.clone();
+        let url = app.url.clone();
+        drop(app);
+        let restarted = App::open(home, url).unwrap();
+        assert_eq!(update_counts(&restarted), (1, 0, 0));
+    }
+
+    #[test]
+    fn foreground_wait_receipt_replays_until_ack_then_prunes_update() {
+        let app = app(false);
+        status_subscription(&app);
+        let first = app.wait_for(1, 1, WaitOptions::default()).unwrap();
+        let id = first["delivery_id"].as_i64().unwrap();
+        assert!(first["text"].as_str().unwrap().contains("changed"));
+        assert_eq!(update_counts(&app), (0, 0, 0));
+        let retained: i64 = app.lock().db.query_row(
+            "SELECT count(*) FROM subscription_updates WHERE agent=1 AND delivery_id=?1 AND delivered=1",
+            [id], |r| r.get(0)).unwrap();
+        assert_eq!(retained, 1);
+        let replay = app.wait_for(1, 1, WaitOptions::default()).unwrap();
+        assert_eq!(replay["delivery_id"], first["delivery_id"]);
+        assert_eq!(replay["text"], first["text"]);
+        app.ack_updates(1, id).unwrap();
+        app.ack_updates(1, id).unwrap();
+        let retained: i64 = app
+            .lock()
+            .db
+            .query_row(
+                "SELECT count(*) FROM subscription_updates WHERE agent=1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(retained, 0);
+    }
+
+    #[test]
+    fn canceled_claim_is_not_requeued_after_failed_response() {
+        let app = app(false);
+        status_subscription(&app);
+        let id: i64 = app
+            .lock()
+            .db
+            .query_row("SELECT id FROM subscriptions WHERE agent=1", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        let (_, ranges, delivery) = app.hook_delivery(1).unwrap();
+        assert_eq!(update_counts(&app), (0, 1, 1));
+        app.cancel_subscription(id, 1).unwrap();
+        app.finish_delivery(1, &ranges, &delivery, false).unwrap();
+        assert_eq!(update_counts(&app), (0, 0, 0));
+        assert!(app.hook(1).unwrap().is_empty());
+    }
+
+    #[test]
+    fn failed_prompt_keeps_wait_receipt_and_fresh_update_until_confirmation() {
+        let app = app(false);
+        status_subscription(&app);
+        let receipt = app.wait_for(1, 1, WaitOptions::default()).unwrap();
+        let id = receipt["delivery_id"].as_i64().unwrap();
+        app.lock()
+            .db
+            .execute("UPDATE agents SET status_text='fresh' WHERE id=2", [])
+            .unwrap();
+        let (text, ranges, delivery) = app.lock().atomic(|st| st.take_turn_updates(1)).unwrap();
+        assert!(text.contains("changed") && text.contains("fresh"));
+        assert_eq!(delivery.receipt, Some(id));
+        assert_eq!(update_counts(&app), (0, 1, 1));
+        app.finish_delivery(1, &ranges, &delivery, false).unwrap();
+        assert_eq!(update_counts(&app), (1, 0, 0));
+        assert!(app.lock().pending_delivery(1).unwrap().is_some());
+        let (retry, ranges, delivery) = app.lock().atomic(|st| st.take_turn_updates(1)).unwrap();
+        assert!(retry.contains("changed") && retry.contains("fresh"));
+        app.finish_delivery(1, &ranges, &delivery, true).unwrap();
+        assert!(app.lock().pending_delivery(1).unwrap().is_none());
+        assert_eq!(update_counts(&app), (0, 0, 0));
+        assert_eq!(
+            app.lock()
+                .db
+                .query_row(
+                    "SELECT count(*) FROM subscription_updates WHERE agent=1",
+                    [],
+                    |r| r.get::<_, i64>(0)
+                )
+                .unwrap(),
+            0
+        );
+    }
+
+    #[test]
+    fn stale_claim_recovers_after_failed_completion_write() {
+        let app = app(false);
+        status_subscription(&app);
+        let (_, ranges, delivery) = app.hook_delivery(1).unwrap();
+        app.lock().db.execute_batch("CREATE TRIGGER block_claim_finish BEFORE DELETE ON subscription_update_claims BEGIN SELECT RAISE(ABORT,'blocked claim finish'); END;").unwrap();
+        assert!(app.finish_delivery(1, &ranges, &delivery, true).is_err());
+        assert_eq!(update_counts(&app), (0, 1, 1));
+        app.lock()
+            .db
+            .execute_batch("DROP TRIGGER block_claim_finish")
+            .unwrap();
+        app.lock()
+            .db
+            .execute("UPDATE subscription_update_claims SET at=?1", [now() - 301])
+            .unwrap();
+        app.lock().atomic(|st| process(st)).unwrap();
+        assert_eq!(update_counts(&app), (1, 0, 0));
+        assert!(app.hook(1).unwrap().contains("changed"));
+        assert_eq!(update_counts(&app), (0, 0, 0));
+    }
+
     fn app(fake_client: bool) -> Arc<App> {
         use std::os::unix::fs::PermissionsExt;
         let home = std::env::temp_dir().join(format!(
@@ -2208,7 +2456,7 @@ mod subscription_delivery_tests {
             assert!(pending(&st, 3).unwrap());
             assert_eq!(row(&st, subscription).unwrap()["agent"], 3);
             let failed: R<()> = st.atomic(|st| {
-                let (text, _) = st.take_turn_updates(3)?;
+                let (text, _, _) = st.take_turn_updates(3)?;
                 assert!(text.contains(&format!("Recovered delivery #{delivery}")));
                 assert!(text.contains(&format!("Subscription #{subscription}")));
                 Err(bad("subscription startup rollback fixture"))
@@ -2229,8 +2477,10 @@ mod subscription_delivery_tests {
                     .unwrap(),
                 0
             );
-            let (text, _) = st.atomic(|st| st.take_turn_updates(3)).unwrap();
+            let (text, ranges, claimed) = st.atomic(|st| st.take_turn_updates(3)).unwrap();
             assert!(text.contains(&format!("Recovered delivery #{delivery}")));
+            st.atomic(|st| st.finish_delivery_inner(3, &ranges, &claimed, true))
+                .unwrap();
             assert!(!pending(&st, 3).unwrap());
             assert_eq!(
                 st.db
