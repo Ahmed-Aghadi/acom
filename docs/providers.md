@@ -31,6 +31,18 @@ Record the UTC start and finish, acom commit and dirty state, scenario or script
 
 ### Recorded checks
 
+Live service, 13 December 2026 UTC. Each row is one attempt on a clean build. Claude Code 2.1.346 resolved Haiku 4.5 to `claude-haiku-4-5-20251001` (fixed effort, configured as medium). Codex CLI 0.177.3 recorded the requested `gpt-6-luna` at low effort. The [clarification check](development.md#manual-behavior-checks) used the same task each time. Tokens include cache reads and writes. Totals matched the clients' reports for acom turns and exclude standalone compaction commands.
+
+| Commit | UTC | Check | Tokens | Result |
+| --- | --- | --- | ---: | --- |
+| `9bf577a` | 13:30:32.229–13:32:01.343 | Claude clarification, manual compaction | 427,629 | Partial. Editing guidance woke the agent. Both files and the mark were correct. The reference appeared only in Activity. |
+| `9bf577a` | 13:30:32.286–13:32:31.708 | Codex clarification | 327,488 | Passed. A separate manual compaction without acom hooks preserved the task. |
+| `9bf577a` | 13:32:29.331–13:33:28.669 | Claude streaming input | 236,639 | Passed. One reply 4.02 seconds after sending, while the 50-second job was running. One notification and three provider results in one turn. |
+| `9bf577a` | 13:32:58.135–13:33:14.456 | Codex reopen, automatic compaction | 61,945 | Passed. Same session, one hook instruction, one reply with the reference and file contents. |
+| `5b15587` | 13:34:54.127–13:35:46.670 | Codex clarification | 155,250 | Partial. No extra wake. Both files and the reply were correct. The agent marked its own question and left the incoming answer new. |
+| `5b15587` | 13:34:54.191–13:35:53.092 | Claude clarification, manual compaction | 394,453 | Passed. No extra wake. The agent corrected rejected commands, included the reference in the thread and handled the answer. |
+| `17c7e8e` | 13:38:54.800–13:39:49.365 | Codex clarification | 185,876 | Passed. The deferred wait survived the edit. Both files, lock release, reply and incoming mark were verified. |
+
 On 13 December 2026 UTC, using synthetic loopback replies on the working tree based on `289ccd3`, each of these checks passed once. The direct client checks cover two types of compaction per provider and a Claude background job. No live model usage was measured.
 
 | UTC | Client | Observed model and effort | Evidence |

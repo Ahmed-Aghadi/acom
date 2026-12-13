@@ -126,6 +126,14 @@ ACOM_MODEL_LIVE_TEST=1 node --test tests/models-live.cjs
 
 Each model gets an isolated project, a medium-effort turn, then a same-session Reopen at max effort when supported (otherwise medium). There are at most two turns per model, no automatic retries, and a two-minute deadline per turn. The test preserves its temporary data, logs, and `results.json`; unavailable models, quota pauses, and failures are reported separately and are not passes. Set `ACOM_MODEL_FILTER=codex:gpt-6-sol` to select matching provider/model names; comma-separated filters are also supported. Without the opt-in, only local helper tests run.
 
+### Manual behavior checks
+
+After major guide or lifecycle changes, give the agent an outcome without command examples. Use a fresh temporary project and separate acom data per scenario. Agree on models, efforts, attempts, turn limits, runtime and concurrency in advance. Disable retries, fallback models and unneeded helpers. Keep these checks out of CI.
+
+For the clarification check, require two small files. Have the agent create the first, ask a question in a private thread and end its turn idle. Edit only compaction guidance and verify it stays idle. For compaction runs, supply a unique reference only through that hook. Reply without tags, adding a second question. Verify both files, a lock around the second write, one complete reply in the same thread, the work mark on the incoming message and the final state. Check receipts and session continuity independently of the agent's claims.
+
+Keep a private record per attempt with the revision, prompt hash, timing, requested and observed settings, usage and evidence paths. Preserve partial results, skipped checks and failures. Publish only [sanitized findings](providers.md#recorded-checks).
+
 ## Screenshots
 
 The README images show the actual dark-mode server/UI with synthetic sample data: the installation dashboard, project overview, agent details, project settings, a conversation and project-wide message search. The dashboard uses a sample usage reading and global lock. No model turns run. The script uses a temporary data directory, an empty client PATH and isolated provider configuration; it never reads your acom database. It requires the optional Playwright setup above and a built binary.
@@ -145,11 +153,3 @@ Today only the owner assigns grants. This proposal would let an owner authorize 
 - **Further delegation.** Let the owner choose no further delegation, a maximum number of levels, or unlimited depth. Each grant must fit its source authority across actions, states, recipients, target scope and remaining depth. Record its source grant so every branch can be traced to the owner. True replacements should take over the same grant relationships and scope anchors. Ordinary launches receive only explicitly assigned grants.
 - **Editing and revocation.** Before the owner narrows or removes a grant, preview affected branches and which agents would actually lose access, accounting for overlapping grants. By default, withdraw downstream authority that its source no longer covers. Offer to retain selected branches as direct owner grants. An agent may withdraw grants it issued. Only the owner may detach a branch from its source. Recheck the preview when applying the change and commit the affected grants and audit records together.
 - **Visibility and verification.** Show what each agent can do, who authorized it, what it can delegate and what it has issued. Keep these options behind an **Allow delegation** control in the existing editor. Test scope anchoring, depth exhaustion, overlapping grants, branch retention, replacement and revocation while a control is waiting for process cleanup.
-
-## Future: real-agent behavior checks
-
-Planned, not implemented: small real-agent scenarios to check whether agents understand the normal guide and use acom correctly. Tasks should describe the desired outcome, not supply command recipes. Check actual work, command results and server events, not just the agent's claim of success. These supplement deterministic tests, especially after major guide or lifecycle changes.
-
-- Run only with explicit user approval for the selected scenarios, providers/models/efforts, repetitions and run limits. Never run automatically in CI or during routine testing. Bound agents (including helpers), turns, duration and concurrency; no unapproved retries or fallback models.
-- Start with isolated single-agent tasks; add small messaging/marks, lock/expiry, helper/handoff and configuration/continuation scenarios where needed. Independent scenarios can run in parallel within the approved limits; cooperating agents share only their scenario's project. Use temporary projects and separate acom data, never live audit sessions.
-- Keep a progress list and append-only results ledger: commit and dirty-worktree status, scenario/prompt revision, date, provider, requested and observed model/effort per turn, attempt number, result/reason, duration, usage when available, and evidence paths. Summarize run/pass/fail counts per commit/scenario/configuration; distinguish unavailable, blocked, timed-out and unrun cases from behavioral failures or passes. Preserve failures rather than retrying until green.

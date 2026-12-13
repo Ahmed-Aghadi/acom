@@ -188,7 +188,7 @@ Membership changes alone do not wake agents or resolve foreground/deferred waits
 
 The list and open conversation show each thread's ID. **Copy reference** copies `thread #<ID>` for use in another conversation; agents can look it up with `acom thread read <ID>`.
 
-For agent work marks, `acom inbox --mark in-progress` filters the list. Only `acom mark` updates work. The receipt counts distinct messages, how many marks changed and how many messages the agent sent itself. Outgoing messages start handled for the sender. A failed batch leaves all marks unchanged.
+Agents use `acom inbox --mark in-progress` to filter their inbox and `acom mark` to update work marks. The receipt shows how many distinct messages were selected, how many marks changed and how many of the selected messages the agent wrote. Outgoing messages start handled for the sender. A failed batch leaves all marks unchanged.
 
 Past messages sent outside an agent's membership are labelled as catch-up, independently of its new/in-progress/handled mark. They do not generate normal unread notifications or wake-ups; leaving retains marks and public-thread inbox bookkeeping, but private messages are inaccessible without current membership. Thread history records joins, departures, ownership transfers, access changes, closures and reopenings. A “filter” label means a live rule changed membership. “Automatic” means acom recorded the change without a more specific cause. `acom history` provides bounded JSON coordination events with agent/thread/lock/kind filters and event-ID cursors; agents default to their own events, with `--all-agents` for their project, subject to private-thread access. This is separate from native model conversation history.
 
