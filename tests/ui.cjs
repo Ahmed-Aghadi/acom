@@ -4543,6 +4543,45 @@ test('agent details expose native history and the activity command; closed behav
   assert.match(await page.locator('[name=done_closes]').locator('..').locator('..').textContent(), /require explicit Reopen/);
 }));
 
+test('agent details prioritize task and attention with direct investigation destinations', async () => fixture(async (page, data) => {
+  data.agents = [{id:1,project:projectId(1),name:'Review worker',state:'crashed',task:'Inspect the synthetic failure',status:'Awaiting review',problem:'Synthetic crash',failure_kind:'process_exit',launched_at:1720000000,conversation_history:'/sessions/review.jsonl'}];
+  await reloadPage(page); await page.locator('[data-action=details]').click();
+  await page.locator('#agent-field-problem').waitFor();
+  assert.equal(await page.locator('#agent-overview-task #agent-field-task').textContent(),'Inspect the synthetic failure');
+  assert.equal(await page.locator('#agent-overview-attention #agent-field-problem').textContent(),'Synthetic crash');
+  assert.equal(await page.locator('#agent-overview-time #agent-field-launched_at').count(),1);
+  await page.locator('#agent-jump-activity').press('Enter');
+  assert.equal(await page.locator('#agent-tabs-activity').getAttribute('aria-selected'),'true');
+  assert.equal(await page.locator('#agent-tabs-activity').evaluate(node=>node===document.activeElement),true);
+  await page.locator('#agent-tabs-overview').click();
+  await page.locator('#agent-jump-backups').press('Enter');
+  assert.equal(await page.locator('#agent-tabs-configuration').getAttribute('aria-selected'),'true');
+  assert.equal(await page.locator('#agent-backups').evaluate(node=>node.open),true);
+  await page.locator('#agent-tabs-overview').click();
+  await page.locator('#agent-jump-issues').press('Enter');
+  assert.equal(await page.locator('#agent-dialog').isVisible(),false);
+  assert.equal(await page.locator('#page-issues').evaluate(node=>node.classList.contains('active')),true);
+  assert.equal(await page.locator('#page-issues').evaluate(node=>node===document.activeElement),true);
+}));
+
+for(const theme of ['light','dark'])for(const width of [1440,390,320])test(`agent detail overview stays usable at ${width}px in ${theme} theme`,async()=>fixture(async(page,data)=>{
+  await manualPolling(page);await page.setViewportSize({width,height:900});await page.emulateMedia({colorScheme:theme});
+  data.agents=[{id:1,project:projectId(1),name:'Review worker',state:'crashed',task:'Inspect the synthetic failure and summarize what changed.',status:'Awaiting review',problem:'Synthetic crash',failure_kind:'process_exit',launched_at:1720000000}];
+  await reloadPage(page);await page.locator('[data-action=details]').click();await page.locator('#agent-field-problem').waitFor();
+  for(const scenario of ['populated','empty']){
+    if(scenario==='empty'){
+      await page.locator('#agent-dialog .dialog-close').click();
+      data.agents=[{id:1,project:projectId(1),name:'New worker',state:'idle'}];
+      await page.evaluate(()=>refresh());await page.locator('[data-action=details]').click();await page.locator('#agent-field-state').waitFor();
+    }
+    const geometry=await page.locator('#agent-dialog').evaluate(dialog=>({dialog:dialog.getBoundingClientRect().toJSON(),scroll:dialog.querySelector('.agent-sections').scrollWidth,client:dialog.querySelector('.agent-sections').clientWidth,actions:[...dialog.querySelectorAll('.agent-investigate button')].map(button=>button.getBoundingClientRect().toJSON())}));
+    assert.ok(geometry.dialog.left>=0&&geometry.dialog.right<=width,`dialog fits the ${width}px viewport`);
+    assert.ok(geometry.scroll<=geometry.client+1,'details do not scroll horizontally');
+    assert.ok(geometry.actions.every(rect=>rect.width>=90),'investigation destinations remain usable');
+    if(process.env.ACOM_UI_SCREENSHOT_DIR)await page.locator('#agent-dialog').screenshot({path:path.join(process.env.ACOM_UI_SCREENSHOT_DIR,`details-${scenario}-${theme}-${width}.png`)});
+  }
+}));
+
 async function holdRequest(page, pattern, method = 'POST') {
   let release, entered;
   const gate = new Promise(resolve => { release = resolve; });

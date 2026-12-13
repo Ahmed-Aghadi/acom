@@ -958,8 +958,26 @@
     #page-application, #page-storage { max-width:1200px; }
     #page-application .panel + .panel, #page-storage .panel + .panel { margin-top:24px; }
     #page-usage .acom-chart-history { padding:20px; border:1px solid var(--line); border-radius:12px; background:var(--panel); }
-    #agent-section-overview > .actions { align-items:center; justify-content:space-between; margin-bottom:8px; }
+    #agent-section-overview > .actions { align-items:center; justify-content:space-between; margin-bottom:16px; }
     #agent-section-overview h3 { margin:0; }
+    .agent-overview-main, .agent-overview-meta { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px; align-items:start; }
+    .agent-overview-main { grid-template-columns:minmax(0,1.25fr) minmax(0,1fr); }
+    .agent-overview-meta:has(.agent-time-card[hidden]) { grid-template-columns:minmax(0,1fr); }
+    .agent-overview-card { min-width:0; padding:16px 18px; border:1px solid var(--line); border-radius:12px; background:var(--panel); }
+    .agent-overview-card h4 { margin:0 0 10px; font-size:13px; font-weight:700; color:var(--muted); letter-spacing:.03em; text-transform:uppercase; }
+    .agent-overview-card .details { margin:0; grid-template-columns:110px minmax(0,1fr); }
+    .agent-overview-card .details dt, .agent-overview-card .details dd { padding:6px 0; }
+    .agent-overview-card .details dt:last-of-type, .agent-overview-card .details dd:last-of-type { border-bottom:0; }
+    .agent-task-card { background:var(--bg); }
+    .agent-task-card .details { display:block; }
+    .agent-task-card .details dt[data-key=task] { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
+    .agent-task-card .details dd { font-size:15px; line-height:1.55; }
+    .agent-task-card .details dd .detail-value { min-width:0; }
+    #agent-task-empty { margin:0; }
+    .agent-investigate { display:flex; flex-wrap:wrap; gap:8px; margin:16px 0 22px; }
+    .agent-investigate button { display:inline-flex; align-items:center; gap:7px; min-height:38px; text-align:left; white-space:normal; }
+    .agent-investigate .icon { width:16px; height:16px; }
+    .agent-overview-meta .details { font-size:12px; }
     #agent-dialog { width:min(1120px,calc(100% - 32px)); height:min(900px,92dvh); max-height:92dvh; overflow:hidden; }
     #agent-dialog > form { height:100%; display:flex; flex-direction:column; padding:0; }
     #agent-dialog .dialog-header { position:static; flex:none; margin:0; padding:16px 24px 8px; border:0; }
@@ -976,8 +994,7 @@
     .agent-sections > section > h3:first-child, .agent-sections #agent-config > h3:first-child { margin-top:0; font-size:16px; }
     .agent-sections .details { margin:0 0 20px; grid-template-columns:150px minmax(0,1fr); }
     .agent-sections dt::first-letter { text-transform:uppercase; }
-    .agent-sections dt[data-key=task], .agent-sections dt[data-key=task] + dd { grid-column:1/-1; margin:0; padding:12px 16px 0; background:var(--bg); border:0; border-radius:10px 10px 0 0; }
-    .agent-sections dt[data-key=task] + dd { padding:6px 16px 12px; border-radius:0 0 10px 10px; margin-bottom:12px; line-height:1.6; }
+    .agent-sections #agent-overview-task dt[data-key=task] + dd { border:0; white-space:pre-wrap; }
     @media(hover:hover) and (pointer:fine) {
       .agent-sections dd:not(:hover,:focus-within) .copy-button { opacity:.4; }
     }
@@ -1028,6 +1045,9 @@
       }
       .agent-sections { padding:16px; }
       .agent-sections .details { grid-template-columns:108px minmax(0,1fr); gap:0 12px; font-size:13px; }
+      .agent-overview-main, .agent-overview-meta { grid-template-columns:minmax(0,1fr); gap:12px; }
+      .agent-overview-card { padding:14px; }
+      .agent-investigate button { flex:1 1 42%; }
       #page-usage .acom-chart-history { padding:12px; }
       .settings-panel:not(.save-pending) > .panel-head { position:static; }
       .settings-panel.save-pending > .panel-head { padding:8px 12px; }
@@ -1040,6 +1060,11 @@
       .limit-row { grid-template-columns:minmax(0,1fr) minmax(0,1fr); }
       .limit-heading { display:none; }
       .limit-caption { display:block; }
+    }
+    @media(max-width:359px) {
+      .agent-overview-card .details { grid-template-columns:minmax(0,1fr); }
+      .agent-overview-card .details dt { border:0; padding-bottom:0; }
+      .agent-overview-card .details dd { padding-top:2px; }
     }
   </style>
 </head>
@@ -1417,7 +1442,10 @@
     <h2 id="agent-title">Agent</h2><div class="agent-summary-line"><p id="agent-identity" class="meta"></p><p class="meta" id="agent-detail-status" role="status"></p></div>
     <div id="agent-tabs" aria-label="Agent sections"></div>
     <div id="agent-details" class="agent-sections">
-      <section id="agent-section-overview"><div class="actions"><h3>Overview</h3><button type="button" class="small" id="view-agent-launches" hidden></button></div><dl class="details" data-agent-fields="overview"></dl><div class="coordination-warning" id="agent-coordination-warning" hidden></div></section>
+      <section id="agent-section-overview"><div class="actions"><h3>Overview</h3><button type="button" class="small" id="view-agent-launches" hidden></button></div>
+        <div class="agent-overview-main"><div class="agent-overview-card agent-task-card"><h4 aria-hidden="true">Task</h4><dl class="details" id="agent-overview-task" data-agent-fields="overview-task"></dl><p class="meta" id="agent-task-empty" hidden>No task recorded for this agent.</p></div><div class="agent-overview-card agent-attention-card"><h4>Status &amp; attention</h4><dl class="details" id="agent-overview-attention" data-agent-fields="overview-attention"></dl></div></div>
+        <div class="agent-investigate" role="group" aria-label="Investigate agent"><button type="button" class="small" id="agent-jump-activity">Recent activity</button><button type="button" class="small" id="agent-jump-backups">Session backups &amp; versions</button><button type="button" class="small" id="agent-jump-issues">Review issues</button></div>
+        <div class="coordination-warning" id="agent-coordination-warning" hidden></div><div class="agent-overview-meta"><div class="agent-overview-card agent-time-card"><h4>Time</h4><dl class="details" id="agent-overview-time" data-agent-fields="overview-time"></dl></div><div class="agent-overview-card"><h4>Identity &amp; handoff</h4><dl class="details" id="agent-overview-identity" data-agent-fields="overview-identity"></dl></div></div></section>
       <section id="agent-section-activity" hidden><h3>Recent activity</h3><p class="meta" id="log-summary" hidden></p><details id="log-tasks" hidden><summary>Background task details</summary><ul id="log-task-list"></ul></details><div class="agent-log" id="agent-log" role="region" aria-label="Agent activity timeline" tabindex="0"><button type="button" class="small" id="log-older" hidden>Load older activity</button><p class="meta" id="log-state" role="status">Loading activity…</p><p class="inline-error" id="log-error" role="status" hidden></p><div id="log-rows"></div></div><details id="agent-lifecycle"><summary>Lifecycle changes</summary><div id="agent-lifecycle-items" class="activity"></div><p class="inline-error" id="agent-lifecycle-error" role="status" hidden></p><button type="button" class="small" id="lifecycle-older" hidden>Load older changes</button></details></section>
       <section id="agent-section-usage" hidden><h3>Token usage</h3><button type="button" id="agent-cost-open">Turn accounting</button><dl class="details" data-agent-fields="usage"></dl><div id="agent-history-host"></div></section>
       <section id="agent-section-coordination" hidden><h3>Coordination</h3><dl class="details" data-agent-fields="coordination"></dl><details id="agent-subscriptions"><summary>Subscriptions &amp; deferred waits <span class="meta" id="agent-subscription-count"></span></summary><div id="agent-subscription-items" class="activity"></div><p class="inline-error" id="agent-subscriptions-error" role="status" hidden></p><button type="button" class="small" id="subscriptions-more" hidden>Load more subscriptions</button></details><details id="agent-diagnostics"><summary>Coordination warnings</summary><div id="agent-diagnostics-items" class="activity"></div><p class="inline-error" id="agent-diagnostics-error" role="status" hidden></p><button type="button" class="small" id="diagnostics-older" hidden>Load older warnings</button></details></section>
@@ -1688,6 +1716,7 @@
     icons.copy = '<rect x="8" y="8" width="12" height="13" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h3"/>';
     icons.link = '<path d="m10 13 4-4M8 16l-1 1a4 4 0 0 1-6-6l4-4a4 4 0 0 1 6 0m2 1 1-1a4 4 0 0 1 6 6l-4 4a4 4 0 0 1-6 0"/>';
     icons.activity = '<path d="M2 12h5l3-8 4 16 3-8h5"/>';
+    icons.archive = '<rect x="3" y="4" width="18" height="5" rx="1"/><path d="M5 9v11h14V9M10 14h4"/>';
     icons.usage = '<path d="M4 4v16h17M9 15v-4M14 15V5M19 15V8"/>';
     icons.chevron = '<path d="m6 9 6 6 6-6"/>';
     icons.pause = '<path d="M8 5v14M16 5v14" stroke-width="3"/>';
@@ -4058,6 +4087,7 @@
       $('#agent-subscription-count').textContent=''; clearContent($('#agent-coordination-warning')); $('#agent-coordination-warning').hidden=true;
       $('#agent-title').textContent = `Agent #${id}`;$('#agent-identity').textContent='';
       document.querySelectorAll('[data-agent-fields]').forEach(root=>clearContent(root)); $('#agent-config').replaceChildren();
+      $('#agent-task-empty').hidden=true;$('.agent-time-card').hidden=true;
       $('#agent-detail-status').textContent = 'Loading…';
       agentTabs.select(backupTarget?'configuration':'overview',{notify:false});
       openDialog($('#agent-dialog'));
@@ -5142,9 +5172,13 @@
     $('#agent-backups').addEventListener('toggle',loadBackups);
 
     function agentFieldRoot(key) {
-      const section = ['token_usage','total_tokens','fresh_in','cache_write','cache_read','output','context','context_tokens','context_updated_at','turns'].includes(key) ? 'usage'
+      const section = key==='task' ? 'overview-task'
+        : ['state','status','status_text','problem','subscription_start_error','failure_kind','pause_reason','paused_by','wake_reason','waiting','stopping','retry','delegated-retries','replacement_request','replacement_start','continuation'].includes(key) ? 'overview-attention'
+        : ['launched_at','paused_at','ended_at','wake_queued_at','last_output_at'].includes(key) ? 'overview-time'
+        : ['group','harness','launched_by','replacement','running_configuration'].includes(key) ? 'overview-identity'
+        : ['token_usage','total_tokens','fresh_in','cache_write','cache_read','output','context','context_tokens','context_updated_at','turns'].includes(key) ? 'usage'
         : ['locks','lost_locks'].includes(key) ? 'coordination'
-        : ['id','name','project','project_name','project_path','model','effort','limits','session','session_id','pid','conversation_history','activity_command'].includes(key) ? 'configuration' : 'overview';
+        : ['id','name','project','project_name','project_path','model','effort','limits','session','session_id','pid','conversation_history','activity_command'].includes(key) ? 'configuration' : 'overview-attention';
       return $(`[data-agent-fields="${section}"]`);
     }
     function updateAgentDetails(fields) {
@@ -5168,6 +5202,8 @@
         if (pair.some(hasSelectedText)) deferredRemovals.set(pair[0],pair);
         else {deferredRemovals.delete(pair[0]);pair.forEach(node=>node.remove());}
       }
+      $('#agent-task-empty').hidden=!!$('#agent-overview-task dt');
+      $('.agent-time-card').hidden=!$('#agent-overview-time dt');
     }
 
     $('#agent-dialog').addEventListener('close', () => {
@@ -7345,6 +7381,25 @@
     for(const [id,icon] of Object.entries({overview:'overview',activity:'activity',usage:'usage',coordination:'chat',configuration:'settings'})){
       document.getElementById('agent-tabs-'+id).insertAdjacentHTML('afterbegin',svgIcon(icon));
     }
+    for(const [id,icon] of Object.entries({'agent-jump-activity':'activity','agent-jump-backups':'archive','agent-jump-issues':'warning'})){
+      $(`#${id}`).insertAdjacentHTML('afterbegin',svgIcon(icon));
+    }
+    $('#agent-jump-activity').addEventListener('click',()=>{
+      agentTabs.select('activity');
+      $('#agent-tabs-activity').focus();
+    });
+    $('#agent-jump-backups').addEventListener('click',()=>{
+      agentTabs.select('configuration');
+      $('#agent-backups').open=true;
+      $('#agent-backups > summary').focus();
+      $('#agent-backups').scrollIntoView({block:'start'});
+    });
+    $('#agent-jump-issues').addEventListener('click',()=>{
+      $('#agent-dialog').close();
+      $('[data-page=issues]').click();
+      $('#page-issues').tabIndex=-1;
+      $('#page-issues').focus({preventScroll:true});
+    });
     window.acomNavigation.revealInvalid($('#agent-dialog form'),control=>{
       const panel=control.closest('[role=tabpanel]');
       if(panel)agentTabs.select(panel.id.replace('agent-section-',''));
