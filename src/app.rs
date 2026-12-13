@@ -2641,13 +2641,6 @@ impl App {
         let (id, warnings) = st.atomic(|st| {
             let result = self.prepare_launch(st, by, via, project, req, LaunchMode::Now)?;
             options.install(st, result.0, by, via)?;
-            // The identity commit must leave an executor even if the server stops
-            // before it can prepare the first turn. Nonpositive predecessors
-            // distinguish initial starts from committed replacements.
-            st.db.execute(
-                "INSERT INTO agent_starts(agent_id,predecessor) VALUES(?1,?2)",
-                params![result.0, if handoff { -by } else { 0 }],
-            )?;
             if handoff {
                 // The launch preview excluded this caller from the active count.
                 // Save its finishing request only with a committed child start.
@@ -2663,12 +2656,6 @@ impl App {
     }
 
     fn start_launch(self: &Arc<Self>, st: &mut St, id: i64, handoff: Option<i64>) -> R<()> {
-        // Mark the attempt before spawning. A crash after this write is a visible
-        // failed start, never a second implicit provider invocation.
-        st.db.execute(
-            "UPDATE agent_starts SET attempted=1 WHERE agent_id=?1 AND predecessor<=0",
-            [id],
-        )?;
         let started = self.briefing(st, id).and_then(|prompt| {
             st.atomic(|st| {
                 let turn = run::prepare_turn(self, st, id, &prompt, None)?;
@@ -2828,6 +2815,15 @@ impl App {
             },
             "idle",
         )?;
+        if mode != LaunchMode::Preview {
+            // Commit the attempt with the identity, including for scheduled starts.
+            // A restart can then report interruption without replaying a launch
+            // or applying a --done request to a later turn of the same caller.
+            st.db.execute(
+                "INSERT INTO agent_starts(agent_id,predecessor,attempted) VALUES(?1,0,1)",
+                [id],
+            )?;
+        }
         Ok((id, warnings))
     }
 
@@ -3043,6 +3039,8 @@ impl App {
             )?;
             Ok(())
         })?;
+        self.issue(crate::issues::START, Some(id))
+            .record(json!({"phase":"message","status":error.0}));
         Err(error)
     }
 
@@ -3655,12 +3653,14 @@ impl App {
 
     pub fn resume_all(self: &Arc<Self>, project: Option<i64>, by: &str) -> R<Value> {
         let st = self.lock();
+        st.require_starts_allowed()?;
         let ids = Self::action_ids(&st, project, RESUME_ELIGIBLE)?;
         let through = st
             .db
             .query_row("SELECT coalesce(max(id),0) FROM events", [], |r| r.get(0))?;
         let mut st = self.wait_stopped(st, &ids);
         Self::check_action_project(&st, project)?;
+        st.require_starts_allowed()?;
         let mut resumed = Vec::new();
         let mut errors = Vec::new();
         for id in ids {
@@ -4134,40 +4134,16 @@ impl App {
 
     fn start_pending(self: &Arc<Self>, st: &mut St, id: i64) -> R<()> {
         let a = st.agent(id)?;
-        let (predecessor, attempted, reason): (i64, bool, Option<String>) = st.db.query_row(
-            "SELECT predecessor,attempted,blocked FROM agent_starts WHERE agent_id=?1",
+        let (attempted, reason): (bool, Option<String>) = st.db.query_row(
+            "SELECT attempted,blocked FROM agent_starts WHERE agent_id=?1",
             [id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
-        if predecessor <= 0 {
-            if attempted {
-                return Self::failed_start(st,id,reason.as_deref().unwrap_or("first startup attempt was interrupted before it committed; no duplicate launch was attempted"));
-            }
-            // An idle identity already occupies its active slot. A closed and
-            // reopened one does not, so it must pass the ordinary room check.
-            let blocked = if a.state == "idle" {
-                st.usage_checks(
-                    &st.settings_for(Some(a.project)).limits,
-                    &a.harness,
-                    Some(&a.model),
-                )?
-                .into_iter()
-                .find(|c| c.over(c.lim.hard))
-                .map(|c| c.line("Hard"))
-            } else {
-                st.model_no_room(a.project, &a.harness, &a.model)?
-            };
-            if let Some(why) = blocked {
-                st.db.execute(
-                    "UPDATE agent_starts SET blocked=?2 WHERE agent_id=?1 AND blocked IS NOT ?2",
-                    params![id, why],
-                )?;
-                return Ok(());
-            }
-            return self.start_launch(st, id, (predecessor < 0).then_some(-predecessor));
-        }
         if attempted {
-            return Self::failed_start(st,id,reason.as_deref().unwrap_or("startup attempt was interrupted before it committed; no duplicate first launch was attempted"));
+            Self::failed_start(st,id,reason.as_deref().unwrap_or("startup attempt was interrupted before it committed. No duplicate first launch was attempted."))?;
+            self.issue(crate::issues::START, Some(id))
+                .record(json!({"phase":"interrupted"}));
+            return Ok(());
         }
         let s = st.settings_for(Some(a.project));
         let blocked = if let Some(reason) =
@@ -16179,7 +16155,7 @@ mod tests {
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .unwrap();
-        assert_eq!(start, (-1, 1));
+        assert_eq!(start, (0, 1));
         let home = app.home.clone();
         drop(app);
         let app = App::open(home, "http://127.0.0.1:0".into()).unwrap();
@@ -16197,43 +16173,23 @@ mod tests {
     }
 
     #[test]
-    fn unattempted_first_start_survives_restart_and_runs_once() {
+    fn launch_attempt_and_identity_commit_together_or_neither_survives() {
         let app = waiting_client_app();
         app.lock()
             .db
             .execute_batch(
-                "CREATE TRIGGER reject_first_attempt BEFORE UPDATE OF attempted ON agent_starts
-             WHEN NEW.predecessor=0 BEGIN SELECT RAISE(ABORT,'attempt save unavailable'); END;",
+                "CREATE TRIGGER reject_initial_intent BEFORE INSERT ON agent_starts
+             WHEN NEW.attempted=1 BEGIN SELECT RAISE(ABORT,'intent save unavailable'); END;
+             CREATE TRIGGER reject_late_intent BEFORE UPDATE OF attempted ON agent_starts
+             BEGIN SELECT RAISE(ABORT,'intent save unavailable'); END;",
             )
             .unwrap();
         let error = app
             .launch(0, None, Some(1), replacement_request())
             .unwrap_err();
-        assert!(error.1.contains("attempt save unavailable"));
-        assert_eq!(app.agent_view(3).unwrap()["state"], "idle");
-        assert_eq!(app.agent_view(3).unwrap()["turns"], 0);
-        let home = app.home.clone();
-        drop(app);
-        let mut app = App::open(home.clone(), "http://127.0.0.1:0".into()).unwrap();
-        Arc::get_mut(&mut app).unwrap().exe = home.join("bin/acom");
-        app.lock()
-            .db
-            .execute_batch("DROP TRIGGER reject_first_attempt")
-            .unwrap();
-        app.tick().unwrap();
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while !home.join("prompt-delivered").exists() {
-            assert!(Instant::now() < deadline);
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while app.agent_view(3).unwrap()["state"] == "working" {
-            assert!(Instant::now() < deadline);
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        assert_eq!(app.agent_view(3).unwrap()["turns"], 1);
-        app.tick().unwrap();
-        assert_eq!(app.agent_view(3).unwrap()["turns"], 1);
+        assert!(error.1.contains("intent save unavailable"));
+        assert!(app.agent_view(3).is_err());
+        assert!(app.lock().procs.is_empty());
     }
 
     #[test]
