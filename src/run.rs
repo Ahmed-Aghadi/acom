@@ -995,19 +995,22 @@ fn follow_side_file(
                 .unwrap_or_default(),
         )
     };
+    let report_read_error = |error: &crate::app::Fail| {
+        app.issue(crate::issues::NATIVE_READ, Some(id))
+            .turn(turn)
+            .record(serde_json::json!({"status":error.0,"provider":harness}));
+        app.report_agent_error(
+            id,
+            format_args!("couldn't check native session: {}", error.1),
+        );
+    };
     'follow: loop {
         let finished = done.load(Ordering::SeqCst);
         flush_capture(app, id);
         let current = match current_session(app, id) {
             Ok(session) => session,
             Err(error) => {
-                app.issue(crate::issues::NATIVE_READ, Some(id))
-                    .turn(turn)
-                    .record(serde_json::json!({"status":error.0,"provider":harness}));
-                app.report_agent_error(
-                    id,
-                    format_args!("couldn't check native session: {}", error.1),
-                );
+                report_read_error(&error);
                 if finished {
                     return;
                 }
@@ -1049,13 +1052,7 @@ fn follow_side_file(
                     Ok(current) if current == session => {}
                     Ok(_) => continue 'follow,
                     Err(error) => {
-                        app.issue(crate::issues::NATIVE_READ, Some(id))
-                            .turn(turn)
-                            .record(serde_json::json!({"status":error.0,"provider":harness}));
-                        app.report_agent_error(
-                            id,
-                            format_args!("couldn't check native session: {}", error.1),
-                        );
+                        report_read_error(&error);
                         drop(_events);
                         if finished {
                             return;
@@ -1064,9 +1061,14 @@ fn follow_side_file(
                         continue 'follow;
                     }
                 }
+                app.issue(crate::issues::NATIVE_GAP, Some(id))
+                    .turn(turn)
+                    .session(session.as_deref())
+                    .subject(&crate::paging::fingerprint(session.as_deref().unwrap_or_default()))
+                    .record(serde_json::json!({"provider":harness,"previous_offset":old_pos,
+                        "skipped_bytes":pos,"identity_changed":identity.is_some_and(|old| old != current_identity)}));
                 let message = format!(
-                    "Native transcript changed at offset {old_pos}; skipped {} existing bytes in file {}:{} to avoid replay; usage and diagnostics may be incomplete",
-                    pos, current_identity.0, current_identity.1
+                    "Native transcript changed at offset {old_pos}. Skipped {pos} existing bytes to avoid replay. Usage and diagnostics may be incomplete."
                 );
                 let warning = serde_json::json!({"type":"event_msg","payload":{"type":"error","message":message}});
                 capture(
@@ -1104,10 +1106,7 @@ fn follow_side_file(
                             continue 'follow;
                         }
                         Err(error) => {
-                            app.report_agent_error(
-                                id,
-                                format_args!("couldn't check native session: {}", error.1),
-                            );
+                            report_read_error(&error);
                             if finished {
                                 return;
                             }
@@ -1552,6 +1551,19 @@ mod tests {
             wait(&|| app.agent_view_for(1, None).unwrap()["fresh_in"] == 14);
         done.store(true, Ordering::SeqCst);
         follower.join().unwrap();
+        let issues = app
+            .issues
+            .list(Default::default(), "all", Default::default())
+            .unwrap();
+        let gap = issues["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["code"] == "native.gap")
+            .expect("the reader must flag skipped observations in Issues");
+        assert_eq!(gap["occurrences"], 3);
+        assert_eq!(gap["session"], "synthetic-version");
+        assert_eq!(gap["details"]["skipped_bytes"], usage(900).len() as u64 + 1);
         assert!(shortened, "shortening did not produce a visible warning");
         assert!(resumed, "new append after shortening was not observed");
         assert!(replaced, "replacement did not produce a separate warning");

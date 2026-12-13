@@ -38,6 +38,9 @@ catalog! {
     NATIVE_FINAL: "native.final", "error", "Final session backup failed",
         "The backup may be missing the end of this turn.",
         "Keep the original provider files and check the latest successful capture.";
+    NATIVE_GAP: "native.gap", "warning", "Native observations skipped",
+        "The session file was replaced, shortened or temporarily absent. The reader skipped existing bytes to avoid counting events twice. Usage or diagnostics may be incomplete.",
+        "Check the session and compare retained versions. This warning alone does not establish a loss of content.";
     NATIVE_READ: "native.read", "warning", "Cannot follow session output",
         "Some native activity or usage evidence may be delayed or missing.",
         "Inspect the provider session and agent activity.";
