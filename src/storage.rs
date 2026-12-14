@@ -245,6 +245,20 @@ impl Workspace {
         permanent: bool,
         by: &str,
     ) -> R<Value> {
+        self.clean_logs_with_delete(project, category, confirm, permanent, by, |path| {
+            fs::remove_dir_all(path)
+        })
+    }
+
+    fn clean_logs_with_delete(
+        &self,
+        project: &str,
+        category: &str,
+        confirm: bool,
+        permanent: bool,
+        by: &str,
+        delete: impl FnOnce(&Path) -> std::io::Result<()>,
+    ) -> R<Value> {
         if !matches!(category, "logs" | "native") {
             return Err(bad(
                 "cleanup category must be logs or native; core state cannot be deleted",
@@ -304,8 +318,14 @@ impl Workspace {
         let directory_warning=crate::app::private_directory(&directory).err().map(|error|format!("Captured files were moved, but recreating their empty directory failed: {error}. Restore the directory before resuming agents."));
         let mut result = json!({"removed":true,"project":project,"category":category,"files":files,"bytes":bytes,"recoverable_at":trash,
             "note":"Moved to acom trash; disk space is not reclaimed until the owner removes that trash. Core accounting, messages, history and delivery state are unchanged."});
+        if let Err(error) = st.log(Some(1), by, &format!("moved captured {category} to trash")) {
+            result["audit_warning"] = json!(error.1);
+        }
+        // New captures now use the replacement directory. Reclaiming the
+        // detached tree can take much longer than the move itself.
+        drop(st);
         if permanent {
-            match fs::remove_dir_all(&trash) {
+            match delete(&trash) {
                 Ok(()) => {
                     result["recoverable_at"] = Value::Null;
                     result["deleted"] = json!(true);
@@ -327,9 +347,6 @@ impl Workspace {
                 result["warning"].as_str().unwrap_or("")
             ));
         }
-        if let Err(error) = st.log(Some(1), by, &format!("moved captured {category} to trash")) {
-            result["audit_warning"] = json!(error.1);
-        }
         Ok(result)
     }
 }
@@ -338,6 +355,7 @@ impl Workspace {
 mod tests {
     use super::*;
     use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::sync::mpsc;
     const PROJECT: &str = "00000000-0000-4000-8000-000000000001";
     const PEER: &str = "00000000-0000-4000-8000-000000000002";
     struct Fixture(PathBuf);
@@ -395,7 +413,22 @@ mod tests {
         assert_eq!(bytes["project_native"], native);
         assert_eq!(bytes["all_project_logs"], logs + peer);
         assert_eq!(bytes["database"], core + global);
-        assert_eq!(bytes["other"], extra);
+        // Ordinary directories occupy blocks on disk even when tmpfs reports none.
+        let projects = f.0.join("projects");
+        let directories: u64 = [
+            &f.0,
+            &projects,
+            &projects.join(PROJECT),
+            &projects.join(PROJECT).join("logs"),
+            &projects.join(PROJECT).join("native"),
+            &projects.join(PEER),
+            &projects.join(PEER).join("logs"),
+            &f.0.join("global"),
+        ]
+        .into_iter()
+        .map(|path| allocated(path))
+        .sum();
+        assert_eq!(bytes["other"], extra + directories);
         assert_eq!(
             bytes["total"].as_u64().unwrap(),
             [
@@ -506,5 +539,85 @@ mod tests {
         assert_eq!(preview["bytes"], allocated(&first));
         drop(workspace);
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn permanent_cleanup_releases_project_lock_before_slow_deletion() {
+        let f = Fixture::new();
+        let project = f.0.join("project");
+        fs::create_dir(&project).unwrap();
+        let workspace = Workspace::open(f.0.join("home"), "http://localhost:1".into()).unwrap();
+        let id = workspace.add(project.to_str().unwrap(), "user").unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let engine = workspace.lookup(&id).unwrap();
+        let logs = engine.home.join("logs");
+        fs::write(logs.join("1.err"), b"synthetic captured stderr").unwrap();
+        let (started_tx, started_rx) = mpsc::channel();
+        let (finish_tx, finish_rx) = mpsc::channel();
+        let worker = std::thread::spawn({
+            let workspace = workspace.clone();
+            let id = id.clone();
+            move || {
+                workspace.clean_logs_with_delete(&id, "logs", true, true, "user", |trash| {
+                    assert!(
+                        engine.st.try_lock().is_ok(),
+                        "deletion still holds project state lock"
+                    );
+                    assert!(logs.is_dir());
+                    assert_eq!(fs::read_dir(&logs).unwrap().count(), 0);
+                    assert!(trash.join("1.err").is_file());
+                    started_tx.send(()).unwrap();
+                    finish_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+                    fs::remove_dir_all(trash)
+                })
+            }
+        });
+        started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let preview = workspace
+            .clean_logs(&id, "logs", false, false, "user")
+            .unwrap();
+        assert_eq!(preview["files"], 0);
+        let new_log = workspace.lookup(&id).unwrap().home.join("logs/2.err");
+        fs::write(&new_log, b"new synthetic capture").unwrap();
+        finish_tx.send(()).unwrap();
+        let result = worker.join().unwrap().unwrap();
+        assert_eq!(result["deleted"], true);
+        assert_eq!(result["recoverable_at"], Value::Null);
+        assert!(new_log.is_file());
+    }
+
+    #[test]
+    fn failed_reclamation_keeps_recoverable_trash_and_reports_applied_move() {
+        let f = Fixture::new();
+        let project = f.0.join("project");
+        fs::create_dir(&project).unwrap();
+        let workspace = Workspace::open(f.0.join("home"), "http://localhost:1".into()).unwrap();
+        let id = workspace.add(project.to_str().unwrap(), "user").unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let logs = workspace.lookup(&id).unwrap().home.join("logs");
+        fs::write(logs.join("1.err"), b"synthetic captured stderr").unwrap();
+        let result = workspace
+            .clean_logs_with_delete(&id, "logs", true, true, "user", |_| {
+                Err(std::io::Error::other("synthetic deletion failure"))
+            })
+            .unwrap();
+        assert_eq!(result["removed"], true);
+        assert_eq!(result["deleted"], false);
+        assert!(
+            result["warning"]
+                .as_str()
+                .unwrap()
+                .contains("synthetic deletion failure")
+        );
+        assert!(
+            Path::new(result["recoverable_at"].as_str().unwrap())
+                .join("1.err")
+                .is_file()
+        );
+        assert_eq!(fs::read_dir(logs).unwrap().count(), 0);
     }
 }
