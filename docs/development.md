@@ -71,7 +71,17 @@ Deterministic regression tests use fake clients and require Node with `node:sqli
 
 When developing beside a running instance, use a separate `CARGO_TARGET_DIR` and point `ACOM_BINARY` at that build; do not replace binaries used by live agents. Test fixtures use isolated data directories. Direct SQLite fixture connections sharing a running server need a busy timeout. For delivery receipts recorded after a response flush, wait for the receipt with a bounded deadline.
 
-Compare historical revisions in a separate worktree and target directory. Returning to a branch restores its source, not its built executable.
+Build historical revisions in separate source and target directories. Two trees with the same package and version can reuse a stale binary if they share a Cargo target. Check each executable before comparing results.
+
+To rehearse an upgrade from `c02dacd`, build that revision and the candidate separately. The test creates both installations from synthetic data. It never needs a path to an existing installation.
+
+```sh
+ACOM_PREVIOUS_BINARY=/absolute/path/to/c02dacd/acom \
+ACOM_BINARY=/absolute/path/to/candidate/acom \
+node --test tests/release-rehearsal.cjs
+```
+
+The test freezes the stopped earlier installation and runs the candidate on a copy under startup hold. It checks isolation between projects with overlapping IDs, messages, drafts, a closed agent with a waiting message and recovery before and after a synthetic session rewrite. The old export must fail the candidate’s exact schema check. The candidate’s own export must import into a fresh home with both revisions intact. Rollback starts the earlier executable against another copy of the frozen installation and compares the original file digests. This covers the named starting revision only.
 
 ```sh
 cargo test

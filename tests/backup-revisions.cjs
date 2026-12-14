@@ -10,27 +10,7 @@ const { DatabaseSync } = require('node:sqlite');
 const { projectHome } = require('./fixture-workspace.cjs');
 
 const binary = fs.realpathSync(process.env.ACOM_BINARY || path.resolve(__dirname, '../target/debug/acom'));
-const session = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
-const client = `#!${process.execPath}
-const fs = require('node:fs'), path = require('node:path');
-if (process.argv[2] === 'app-server') process.exit(0);
-let prompt = '';
-process.stdin.on('data', chunk => prompt += chunk);
-process.stdin.on('end', () => {
-  const marker = path.join(process.env.ACOM_HOME, 'capture-count');
-  const turn = fs.existsSync(marker) ? Number(fs.readFileSync(marker, 'utf8')) + 1 : 1;
-  fs.writeFileSync(marker, String(turn));
-  const session = '${session}';
-  const dir = path.join(process.env.CODEX_HOME, 'sessions', '2026', '01', '01');
-  fs.mkdirSync(dir, { recursive: true });
-  const history = path.join(dir, 'rollout-' + session + '.jsonl');
-  const content = turn === 1 ? 'alpha' : 'omega';
-  fs.writeFileSync(history, JSON.stringify({ type: 'session_meta', payload: { id: session } }) + '\\n' +
-    JSON.stringify({ type: 'event_msg', payload: { type: 'agent_message', message: content } }) + '\\n');
-  console.log(JSON.stringify({ type: 'thread.started', thread_id: session }));
-  console.log(JSON.stringify({ type: 'turn.completed' }));
-});
-`;
+const { session, client } = require('./fixture-capture.cjs');
 
 async function fixture(run, fakeClient = false) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'acom-backup-revisions-'));
