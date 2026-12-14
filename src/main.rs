@@ -212,7 +212,12 @@ User commands (they act on the project the current folder is in):
                                           Across this installation. Specify --project UUID to filter by agent
   issues acknowledge ID --version V / issues reopen ID --version V
                                           Review the current issue version without removing evidence
-  storage read [--all-projects] / storage cleanup logs|native [--confirm] [--permanent]
+  storage read|retention [--all-projects] / storage cleanup logs|native [--confirm] [--permanent]
+  storage details [--view projects|agents|cleanup|core] [--all-projects] [--limit 1..100]
+                  [--offset N --version ID] [--category logs|trash|compact] [--older-than-days 0..36500]
+                                          Inspect storage details. Category and age apply to cleanup
+  storage move-logs AGENT / storage purge-trash project|native|logs|metrics BATCH [--global]
+  storage compact                         Preview first. Apply with --confirm --preview-token TOKEN
   check-activity PATH / export-output FILE   Offline parser report / captured stdout
   storage backups AGENT / storage revisions|changes AGENT SESSION [--after ID]
                                           List saved native sessions, revisions or file changes
@@ -313,6 +318,76 @@ mod cli_tests {
             }
         ));
         assert!(Cli::try_parse_from(["acom", "storage", "retention", "--confirm"]).is_err());
+    }
+
+    #[test]
+    fn storage_details_and_management_cli_validate_arguments() {
+        let details = Cli::try_parse_from([
+            "acom",
+            "storage",
+            "details",
+            "--view",
+            "cleanup",
+            "--all-projects",
+            "--limit",
+            "100",
+            "--offset",
+            "0",
+            "--version",
+            "v1",
+            "--category",
+            "trash",
+            "--older-than-days",
+            "36500",
+        ])
+        .unwrap();
+        assert!(matches!(
+            details.cmd,
+            Cmd::Storage {
+                cmd: owner_cli::StorageCommand::Details {
+                    all_projects: true,
+                    limit: Some(100),
+                    offset: Some(0),
+                    older_than_days: Some(36500),
+                    ..
+                }
+            }
+        ));
+        for args in [
+            vec!["acom", "storage", "details", "--limit", "101"],
+            vec!["acom", "storage", "details", "--offset", "0"],
+            vec!["acom", "storage", "details", "--version", "v1"],
+            vec!["acom", "storage", "details", "--older-than-days", "36501"],
+            vec!["acom", "storage", "move-logs", "0"],
+            vec!["acom", "storage", "move-logs", "1", "--confirm"],
+            vec!["acom", "storage", "compact", "--preview-token", "v1"],
+            vec!["acom", "storage", "purge-trash", "other", "batch"],
+        ] {
+            assert!(Cli::try_parse_from(args).is_err());
+        }
+        assert!(
+            Cli::try_parse_from([
+                "acom",
+                "storage",
+                "move-logs",
+                "1",
+                "--confirm",
+                "--preview-token",
+                "v1",
+            ])
+            .is_ok()
+        );
+        assert!(
+            Cli::try_parse_from([
+                "acom",
+                "storage",
+                "purge-trash",
+                "metrics",
+                "123e4567-e89b-12d3-a456-426614174000",
+                "--global",
+            ])
+            .is_ok()
+        );
     }
 
     #[test]

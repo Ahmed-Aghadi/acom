@@ -236,6 +236,56 @@ pub enum StorageCommand {
         #[arg(long)]
         all_projects: bool,
     },
+    /// Inspect bounded project, agent, cleanup or core storage details.
+    Details {
+        #[arg(long, value_parser = ["projects", "agents", "cleanup", "core"])]
+        view: Option<String>,
+        /// Include all projects; core then reports the installation database.
+        #[arg(long)]
+        all_projects: bool,
+        #[arg(long, value_parser = clap::value_parser!(i64).range(1..=100))]
+        limit: Option<i64>,
+        #[arg(long, requires = "version", value_parser = clap::value_parser!(i64).range(0..))]
+        offset: Option<i64>,
+        #[arg(long, requires = "offset", value_parser = clap::builder::NonEmptyStringValueParser::new())]
+        version: Option<String>,
+        /// Cleanup detail category.
+        #[arg(long, value_parser = ["logs", "trash", "compact"])]
+        category: Option<String>,
+        /// Cleanup detail age threshold.
+        #[arg(long, value_parser = clap::value_parser!(i64).range(0..=36500))]
+        older_than_days: Option<i64>,
+    },
+    /// Preview moving one agent's captured logs to trash, then confirm with its token.
+    MoveLogs {
+        #[arg(value_parser = clap::value_parser!(i64).range(1..))]
+        agent: i64,
+        #[arg(long, requires = "preview_token")]
+        confirm: bool,
+        #[arg(long, requires = "confirm", value_parser = clap::builder::NonEmptyStringValueParser::new())]
+        preview_token: Option<String>,
+    },
+    /// Preview purging one trash batch, then confirm with its token.
+    PurgeTrash {
+        #[arg(value_parser = ["project", "native", "logs", "metrics"])]
+        category: String,
+        #[arg(value_parser = project_uuid)]
+        batch: String,
+        /// Select installation metrics trash; valid only for metrics.
+        #[arg(long)]
+        global: bool,
+        #[arg(long, requires = "preview_token")]
+        confirm: bool,
+        #[arg(long, requires = "confirm", value_parser = clap::builder::NonEmptyStringValueParser::new())]
+        preview_token: Option<String>,
+    },
+    /// Preview compacting the project's storage, then confirm with its token.
+    Compact {
+        #[arg(long, requires = "preview_token")]
+        confirm: bool,
+        #[arg(long, requires = "confirm", value_parser = clap::builder::NonEmptyStringValueParser::new())]
+        preview_token: Option<String>,
+    },
     /// Preview logs/native cleanup; --confirm moves files to trash, --permanent deletes them.
     Cleanup {
         #[arg(value_parser = ["logs", "native"])]
@@ -654,6 +704,85 @@ pub fn storage(cmd: StorageCommand) {
             };
             emit(call_root("GET", &format!("{route}{query}"), None));
         }
+        StorageCommand::Details {
+            view,
+            all_projects,
+            limit,
+            offset,
+            version,
+            category,
+            older_than_days,
+        } => {
+            if all_projects && explicit_project().is_some() {
+                die("--all-projects conflicts with --project");
+            }
+            if (category.is_some() || older_than_days.is_some())
+                && view.as_deref() != Some("cleanup")
+            {
+                die("--category and --older-than-days require --view cleanup");
+            }
+            let mut query = Vec::new();
+            if !all_projects {
+                query.push(format!("project={}", encode(&project())));
+            }
+            for (key, value) in [("view", view), ("version", version), ("category", category)] {
+                if let Some(value) = value {
+                    query.push(format!("{key}={}", encode(&value)));
+                }
+            }
+            for (key, value) in [
+                ("limit", limit),
+                ("offset", offset),
+                ("older_than_days", older_than_days),
+            ] {
+                if let Some(value) = value {
+                    query.push(format!("{key}={value}"));
+                }
+            }
+            let route = if query.is_empty() {
+                "/storage/details".to_string()
+            } else {
+                format!("/storage/details?{}", query.join("&"))
+            };
+            emit(call_root("GET", &route, None));
+        }
+        StorageCommand::MoveLogs {
+            agent,
+            confirm,
+            preview_token,
+        } => {
+            let mut body = json!({"action":"logs","project":project(),"agent":agent});
+            storage_confirmation(&mut body, confirm, preview_token);
+            emit(call_root("POST", "/storage/manage", Some(body)));
+        }
+        StorageCommand::PurgeTrash {
+            category,
+            batch,
+            global,
+            confirm,
+            preview_token,
+        } => {
+            if global && category != "metrics" {
+                die("--global is only valid for metrics trash");
+            }
+            if global && explicit_project().is_some() {
+                die("--global conflicts with --project");
+            }
+            let mut body = json!({"action":"trash","category":category,"batch":batch});
+            if !global {
+                body["project"] = json!(project());
+            }
+            storage_confirmation(&mut body, confirm, preview_token);
+            emit(call_root("POST", "/storage/manage", Some(body)));
+        }
+        StorageCommand::Compact {
+            confirm,
+            preview_token,
+        } => {
+            let mut body = json!({"action":"compact","project":project()});
+            storage_confirmation(&mut body, confirm, preview_token);
+            emit(call_root("POST", "/storage/manage", Some(body)));
+        }
         StorageCommand::Cleanup {
             category,
             confirm,
@@ -664,6 +793,14 @@ pub fn storage(cmd: StorageCommand) {
                 json!({"category":category,"confirm":confirm,"permanent":permanent}),
             ));
         }
+    }
+}
+
+fn storage_confirmation(body: &mut Value, confirm: bool, preview_token: Option<String>) {
+    if confirm {
+        body["confirm"] = json!(true);
+        body["preview_token"] =
+            json!(preview_token.unwrap_or_else(|| die("--confirm requires --preview-token")));
     }
 }
 
@@ -854,4 +991,21 @@ pub fn activity_coverage(path: &std::path::Path) -> std::io::Result<Value> {
     }
     let events: Vec<_> = totals.into_iter().map(|(event,[displayed,omitted,unknown])|json!({ "event":event,"displayed":displayed,"omitted":omitted,"unknown":unknown })).collect();
     Ok(json!({"files":files.len(),"events":events}))
+}
+
+#[cfg(test)]
+mod storage_cli_tests {
+    use super::*;
+
+    #[test]
+    fn management_preview_omits_confirmation_fields() {
+        let mut preview = json!({"action":"logs","project":"project-id","agent":1});
+        storage_confirmation(&mut preview, false, None);
+        assert!(preview.get("confirm").is_none());
+        assert!(preview.get("preview_token").is_none());
+
+        storage_confirmation(&mut preview, true, Some("fingerprint".into()));
+        assert_eq!(preview["confirm"], true);
+        assert_eq!(preview["preview_token"], "fingerprint");
+    }
 }
