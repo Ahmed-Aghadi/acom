@@ -7,7 +7,7 @@
       renderProject(); renderUsage();
       if (detailStart) renderAgentStart();
       if (renderedOverviewProject !== state.selectedProject || $('#page-overview').classList.contains('active')) renderOverviewPanels();
-      renderThreads(); renderRestartResume(); renderStorage(); updatePaging(); syncHistoryPanels(); syncProjectDataPanel();
+      renderThreads(); renderRestartResume(); storageView.render(); updatePaging(); syncHistoryPanels(); syncProjectDataPanel();
     }
     let projectDataPanel=null;
     function syncProjectDataPanel() {
@@ -46,7 +46,7 @@
         if (allAgentPages) stopLoadingAgents();
         setAgentsCollapsed(false);
         if (state.startupHold?.active) state.startupHold.project_held = null;
-        storage.scope = project; storage.revision++; state.configLoading = null;
+        storageView.select(project); state.configLoading = null;
         deferredContent.clear();deferredRemovals.clear();
         getSelection()?.removeAllRanges();
         resetBackups();selectedAgent=null;agentRequest++;
@@ -56,75 +56,6 @@
       }
       state.selectedProject = project;
     }
-
-    function renderStorage() {
-      const project = state.selectedProject;
-      if (storage.scope !== project) { storage.scope = project; storage.revision++; }
-      const report = storage.reports.get(project), error = storage.errors.get(project);
-      const name = state.projects.find(p => p.id === project)?.name;
-      const busy = !!storage.pending;
-      setText($('#storage-scope'), project == null ? 'All projects; no project selected.' : `Project #${project}${name ? ` · ${name}` : ''}`);
-      $('#storage-panel').setAttribute('aria-busy', String(busy));
-      $('#storage-calculate').disabled = busy;
-      setText($('#storage-calculate'), busy ? 'Calculating…' : report ? 'Calculate again' : 'Calculate disk usage');
-      let status = 'Not calculated yet.';
-      if (busy) status = storage.pending.project === project && storage.pending.revision === storage.revision ? 'Calculating disk usage…' : 'A previous selection’s calculation is still running. Wait before calculating this selection.';
-      else if (error) status = `Calculation failed: ${error}${report ? ' Previous result retained.' : ''}`;
-      else if (report) status = report.complete ? 'Calculation complete. Usage may have changed since this scan.' : `Partial calculation${report.limited ? ' (scan limit reached)' : ''}: totals are lower bounds. ${fmt(report.skipped)} entries skipped; additional entries may not have been visited.`;
-      setText($('#storage-status'), status);
-      $('#storage-status').classList.toggle('inline-error', !!error && !busy);
-      $('#storage-report').hidden = !report;
-      if (!report) return;
-      $('[data-storage-project]').hidden = project == null;
-      const sizes = report.bytes;
-      const showSize = (id, value, total) => {
-        const node = $(`#storage-${id}`);
-        const unit = Math.min(5, Math.floor(Math.log2(Math.max(1, value)) / 10));
-        const size = `${(value / 1024 ** unit).toLocaleString(undefined, {maximumFractionDigits:unit ? 2 : 0})} ${['B','KiB','MiB','GiB','TiB','PiB'][unit]}`;
-        setText(node, `${report.complete ? '' : 'At least '}${size}`);
-        node.title = `${fmt(value)} allocated bytes`;
-        const measured = report.complete && total > 0;
-        node.classList.toggle('measured', measured);
-        if (measured) node.style.setProperty('--share', `${100 * value / total}%`);
-        else node.style.removeProperty('--share');
-      };
-      if (project != null) {
-        showSize('project', sizes.project);
-        let other = sizes.project;
-        for (const key of ['core','logs','metrics','native']) {
-          const bytes = sizes[`project_${key}`];
-          other -= bytes;
-          showSize(`project-${key}`, bytes, sizes.project);
-        }
-        showSize('project-other', other, sizes.project);
-      }
-      showSize('total', sizes.total);
-      showSize('all-projects', sizes.all_project_logs, sizes.total);
-      for (const key of ['database','metrics','native','trash','other']) showSize(key, sizes[key], sizes.total);
-      setText($('#storage-home'), report.home);
-      setText($('#storage-scanned'), `${when(report.started_at)} → ${when(report.completed_at)}`);
-    }
-
-    $('#storage-calculate').addEventListener('click', async () => {
-      if (storage.pending) return;
-      renderStorage();
-      const project = state.selectedProject, revision = storage.revision;
-      storage.pending = {project, revision}; storage.errors.delete(project); renderStorage();
-      try {
-        const report = await api(query('/storage', {project}));
-        const count = value => Number.isSafeInteger(value) && value >= 0;
-        if (report.project !== project || typeof report.home !== 'string' || typeof report.complete !== 'boolean' || typeof report.limited !== 'boolean'
-            || ![report.started_at, report.completed_at, report.entries, report.skipped,...['all_project_logs','database','metrics','native','trash','other','total'].map(key=>report.bytes?.[key])].every(count)
-            || !['project','project_core','project_logs','project_metrics','project_native'].every(key=>project==null?report.bytes?.[key]===null:count(report.bytes?.[key]))
-            || report.completed_at < report.started_at || (report.complete && (report.limited || report.skipped !== 0))
-            || report.bytes.total !== ['all_project_logs','database','metrics','native','trash','other'].reduce((total,key)=>total+report.bytes[key],0)
-            || (project!=null&&(report.bytes.project>report.bytes.total||report.bytes.project<['project_core','project_logs','project_metrics','project_native'].reduce((total,key)=>total+report.bytes[key],0)
-              || [['project_core','database'],['project_logs','all_project_logs'],['project_metrics','metrics'],['project_native','native']].some(([local,global])=>report.bytes[local]>report.bytes[global])))) throw new Error('Invalid disk usage response.');
-        if (state.selectedProject === project && storage.revision === revision) storage.reports.set(project, report);
-      } catch (error) {
-        if (state.selectedProject === project && storage.revision === revision) storage.errors.set(project, error.message);
-      } finally { storage.pending = null; renderStorage(); }
-    });
 
     let pinnedStat=null;
     function positionStat(stat) {

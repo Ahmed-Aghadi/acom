@@ -230,6 +230,12 @@ pub enum StorageCommand {
         #[arg(long)]
         all_projects: bool,
     },
+    /// Preview retained receipts, trash and native revision history by age.
+    Retention {
+        /// Include all projects and installation receipts.
+        #[arg(long)]
+        all_projects: bool,
+    },
     /// Preview logs/native cleanup; --confirm moves files to trash, --permanent deletes them.
     Cleanup {
         #[arg(value_parser = ["logs", "native"])]
@@ -632,16 +638,21 @@ pub fn storage(cmd: StorageCommand) {
                 body,
             ));
         }
-        StorageCommand::Read { all_projects } => {
+        StorageCommand::Read { all_projects } | StorageCommand::Retention { all_projects } => {
             if all_projects && explicit_project().is_some() {
                 die("--all-projects conflicts with --project");
             }
+            let route = if matches!(cmd, StorageCommand::Retention { .. }) {
+                "/storage/retention"
+            } else {
+                "/storage"
+            };
             let query = if all_projects {
                 String::new()
             } else {
                 format!("?project={}", project())
             };
-            emit(call_root("GET", &format!("/storage{query}"), None));
+            emit(call_root("GET", &format!("{route}{query}"), None));
         }
         StorageCommand::Cleanup {
             category,

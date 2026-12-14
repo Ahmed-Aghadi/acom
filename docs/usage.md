@@ -136,6 +136,8 @@ acom global-settings set --file intervals.json
 acom usage-check claude
 acom storage read
 acom storage read --all-projects
+acom storage retention
+acom storage retention --all-projects
 acom storage backups AGENT
 acom storage revisions AGENT SESSION --limit 20
 acom storage changes AGENT SESSION --limit 20
@@ -149,6 +151,20 @@ acom metrics --global samples --entity account:claude:five_hour --metric usage_p
 ```
 
 `intervals.json` is a complete object such as `{"usage_poll_secs":120,"metrics_sample_secs":5}`. Usage checks are requested asynchronously; inspect `limits` for the resulting reading and check state. Storage is calculated only on demand and remains an estimate during concurrent writes. Metric reads expose their bounded cursors and coverage. `metrics samples --projects UUID1,UUID2 --entity all --metric total_tokens` combines explicitly selected projects; `latest` and `summary` provide current evidence and bounded totals. Use `--help` for range, origin, resolution and paging options.
+
+### Retention by age
+
+In **Storage & archives**, choose **Check retention**. Expand a row to see ages in days. Use the installation checkbox to include all projects and installation receipts. From the owner CLI, `acom storage retention` uses the selected project, `acom --project UUID storage retention` selects one explicitly, and `acom storage retention --all-projects` checks the installation. These checks report totals without exposing message text, session paths or receipt contents.
+
+| Category | How to read its size and age |
+| --- | --- |
+| Project and installation receipts | UTF-8 bytes of saved event details or response JSON, dated when recorded. SQLite indexes and spare pages are outside this measure. |
+| Recoverable trash | Allocated filesystem blocks by entry modification date. A file can be much older than its move to trash. Expand the category to separate logs, native copies, removed projects, metric history and other entries. |
+| Native history | Compressed payload stored for superseded revisions, dated at capture. Shared chunks count once in the total and may appear in multiple age groups. Chunks still supplied by the current copy require no separate history blob. The full archive size also includes the current copy and database overhead. |
+
+A partial scan gives lower bounds. Unavailable means the store could not be read. Unknown ages cover missing or future timestamps. A scan can observe concurrent changes. Do not add these measures together or assume they predict freed disk space. Changing a receipt or removing an old capture can affect recovery and audit evidence. There is no automatic deletion or age cutoff.
+
+### Captured files and metric maintenance
 
 `storage cleanup logs|native` previews captured-file cleanup after agents are paused and worker cleanup finishes. `--confirm` moves files to trash; adding `--permanent` deletes them. Core data and project source files are not cleanup targets.
 

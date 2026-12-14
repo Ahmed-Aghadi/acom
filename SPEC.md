@@ -291,7 +291,7 @@ Agent commands use positive `ACOM_ID` caller identity and act on the agent's pro
 | `acom global-settings read\|set` / `acom usage-check PROVIDER` | Read/save installation intervals; request an asynchronous provider check |
 | `acom issues list [--state open\|acknowledged\|resolved\|all] [--agent-id ID]` / `issues read ID` | Inspect installation issues. An agent filter requires an explicit project UUID. |
 | `acom issues acknowledge ID --version V` / `issues reopen ID --version V` | Review or reopen an unresolved issue using the version returned by inspection. |
-| `acom storage read\|cleanup` | On-demand disk totals and preview/confirmed captured-file cleanup |
+| `acom storage read\|retention\|cleanup` | On-demand disk totals, read-only age inventory and preview/confirmed captured-file cleanup |
 | `acom metrics [--global] samples\|series\|latest\|summary\|maintain\|reset` | Bounded metric reads and explicit preview/confirmation for maintenance |
 | `acom watch [--after ID] [--agents IDs --states STATES] [--messages --thread TID]` | Bounded owner event observation, independent of agent notifications |
 | `acom api` | Print this build's user/developer HTTP API reference offline |
@@ -520,7 +520,7 @@ The server only answers requests whose `Host` (and `Origin`, if any) is this ser
 | Configs | `GET /configs` (virtual Default and saved configs with settings/project IDs); `GET /configs/{id}`; `POST /configs` (`name`, `settings`); `PUT /configs/{id}` (`settings` and/or `name`; omitted settings are preserved atomically); `POST /configs/{id}/remove`; `PUT /projects/{id}/config` (`config` ID, or `custom` settings) |
 | History & notices | `GET /history?project=&viewer=&agent=&thread=&lock=&kind=`; `GET /history/{id}?project=&viewer=`; `GET /activity?project=&agent=`; `GET /activity/{id}?project=&agent=`; `GET /notices/{agent}`; `GET /notices/{agent}/{id}`; `GET /receipts/{id}?agent=` |
 | Usage | `GET /limits?project=` (includes usage/check status); `POST /usage/check` (`provider`) |
-| Storage | Global `GET /storage?project=<UUID>` returns fixed category totals; `POST /projects/{UUID}/cleanup` accepts category logs/native, confirm and permanent. Neither core state nor project source files are cleanup targets. |
+| Storage | Global `GET /storage?project=<UUID>` returns fixed category totals. `GET /storage/retention?project=<UUID>` reports retained data by age. `POST /projects/{UUID}/cleanup` accepts category logs/native, confirm and permanent. Neither core state nor project source files are cleanup targets. |
 
 Additional endpoints:
 
@@ -549,6 +549,17 @@ Thread title `search` and message `text` are literal case-insensitive Unicode su
 Message search accepts an exact `id` alone, or `text`, `tag`, or both. Optional `thread` or `threads` (mutually exclusive, up to 64 supplied positive IDs), `sender` (nonnegative project identity), `from` and `to` (inclusive nonnegative Unix seconds, ordered when both supplied) combine with the search. It searches original stored message text, not rendered Markdown, complete across accessible history. It returns ordinary collection pages with `{id,thread,title,sender,at,snippet,outside_membership,mark?}` items, exact total and continuation metadata, never unbounded message bodies. Preserve all filters while paging; read one full message by ID separately. A mismatching `thread` on a message record read is rejected, not ignored or silently switched. Search/context reads have no membership, notification, read or work-mark side effects.
 
 `GET /storage` returns `{home,project,started_at,completed_at,complete,limited,entries,skipped,bytes}`. Global byte categories are `all_project_logs`, `database` (core), `metrics`, `native`, `trash` and `other`, summing to `total`. Selected `project`, `project_core`, `project_logs`, `project_metrics` and `project_native` byte fields are null without a project; selected total also includes its directory/other allocations. Unknown query/paging fields fail; a concurrent scan returns 409.
+
+### Retention inventory
+
+The owner requests `GET /storage/retention` for all projects or supplies one `project` UUID. The inventory shares the nonblocking scan lock with disk usage. It never edits, migrates, exports or removes records. The two reports are independent observations. Their figures overlap.
+
+- The response contains `project` (null for the installation), `as_of` (Unix seconds), `complete`, `age_basis`, `limits` and four `scopes` named `project_receipts`, `global_receipts`, `trash` and `native_history`. Each reports `status`, `reason`, `scanned`, `skipped` and `limited`. A project request marks installation receipts `out_of_scope`. Checks are complete when all included categories are `complete`. Treat `partial` as a lower bound and `unavailable` as unknown.
+- Scope totals and age `buckets` expose `count`, `logical_bytes`, `allocated_bytes` (null outside trash), `unique_payload_bytes` and `shared_payload_bytes` (both zero outside native history). Buckets use 86,400-second days. `lt_7d`, `d7_30`, `d30_90` and `gte_90d` include their lower boundary. Nonpositive or future timestamps use `unknown`.
+- Receipt sizes measure UTF-8 bytes in the event details or installation response at recording time. Trash counts entries and allocated blocks by modification time. Its `types` split counts into `captured_logs`, `captured_native`, `removed_project`, `metrics_history` and `other`, each with a total and buckets. Hard links count once per observed inode. No descent through symlinks.
+- Native history counts superseded revisions and sums their file lengths by capture date. It counts each referenced compressed history blob once per database and once per age group using it. Shared payload spans multiple groups. Current-only chunks contribute no history blob bytes. `archive_allocated_bytes` includes all observed native database main files, including current copies. No database-backed figure estimates reclaimable pages.
+- A check budgets 50,000 visited items and ten seconds across categories. Earlier categories reserve 10% for each later included category. Source queries also bound the event, receipt or revision ID window to 50,000 per database. Time is checked between operations. A single filesystem or SQLite operation can overrun the budget. Each store is read separately and concurrent changes can affect the result.
+- Confirmed captured-file cleanup validates and moves a directory to trash under the project lock. It attempts to create a new empty directory and record the move before releasing the lock. Permanent recursive deletion then targets only that detached directory. Failed reclamation reports the applied move and the recoverable location.
 
 ### Metrics endpoints
 

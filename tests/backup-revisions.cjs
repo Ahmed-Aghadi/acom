@@ -137,6 +137,13 @@ async function reviewCapturedChange(base, project, issue) {
       }
     };
     await page.goto(base);
+    await page.locator('[data-page=storage]').click();
+    await page.locator('#retention-check').click();
+    const history = page.locator('[data-retention=native_history]');
+    await history.locator('> summary').click();
+    assert.match(await history.innerText(), /1 revision\b/);
+    assert.doesNotMatch(await history.innerText(), /alpha|omega|rollout-/);
+    await page.goto(base);
     await page.locator('#dashboard-issues').click();
     await page.locator('[data-issue-id="'+issue.id+'"]').click();
     const detail = page.locator('#page-issues .is-detail');
@@ -199,6 +206,14 @@ test('a synthetic resumed session retains, compares, recovers and explicitly pru
     return response.status === 200 && response.value.items.length === 1 ? response.value : null;
   }, 'first captured revision');
   const first = firstPage.items[0].revision;
+  const retainedHistory = async () => {
+    const result = await request('/storage/retention?project=' + project.id);
+    assert.equal(result.status, 200, JSON.stringify(result.value));
+    const history = result.value.scopes.find(entry => entry.scope === 'native_history');
+    assert.equal(history.status, 'complete');
+    return history;
+  };
+  assert.equal((await retainedHistory()).count, 0, 'current data alone is not superseded history');
   const thread = await api('/threads', { title: 'Synthetic wake', members: [String(agent)] });
   assert.equal(thread.status, 200, JSON.stringify(thread.value));
   const message = await api('/messages', { thread: thread.value.id, text: 'Second synthetic turn' });
@@ -233,6 +248,13 @@ test('a synthetic resumed session retains, compares, recovers and explicitly pru
   assert.ok(JSON.parse(reviewed.out).acknowledged_at);
   assert.equal((await request(action, { version: issue.version })).status, 409);
   const cliBase = ['--project', project.id, 'storage'];
+  const inventory = await cli([...cliBase, 'retention']);
+  assert.equal(inventory.code, 0, inventory.err);
+  const older = JSON.parse(inventory.out).scopes.find(row => row.scope === 'native_history');
+  assert.equal(older.count, 1);
+  assert.ok(older.logical_bytes > 0 && older.unique_payload_bytes > 0);
+  assert.deepEqual(older, await retainedHistory());
+  assert.doesNotMatch(inventory.out, /alpha|omega|rollout-/);
   const listed = await cli([...cliBase, 'revisions', String(agent), session, '--limit', '1']);
   assert.equal(listed.code, 0, listed.err);
   const page = JSON.parse(listed.out);
@@ -275,6 +297,9 @@ test('a synthetic resumed session retains, compares, recovers and explicitly pru
   assert.equal(removed.code, 0, removed.err);
   const after = await api(`${base}/${session}/revisions`);
   assert.deepEqual(after.value.items.map(item => item.revision), [latest]);
+  const prunedHistory = await retainedHistory();
+  assert.equal(prunedHistory.count, 0);
+  assert.equal(prunedHistory.unique_payload_bytes, 0);
   const changeHistory = await api(`${base}/${session}/changes`);
   assert.equal(changeHistory.value.items.find(row => row.id === rewrite.id).comparable, false);
   const deletedOutput = path.join(root, 'deleted-revision');

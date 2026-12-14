@@ -253,6 +253,18 @@
           </div>
         </div>
       </section>
+      <section class="panel preference-panel" id="retention-panel" aria-labelledby="retention-title" aria-busy="false">
+        <div class="panel-head"><h2 id="retention-title">Retention by age</h2><button type="button" class="small" id="retention-check">Check retention</button></div>
+        <div class="preference-body">
+          <p>Inspect saved receipts, recoverable trash and native revision history. This check never deletes data.</p>
+          <div class="retention-controls">
+            <strong id="retention-scope"></strong>
+            <label><input id="retention-all" type="checkbox"> All projects and installation receipts</label>
+          </div>
+          <p id="retention-status" role="status" aria-label="Retention check">Not checked yet.</p>
+          <div id="retention-report" hidden></div>
+        </div>
+      </section>
       <section class="panel preference-panel"><div class="preference-body" id="project-data-host"></div></section>
     </section>
     <section class="page" id="page-usage" aria-labelledby="usage-page-title">

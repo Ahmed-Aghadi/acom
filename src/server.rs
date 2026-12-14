@@ -597,6 +597,7 @@ fn validate_request(method: &str, p: &[&str], q: &Query, b: &Value) -> R<()> {
         ("GET", ["global-settings"]) => ("", "", RECORD),
         ("PUT", ["global-settings"]) => ("settings if_settings via", "", ""),
         ("GET", ["storage"]) => ("", "project", ""),
+        ("GET", ["storage", "retention"]) => ("", "project", ""),
         ("GET", ["projects"]) if q.get("path").is_some() => ("", "path", RECORD),
         ("GET", ["projects"] | ["configs"] | ["notices", _]) => ("", "", PAGE),
         ("GET", ["projects", _] | ["configs", _] | ["notices", _, _]) => ("", "", RECORD),

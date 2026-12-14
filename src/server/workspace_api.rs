@@ -565,6 +565,10 @@ fn route_inner(ws: &Arc<Workspace>, method: &str, p: &[&str], q: &Query, b: &Val
             allowed_query(q, "project")?;
             Ok(J(ws.storage_usage(q.get("project").as_deref())?))
         }
+        ("GET", ["storage", "retention"]) => {
+            allowed_query(q, "project")?;
+            Ok(J(ws.storage_retention(q.get("project").as_deref())?))
+        }
         ("POST", ["projects", project, "cleanup"]) => {
             archive_body(
                 q,
@@ -2097,5 +2101,155 @@ mod tests {
                 .unwrap(),
             1
         );
+    }
+
+    #[test]
+    fn retention_preview_scopes_receipts_trash_and_shared_native_history() {
+        let f = Fixture::new();
+        let id = &f.ids[0];
+        let engine = f.ws.lookup(id).unwrap();
+        let now = crate::app::now();
+        let project_receipt = r#"{"response":{"word":"é"}}"#;
+        engine.lock().db.execute("INSERT INTO events(project,at,kind,actor,details) VALUES(1,?1,'command.receipt','user',?2)",
+            params![now, project_receipt]).unwrap();
+        let global_receipt = r#"{"word":"é"}"#;
+        f.ws.global
+            .lock()
+            .db
+            .execute(
+                "INSERT INTO global.command_receipts(at,response) VALUES(?1,?2)",
+                params![now, global_receipt],
+            )
+            .unwrap();
+
+        let native = engine.home.join("native/1.db");
+        std::fs::create_dir(engine.home.join("native")).unwrap();
+        let db = rusqlite::Connection::open(&native).unwrap();
+        db.execute_batch("CREATE TABLE revisions(id INTEGER PRIMARY KEY,captured INTEGER,session INTEGER DEFAULT 1);
+            CREATE TABLE chunks(hash BLOB,size INTEGER);
+            INSERT INTO chunks VALUES(x'02',5);
+
+            CREATE TABLE revision_files(revision INTEGER,path TEXT,size INTEGER);
+            CREATE TABLE revision_chunks(revision INTEGER,path TEXT,seq INTEGER,size INTEGER,hash BLOB);
+            CREATE TABLE history_blobs(hash BLOB,size INTEGER,data BLOB);").unwrap();
+        db.execute("INSERT INTO revisions VALUES(1,?1,1)", [now - 40 * 86_400])
+            .unwrap();
+        db.execute(
+            "INSERT INTO revisions VALUES(2,?1,1),(3,?1,1),(4,?1,2)",
+            [now],
+        )
+        .unwrap();
+        db.execute("INSERT INTO revision_chunks VALUES(1,'test',1,5,x'02')", [])
+            .unwrap();
+        for revision in [1, 2] {
+            db.execute(
+                "INSERT INTO revision_files VALUES(?1,'test',CASE WHEN ?1=1 THEN 15 ELSE 10 END)",
+                [revision],
+            )
+            .unwrap();
+            db.execute(
+                "INSERT INTO revision_chunks VALUES(?1,'test',0,10,x'01')",
+                [revision],
+            )
+            .unwrap();
+        }
+        db.execute("INSERT INTO history_blobs VALUES(x'01',10,x'01020304')", [])
+            .unwrap();
+        drop(db);
+        let discarded =
+            f.ws.home
+                .join("trash")
+                .join(format!("{id}-logs-{}", crate::harness::new_uuid()));
+        std::fs::create_dir(&discarded).unwrap();
+        std::fs::write(discarded.join("item"), b"x").unwrap();
+        std::os::unix::fs::symlink(&f.root, discarded.join("link")).unwrap();
+
+        let scoped = f
+            .request(
+                "GET",
+                "/storage/retention",
+                &format!("project={id}"),
+                json!({}),
+            )
+            .unwrap();
+        assert_eq!(scoped["scopes"][0]["scope"], "project_receipts");
+        assert_eq!(scoped["scopes"][0]["count"], 1);
+        assert_eq!(scoped["scopes"][0]["logical_bytes"], project_receipt.len());
+        assert_eq!(scoped["scopes"][0]["allocated_bytes"], Value::Null);
+        assert_eq!(scoped["scopes"][1]["status"], "out_of_scope");
+        assert_eq!(scoped["scopes"][2]["status"], "complete");
+        assert_eq!(scoped["scopes"][2]["count"], 3);
+        assert_eq!(
+            scoped["scopes"][2]["types"]["captured_logs"]["total"]["count"],
+            3
+        );
+        assert_eq!(scoped["scopes"][3]["status"], "complete");
+        assert_eq!(scoped["scopes"][3]["count"], 2);
+        assert_eq!(scoped["scopes"][3]["logical_bytes"], 25);
+        assert_eq!(scoped["scopes"][3]["unique_payload_bytes"], 4);
+        assert_eq!(scoped["scopes"][3]["shared_payload_bytes"], 4);
+        assert_eq!(
+            scoped["scopes"][3]["buckets"]["lt_7d"]["shared_payload_bytes"],
+            4
+        );
+        assert_eq!(
+            scoped["scopes"][3]["buckets"]["d30_90"]["shared_payload_bytes"],
+            4
+        );
+        assert!(native.is_file());
+        assert_eq!(
+            std::fs::read_dir(engine.home.join("native"))
+                .unwrap()
+                .count(),
+            1
+        );
+        assert!(discarded.join("item").is_file());
+
+        let all = f
+            .request("GET", "/storage/retention", "", json!({}))
+            .unwrap();
+        assert_eq!(all["scopes"][1]["count"], 1);
+        assert_eq!(all["scopes"][1]["logical_bytes"], global_receipt.len());
+        assert!(
+            f.request("GET", "/storage/retention", "project=invalid", json!({}))
+                .is_err()
+        );
+        assert!(
+            f.request(
+                "GET",
+                "/storage/retention",
+                "project=invalid&unknown=1",
+                json!({})
+            )
+            .is_err()
+        );
+        assert!(
+            f.request(
+                "GET",
+                "/storage/retention",
+                "project=invalid&project=invalid",
+                json!({})
+            )
+            .is_err()
+        );
+        assert!(
+            f.request("GET", "/storage/retention", "", json!({"agent":1}))
+                .is_err()
+        );
+        let trash = f.ws.home.join("trash");
+        let held = f.ws.home.join("held-trash");
+        std::fs::rename(&trash, &held).unwrap();
+        let partial = f
+            .request(
+                "GET",
+                "/storage/retention",
+                &format!("project={id}"),
+                json!({}),
+            )
+            .unwrap();
+        assert_eq!(partial["complete"], false);
+        assert_eq!(partial["scopes"][2]["status"], "unavailable");
+        assert!(!trash.exists());
+        std::fs::rename(held, trash).unwrap();
     }
 }

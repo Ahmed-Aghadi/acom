@@ -130,4 +130,121 @@ test('disk usage supports all-project totals without requiring a selected projec
   assert.match(await page.locator('#storage-all-projects').textContent(),/4.*KiB/);
   assert.match(await page.locator('#storage-total').textContent(),/16.*KiB/);
 }));
+
+function retentionFixture(project) {
+  const amount = (count=0, bytes=0, allocated=null, compressed=0, shared=0) => ({
+    count,logical_bytes:bytes,allocated_bytes:allocated,unique_payload_bytes:compressed,shared_payload_bytes:shared
+  });
+  const groups = (zero=amount()) => ({lt_7d:zero,d7_30:zero,d30_90:zero,gte_90d:zero,unknown:zero});
+  const category = (scope,total,buckets,extra={}) => ({
+    scope,status:'complete',reason:null,skipped:0,limited:false,...total,buckets,...extra
+  });
+  const zero = amount(0,0,0), logs = amount(3,240000,262144);
+  const types = Object.fromEntries(['captured_logs','captured_native','removed_project','metrics_history','other']
+    .map(key => [key,{total:zero,buckets:groups(zero)}]));
+  types.captured_logs = {total:logs,buckets:{...groups(zero),gte_90d:logs}};
+  const receipts = amount(1234,712000);
+  return {project,as_of:1720000000,complete:true,limits:{scanned:1500},scopes:[
+    category('project_receipts',receipts,{...groups(),lt_7d:receipts}),
+    category('global_receipts',amount(),groups(),{status:project == null?'complete':'out_of_scope'}),
+    category('trash',logs,types.captured_logs.buckets,{types}),
+    category('native_history',amount(8,16*1024*1024,null,2621440,524288),
+      {...groups(),lt_7d:amount(6,12*1024*1024,null,2097152,524288),unknown:amount(2,4*1024*1024,null,1048576,524288)},
+      {archive_allocated_bytes:4194304})
+  ]};
+}
+
+test('retention check is opt-in, scopes installation receipts and explains overlapping ages', async () => fixture(async page => {
+  const calls = [];
+  await manualPolling(page); await reloadPage(page);
+  await page.route('**/storage/retention*',route => {
+    const url = new URL(route.request().url());
+    calls.push(url.search);
+    return route.fulfill({json:retentionFixture(url.searchParams.get('project'))});
+  });
+  await page.locator('[data-page=storage]').click();
+  await page.evaluate(()=>refresh());
+  assert.deepEqual(calls,[]);
+  const panel = page.locator('#retention-panel'), output = panel.locator('#retention-report');
+  await panel.locator('#retention-check').click();
+  await output.waitFor();
+  assert.deepEqual(calls,[`?project=${projectId(1)}`]);
+  assert.doesNotMatch(await output.innerText(),/Installation receipts/);
+  assert.match(await output.innerText(),/2\.5 MiB/);
+  const history = output.locator('[data-retention=native_history] > summary');
+  await history.focus(); await page.keyboard.press('Enter');
+  await page.evaluate(()=>refresh());
+  assert.ok(await history.evaluate(node=>node === document.activeElement && node.parentElement.open));
+  assert.match(await output.innerText(),/Unknown/);
+  assert.match(await output.innerText(),/512 KiB compressed across multiple age groups/);
+  assert.equal(calls.length,1);
+  for (const [width,theme] of [[1280,'light'],[390,'dark'],[320,'light']]) {
+    await page.setViewportSize({width,height:1250});
+    await page.evaluate(theme=>document.documentElement.dataset.theme=theme,theme);
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+    if(process.env.ACOM_UI_SCREENSHOT_DIR) await panel.screenshot({path:require('node:path').join(process.env.ACOM_UI_SCREENSHOT_DIR,`retention-${theme}-${width}.png`)});
+  }
+  const trash = output.locator('[data-retention=trash]');
+  await trash.locator('> summary').click();
+  await trash.locator('details summary').click();
+  assert.match(await trash.getByRole('table',{name:'Output logs by age'}).innerText(),/256 KiB/);
+  await panel.locator('#retention-all').check();
+  assert.equal(await output.isHidden(),true);
+  await panel.locator('#retention-check').click();
+  await output.getByText('Installation receipts',{exact:true}).waitFor();
+  assert.deepEqual(calls,[`?project=${projectId(1)}`,'']);
+  await panel.locator('#retention-all').uncheck();
+  assert.doesNotMatch(await output.innerText(),/Installation receipts/);
+  assert.equal(calls.length,2);
+}));
+
+test('retention check rejects stale project results and shares the disk scan lock', async () => fixture(async page => {
+  await manualPolling(page); await reloadPage(page);
+  let release, requests=0;
+  const wait=new Promise(resolve=>{release=resolve;});
+  await page.route('**/storage/retention*',async route=>{
+    requests++;
+    await wait;
+    return route.fulfill({json:retentionFixture(projectId(1))});
+  });
+  await page.locator('[data-page=storage]').click();
+  const check=page.locator('#retention-check');
+  try {
+    await check.click();
+    assert.equal(await page.locator('#storage-calculate').isDisabled(),true);
+    assert.equal(await page.locator('#retention-all').isDisabled(),true);
+    await check.dispatchEvent('click');
+    for(const id of [2,1]){
+      await page.locator('#project-select').selectOption(projectId(id));
+      await page.waitForFunction(id=>state.selectedProject===id && refreshPending===0,projectId(id));
+    }
+    assert.match(await page.locator('#retention-status').textContent(),/previous selection/);
+  } finally { release(); }
+  await page.waitForFunction(()=>!document.querySelector('#retention-check').disabled);
+  assert.equal(requests,1);
+  assert.equal(await page.locator('#retention-report').isHidden(),true);
+}));
+
+test('retention check distinguishes incomplete data from zero and retains results on errors', async () => fixture(async(page,data) => {
+  data.projects=[];
+  await manualPolling(page); await reloadPage(page);
+  const report=retentionFixture(null);
+  report.complete=false;
+  Object.assign(report.scopes[0],{status:'partial',reason:'older_events_not_scanned',limited:true});
+  Object.assign(report.scopes[1],{status:'unavailable',reason:'receipt_store_unavailable'});
+  await page.route('**/storage/retention*',route=>route.fulfill({json:report}));
+  await page.locator('[data-page=storage]').click();
+  const output=page.locator('#retention-report'), check=page.locator('#retention-check');
+  assert.equal(await page.locator('#retention-all').isChecked(),true);
+  assert.equal(await page.locator('#retention-all').isDisabled(),true);
+  await check.click();await output.waitFor();
+  assert.match(await output.innerText(),/Unavailable/);
+  await output.locator('[data-retention=project_receipts] summary').click();
+  assert.match(await output.innerText(),/Older events omitted/);
+  report.scopes[2].allocated_bytes = -1;
+  await check.click();
+  await page.locator('#retention-status').filter({hasText:'Invalid retention response'}).waitFor();
+  assert.match(await page.locator('#retention-status').innerText(),/Previous result retained/);
+  assert.match(await output.innerText(),/Older events omitted/);
+}));
 };

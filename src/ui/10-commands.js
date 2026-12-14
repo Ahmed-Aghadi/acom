@@ -553,7 +553,7 @@
         if (page.dataset.page === 'overview') await refresh();
         if (page.dataset.page === 'application') await loadServerSettings();
         if (!installationRoute) syncHistoryPanels();
-        if (page.dataset.page === 'storage') renderStorage();
+        if (page.dataset.page === 'storage') storageView.render();
         if (page.dataset.page === 'issues') {
           if(installationRoute) {
             try { await loadCollection('projects'); } catch(error) {toast(error.message,true);}

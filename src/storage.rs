@@ -11,6 +11,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, TryLockError};
 use std::time::{Duration, Instant};
 
+mod retention;
+
 const MAX_ENTRIES: usize = 100_000;
 const MAX_DURATION: Duration = Duration::from_secs(10);
 static SCAN: Mutex<()> = Mutex::new(());
@@ -219,17 +221,19 @@ fn scan(
     Ok(scan.report(home, project, started_at))
 }
 
+fn begin_scan() -> R<std::sync::MutexGuard<'static, ()>> {
+    match SCAN.try_lock() {
+        Ok(guard) => Ok(guard),
+        Err(TryLockError::Poisoned(error)) => Ok(error.into_inner()),
+        Err(TryLockError::WouldBlock) => Err(conflict(
+            "a storage calculation is already running; try again later",
+        )),
+    }
+}
+
 impl Workspace {
     pub fn storage_usage(&self, project: Option<&str>) -> R<Value> {
-        let _scan = match SCAN.try_lock() {
-            Ok(guard) => guard,
-            Err(TryLockError::Poisoned(error)) => error.into_inner(),
-            Err(TryLockError::WouldBlock) => {
-                return Err(conflict(
-                    "a storage calculation is already running; try again later",
-                ));
-            }
-        };
+        let _scan = begin_scan()?;
         if let Some(project) = project {
             self.lookup(project)?;
         }

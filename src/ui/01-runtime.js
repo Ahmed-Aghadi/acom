@@ -166,7 +166,6 @@
     const initialReference = new URL(location.href).searchParams;
     let initialThreadReference = {project:initialReference.get('project'),thread:initialReference.get('thread'),message:initialReference.get('message')};
     state.confirmAgentActions = stored('acom:confirm-agent-actions') !== 'false';
-    const storage = { scope: null, revision: 0, pending: null, reports: new Map(), errors: new Map() };
     const serverSettings = {value:null,revision:null,loading:null,saving:false,dirty:false,conflict:false,error:null};
     let agentSearchTimer = null, allAgentPages = null;
     let agentQuerySequence = 0;

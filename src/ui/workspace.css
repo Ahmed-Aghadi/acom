@@ -259,6 +259,44 @@ button.meter:hover { background:var(--surface); }
 .query-help code { white-space: normal; }
 .filter-scope-note { margin: 8px 0 0; color: var(--muted); font-size: 12px; }
 .preference-panel { margin-bottom: 24px; }
+#retention-panel .preference-body {container-type:inline-size; overflow-wrap:anywhere;}
+.retention-controls {display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:6px 16px; margin:14px 0 6px;}
+.retention-controls label {display:flex; align-items:center; gap:8px; font-size:13px; font-weight:500; cursor:pointer;}
+#retention-report {margin-top:12px;}
+#retention-report .inline-error, #retention-status.inline-error {color:var(--danger);}
+.retention-category, .retention-missing {border-top:1px solid var(--line); font-size:13px; color:var(--secondary);}
+.retention-category summary, .retention-missing {display:flex; align-items:center; gap:4px 12px; min-height:48px; padding:12px 0;}
+.retention-category summary {cursor:pointer; width:100%; list-style:none;}
+.retention-category > summary:focus-visible {outline-offset:0;}
+.retention-category > summary > span {color:var(--secondary);}
+.retention-category summary::-webkit-details-marker {display:none;}
+.retention-category summary::before {content:''; width:6px; height:6px; margin:0 2px; flex:none; border:solid var(--secondary); border-width:0 1.5px 1.5px 0; transform:rotate(-45deg);}
+.retention-category [open] > summary::before, .retention-category[open] > summary::before {transform:rotate(45deg);}
+.retention-category summary:hover strong {color:var(--accent);}
+.retention-category strong, .retention-missing strong {color:var(--ink); font-size:14px; margin-right:auto;}
+.retention-category summary > span:last-child {min-width:165px; text-align:right;}
+.retention-category b {color:var(--accent);}
+.retention-category[open] {padding-bottom:14px;}
+.retention-category details {border-top:1px solid var(--line); margin:4px 0 0 20px;}
+.retention-category details strong {margin:0 0 0 auto; font-size:13px;}
+.retention-category details summary {padding:8px 0; min-height:38px;}
+.retention-category table {width:100%; margin:10px 0; border-collapse:collapse; font-size:13px; table-layout:fixed;}
+.retention-category :is(th,td) {text-align:right; padding:6px 10px; font-weight:400;}
+.retention-category th:first-child {text-align:left;}
+.retention-category thead th {font-weight:600; background:var(--surface);}
+.retention-category td {color:var(--ink); border-bottom:1px solid var(--line);}
+.retention-category tbody th {background:transparent; color:var(--secondary); border-bottom:1px solid var(--line);}
+@container (max-width:545px) {
+  .retention-category > summary {display:grid; grid-template-columns:10px minmax(0,1fr) minmax(0,1.35fr); gap:4px 10px;}
+  .retention-category > summary strong {grid-column:2/-1;}
+  .retention-category > summary > span {grid-column:2; font-size:12px;}
+  .retention-category > summary > span:last-child {grid-column:3; min-width:0;}
+  .retention-category :is(th,td) {padding:6px 2px; font-size:12px;}
+  .retention-category th:last-child {width:37%;}
+  .retention-category th:first-child {width:33%;}
+  .retention-category details {margin-left:6px;}
+  .retention-missing {flex-wrap:wrap;}
+}
 #storage-scope, #storage-status { overflow-wrap:anywhere; }
 #storage-panel #storage-scope { margin-top:12px; font-weight:600; color:var(--ink); }
 #storage-panel .preference-body { container-type:inline-size; }
@@ -786,6 +824,7 @@ button.copy-button { display: inline-grid; place-items: center; flex: none; widt
 .prompt-rule-entry {padding:16px 0; border-top:1px solid var(--line); overflow-wrap:anywhere;}
 .prompt-rule-entry .actions > div {flex:1 1 180px; min-width:0;}
 .prompt-rule-entry .actions > div > div {font-size:13px; color:var(--secondary); margin-top:4px;}
+@media (max-width:540px) { .prompt-rule-entry .actions > div {flex-basis:100%;} }
 .prompt-rule-entry summary {cursor:pointer; color:var(--accent); font-weight:500;}
 .prompt-rule-entry .prompt-preview-text {padding:12px; border:1px solid var(--line); border-radius:8px;}
 :is(#launch-permissions,#agent-permissions) > .meta { white-space: normal; overflow-wrap: anywhere; }

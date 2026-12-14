@@ -248,7 +248,7 @@
       $('#connection-banner').hidden = !errors.length;
       if (errors.length) setText($('#connection-message'), 'Could not refresh ' + errors.join(' · ') + '. Retrying automatically.');
       if ($('#page-application').classList.contains('active')) await loadServerSettings(true);
-      if ($('#page-storage').classList.contains('active')) { renderStorage(); syncProjectDataPanel(); }
+      if ($('#page-storage').classList.contains('active')) { storageView.render(); syncProjectDataPanel(); }
     }
     const issuesPage=$('#page-issues');
     const issuesActive=()=>issuesPage.classList.contains('active');

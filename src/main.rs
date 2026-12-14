@@ -295,6 +295,27 @@ mod cli_tests {
     use super::*;
 
     #[test]
+    fn retention_cli_accepts_project_or_installation_scope() {
+        let scoped = Cli::try_parse_from(["acom", "storage", "retention"]).unwrap();
+        assert!(matches!(
+            scoped.cmd,
+            Cmd::Storage {
+                cmd: owner_cli::StorageCommand::Retention {
+                    all_projects: false
+                }
+            }
+        ));
+        let all = Cli::try_parse_from(["acom", "storage", "retention", "--all-projects"]).unwrap();
+        assert!(matches!(
+            all.cmd,
+            Cmd::Storage {
+                cmd: owner_cli::StorageCommand::Retention { all_projects: true }
+            }
+        ));
+        assert!(Cli::try_parse_from(["acom", "storage", "retention", "--confirm"]).is_err());
+    }
+
+    #[test]
     fn agents_accept_field_queries_and_exact_literal_flags() {
         let cli = Cli::try_parse_from([
             "acom",
