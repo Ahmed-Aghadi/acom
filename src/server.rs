@@ -603,7 +603,7 @@ fn validate_request(method: &str, p: &[&str], q: &Query, b: &Value) -> R<()> {
         ("GET", ["projects", _] | ["configs", _] | ["notices", _, _]) => ("", "", RECORD),
         ("GET", ["agents"]) => (
             "",
-            "project group category search state pause_reason provider model effort",
+            "project group category search state pause_reason provider model effort sort direction cursor",
             PAGE,
         ),
         ("GET", ["agent-query"]) => ("", "search", RECORD),
@@ -787,6 +787,7 @@ fn validate_request(method: &str, p: &[&str], q: &Query, b: &Value) -> R<()> {
             provider: q.get("provider").as_deref(),
             model: q.get("model").as_deref(),
             effort: q.get("effort").as_deref(),
+            ..AgentFilter::default()
         }
         .normalized()?;
     }
@@ -1165,6 +1166,9 @@ fn route(app: &Arc<App>, method: &str, p: &[&str], q: &Query, b: &Value) -> R<Re
                 provider: q.get("provider").as_deref(),
                 model: q.get("model").as_deref(),
                 effort: q.get("effort").as_deref(),
+                sort: q.get("sort").as_deref(),
+                direction: q.get("direction").as_deref(),
+                cursor: q.get("cursor").as_deref(),
             },
             page(q)?,
         )?),

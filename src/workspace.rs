@@ -364,7 +364,7 @@ impl Workspace {
     fn summary(&self, project: &Project, engine: &App) -> R<Value> {
         let st = engine.lock();
         let (config, config_name) = App::workspace_config(&st)?;
-        let (counts, unread, _) = engine.dashboard_counts_locked(&st)?;
+        let (counts, unread, _) = engine.dashboard_counts_locked(&st, false)?;
         drop(st);
         let active = counts["working"].as_i64().unwrap() + counts["idle"].as_i64().unwrap();
         Ok(json!({

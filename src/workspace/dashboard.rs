@@ -5,10 +5,11 @@ impl Workspace {
     pub(crate) fn dashboard(
         &self,
         search: &str,
+        sort: &str,
+        direction: Option<&str>,
         cursor: Option<&str>,
         since: Option<&str>,
-        limit: i64,
-        max_bytes: i64,
+        (limit, max_bytes): (i64, i64),
     ) -> R<Value> {
         validate_budget(max_bytes)?;
         if !(1..=PAGE_LIMIT as i64).contains(&limit) {
@@ -17,16 +18,31 @@ impl Workspace {
         if search.len() > 4096 {
             return Err(bad("search must be at most 4096 bytes"));
         }
+        let descending = match direction {
+            None => sort != "name",
+            Some("asc") => false,
+            Some("desc") => true,
+            _ => return Err(bad("direction must be asc or desc")),
+        };
+        let column = match sort {
+            "created" => ",CASE WHEN created_at>0 THEN created_at END created",
+            "added" => {
+                ",CASE WHEN coalesce(imported_at,created_at)>0 THEN coalesce(imported_at,created_at) END added"
+            }
+            "name" | "agents" | "working" | "idle" | "paused" | "crashed" | "unread"
+            | "last_message" | "last_activity" | "launched" | "last_paused" | "last_resumed"
+            | "last_closed" | "last_reopened" | "disk" => "",
+            _ => {
+                return Err(bad(
+                    "sort must be name, created, added, last_message, last_activity, launched, last_paused, last_resumed, last_closed, last_reopened, agents, working, idle, paused, crashed, unread or disk",
+                ));
+            }
+        };
         let valid_version = |s: &str| s.len() == 16 && s.bytes().all(|b| b.is_ascii_hexdigit());
         if since.is_some_and(|s| !valid_version(s)) {
             return Err(bad("invalid dashboard revision"));
         }
-        let search = search.to_lowercase();
-        // Keep registry rows, engine membership and hold releases consistent.
-        // Worker changes remain independent and are captured per engine.
-        let _lifecycle = self.lifecycle();
-        let registry = fingerprint((&self.instance_id, self.registry_revision()?, &search));
-        let after = match cursor {
+        let cursor = match cursor {
             None => None,
             Some(cursor) => {
                 let (version, id) = cursor
@@ -35,38 +51,29 @@ impl Workspace {
                 if !valid_version(version) || validate_uuid(id).is_err() {
                     return Err(bad("invalid dashboard cursor"));
                 }
-                if registry != version {
-                    return Err(conflict(
-                        "projects or search changed; restart dashboard paging",
-                    ));
-                }
-                Some(id)
+                Some((version, id))
             }
         };
-        let (mut projects, total) = {
-            let st = self.global.lock();
-            let matches = "(?1='' OR instr(acom_lower(name),?1)>0 OR instr(acom_lower(path),?1)>0)";
-            let after_name: Option<String> = if let Some(id) = after {
-                Some(st.db.query_row(
-                    &format!("SELECT acom_lower(name) FROM workspace_projects WHERE id=?2 AND {matches}"),
-                    params![search, id], |r| r.get(0)
-                ).optional()?.ok_or_else(|| bad("unknown dashboard cursor project"))?)
-            } else {
-                None
-            };
-            let total: i64 = st.db.query_row(
-                &format!("SELECT count(*) FROM workspace_projects WHERE {matches}"),
-                [&search],
-                |r| r.get(0),
-            )?;
-            let projects = crate::app::rows(&st.db, &format!(
-                "SELECT id,name,path FROM workspace_projects WHERE {matches}
-                 AND (?2 IS NULL OR (acom_lower(name),id) > (?2,?3)) ORDER BY acom_lower(name),id LIMIT ?4"
-            ),params![search,after_name,after,limit+1])?;
-            (projects, total)
+        let search = search.to_lowercase();
+        // Keep registry rows, engine membership and hold releases consistent.
+        // Worker changes remain independent and are captured per engine.
+        let _lifecycle = self.lifecycle();
+        let order = match (sort, descending) {
+            ("name", false) => "acom_lower(name),id",
+            ("name", true) => "acom_lower(name) DESC,id",
+            _ => "id",
         };
-        let candidate_count = projects.len();
-        projects.truncate(limit as usize);
+        let mut projects = crate::app::rows(
+            &self.global.lock().db,
+            &format!(
+                "SELECT id{column} FROM workspace_projects
+             WHERE ?1='' OR instr(acom_lower(name),?1)>0 OR instr(acom_lower(path),?1)>0
+             ORDER BY {order}"
+            ),
+            [&search],
+        )?;
+        let total = projects.len();
+        let sizes = (sort == "disk").then(|| self.project_sizes());
         let indexes: BTreeMap<String, usize> = projects
             .iter()
             .enumerate()
@@ -85,7 +92,11 @@ impl Workspace {
         let mut restart = 0;
         for (id, engine) in engines {
             let index = indexes.get(&id);
-            let (counts, unread, held) = engine.dashboard_counts()?;
+            let (counts, unread, held) = if index.is_some() {
+                engine.dashboard_counts_for(sort)?
+            } else {
+                engine.dashboard_counts()?
+            };
             total_agents += counts["agents"].as_i64().unwrap();
             total_working += counts["working"].as_i64().unwrap();
             total_idle += counts["idle"].as_i64().unwrap();
@@ -104,6 +115,67 @@ impl Workspace {
                 }
                 project["unread"] = json!(unread);
                 project["starts_held"] = json!(held);
+                if let Some(sizes) = &sizes {
+                    let size = sizes.get(&id);
+                    project["disk"] = json!(size.map(|s| s.bytes));
+                    project["disk_as_of"] = json!(size.map(|s| s.as_of));
+                } else if sort != "name" && project.get(sort).is_none() {
+                    project[sort] = counts[sort].clone();
+                }
+            }
+        }
+        if sort != "name" {
+            // Stable sorting preserves ascending UUID ties in either direction.
+            projects.sort_by(|a, b| {
+                let (a, b) = (a[sort].as_u64(), b[sort].as_u64());
+                a.is_none()
+                    .cmp(&b.is_none())
+                    .then_with(|| if descending { b.cmp(&a) } else { a.cmp(&b) })
+            });
+        }
+        // A live count can change without moving any project. Only a change of
+        // order invalidates an otherwise usable cursor for the same registry.
+        let ids: Vec<_> = projects.iter().map(|p| p["id"].as_str().unwrap()).collect();
+        let registry = fingerprint((
+            &self.instance_id,
+            self.registry_revision()?,
+            &search,
+            sort,
+            descending,
+            &ids,
+        ));
+        let start = if let Some((version, id)) = cursor {
+            if version != registry {
+                return Err(conflict(
+                    "projects, search or order changed; restart dashboard paging",
+                ));
+            }
+            ids.iter()
+                .position(|&key| key == id)
+                .ok_or_else(|| bad("unknown dashboard cursor project"))?
+                + 1
+        } else {
+            0
+        };
+        let candidate_count = total - start;
+        let mut projects = projects
+            .into_iter()
+            .skip(start)
+            .take(limit as usize)
+            .collect::<Vec<_>>();
+        // Materialize potentially long paths only for page candidates.
+        {
+            let st = self.global.lock();
+            let mut query = st
+                .db
+                .prepare_cached("SELECT name,path FROM workspace_projects WHERE id=?1")?;
+            for project in &mut projects {
+                let (name, path): (String, String) = query
+                    .query_row([project["id"].as_str().unwrap()], |r| {
+                        Ok((r.get(0)?, r.get(1)?))
+                    })?;
+                project["name"] = json!(name);
+                project["path"] = json!(path);
             }
         }
         let mut page = json!({
@@ -139,6 +211,8 @@ impl Workspace {
                 let original = project;
                 project = json!({"id":original["id"],"truncated":true});
                 for key in [
+                    sort,
+                    "disk_as_of",
                     "name",
                     "agents",
                     "working",
@@ -149,6 +223,9 @@ impl Workspace {
                     "starts_held",
                     "path",
                 ] {
+                    if original.get(key).is_none() {
+                        continue;
+                    }
                     project[key] = original[key].clone();
                     if project.to_string().len() > available {
                         project.as_object_mut().unwrap().remove(key);
@@ -163,7 +240,10 @@ impl Workspace {
             page["next_cursor"] = json!(cursor_for(items.last().unwrap()));
         }
         page["items"] = Value::Array(items);
-        let revision = fingerprint((&registry, after, limit, max_bytes, &page));
+        if used + usize::from(page["has_more"] == true) * cursor_overhead > max_bytes as usize {
+            return Err(bad("max_bytes too small for dashboard metadata"));
+        }
+        let revision = fingerprint((&registry, cursor, limit, max_bytes, &page));
         if since == Some(&revision) {
             return Ok(json!({"unchanged":true,"revision":revision}));
         }

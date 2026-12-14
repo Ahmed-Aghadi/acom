@@ -1,6 +1,7 @@
 use super::*;
 use std::cmp::Reverse;
 use std::collections::VecDeque;
+use std::sync::Arc;
 
 // Never save an inventory or a review on disk. A continuation reads the
 // exact same inventory even if an agent is writing between page requests.
@@ -13,6 +14,13 @@ const MAX_REVIEWS: usize = 32;
 pub(crate) struct Cache {
     reports: VecDeque<Snapshot>,
     reviews: VecDeque<Review>,
+    project_sizes: Arc<HashMap<String, ProjectSize>>,
+}
+
+#[derive(Clone)]
+pub(crate) struct ProjectSize {
+    pub bytes: u64,
+    pub as_of: i64,
 }
 
 #[derive(PartialEq, Eq)]
@@ -146,12 +154,23 @@ impl Snapshot {
         rows.sort_unstable_by(|a, b| order(a).cmp(&order(b)));
         let mut bytes = 0;
         let mut saved = Vec::new();
+        let mut sizes = HashMap::new();
         for row in rows {
             let encoded = row.to_string().into_boxed_str();
             bytes += encoded.len() + std::mem::size_of_val(&encoded);
             if bytes > REPORT_BYTES {
                 limited = true;
                 break;
+            }
+            if filter.view == "projects" {
+                let id = row["project"].as_str().unwrap();
+                sizes.insert(
+                    id.to_owned(),
+                    ProjectSize {
+                        bytes: row["bytes"].as_u64().unwrap(),
+                        as_of,
+                    },
+                );
             }
             saved.push(encoded);
         }
@@ -160,6 +179,16 @@ impl Snapshot {
             "category":filter.category,"older_than_days":filter.older_than_days,
             "as_of":as_of,"scanned":scanned,"complete":skipped==0 && !limited,
             "skipped":skipped,"limited":limited,"total":saved.len(),"version":version});
+        // The dashboard keeps only the dated measurements. They survive report
+        // expiry, and a partial scan must not replace a complete observation.
+        if filter.view == "projects" && skipped == 0 && !limited {
+            let mut cache = ws.storage_cache();
+            if filter.project.is_some() {
+                Arc::make_mut(&mut cache.project_sizes).extend(sizes);
+            } else {
+                cache.project_sizes = Arc::new(sizes);
+            }
+        }
         Ok(Self {
             filter,
             version,
@@ -209,6 +238,10 @@ impl Workspace {
 
     pub(super) fn forget_storage_reports(&self) {
         self.storage_cache().reports.clear();
+    }
+
+    pub(crate) fn project_sizes(&self) -> Arc<HashMap<String, ProjectSize>> {
+        self.storage_cache().project_sizes.clone()
     }
 
     pub(crate) fn storage_details(

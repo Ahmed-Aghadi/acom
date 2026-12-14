@@ -89,22 +89,52 @@
         </div>
         <div class="dashboard-toolbar">
           <label class="search-field dashboard-search"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/></svg><input id="dashboard-search" type="search" aria-label="Search projects by name or path" placeholder="Search by name or path"></label>
+          <div class="dashboard-order">
+            <label for="dashboard-sort">Sort by</label>
+            <select id="dashboard-sort" aria-controls="dashboard-rows">
+              <option value="name">Project name</option>
+              <optgroup label="Dates" data-kind="date">
+                <option value="created">Project created</option>
+                <option value="added">Added here</option>
+                <option value="last_message">Last message</option>
+                <option value="last_activity">Last activity</option>
+                <option value="launched">Latest agent launch</option>
+                <option value="last_paused">Latest agent pause</option>
+                <option value="last_resumed">Latest agent resume</option>
+                <option value="last_closed">Latest agent close</option>
+                <option value="last_reopened">Latest agent reopen</option>
+              </optgroup>
+              <optgroup label="Counts">
+                <option value="agents">Total agents</option>
+                <option value="working">Working</option>
+                <option value="idle">Idle</option>
+                <option value="paused">Paused</option>
+                <option value="crashed">Crashed</option>
+                <option value="unread">Unread messages</option>
+              </optgroup>
+              <option value="disk">Disk usage</option>
+            </select>
+            <button type="button" id="dashboard-direction" aria-controls="dashboard-rows" class="small">A–Z</button>
+          </div>
           <div class="dashboard-summary" role="group" aria-label="Installation summary">
             <span><strong data-dashboard-summary="active">—</strong> active</span>
             <span><strong data-dashboard-summary="attention">—</strong> paused or crashed</span>
           </div>
         </div>
+        <p id="dashboard-disk-help" hidden>Disk usage comes from the last complete Projects scan in <button type="button" id="dashboard-storage">Storage &amp; archives</button> under Storage details.</p>
         <p id="dashboard-matches" role="status"></p>
         <p id="dashboard-error" role="alert" hidden></p>
         <div class="dashboard-table">
           <table role="table" aria-label="Project activity">
             <thead role="rowgroup"><tr role="row">
-              <th scope="col" title="Projects across the installation">Projects <span data-total="total_projects">—</span></th>
-              <th scope="col" title="Agents across all projects">Agents <span data-total="total_agents">—</span></th>
-              <th scope="col" title="Working agents across all projects">Working <span data-total="total_working">—</span></th>
-              <th scope="col" title="Idle agents across all projects">Idle <span data-total="total_idle">—</span></th>
-              <th scope="col" title="Paused agents across all projects">Paused <span data-total="total_paused">—</span></th>
-              <th scope="col" title="Crashed agents across all projects">Crashed <span data-total="total_crashed">—</span></th><th scope="col" title="Unread messages across all projects">Unread <span data-total="total_unread">—</span></th><th scope="col">Next step</th>
+              <th scope="col" title="Projects across the installation"><button type="button" data-project-sort="name"><span>Projects</span> <span data-total="total_projects">—</span></button></th>
+              <th scope="col" title="Agents across all projects"><button type="button" data-project-sort="agents"><span>Agents</span> <span data-total="total_agents">—</span></button></th>
+              <th scope="col" title="Working agents across all projects"><button type="button" data-project-sort="working"><span>Working</span> <span data-total="total_working">—</span></button></th>
+              <th scope="col" title="Idle agents across all projects"><button type="button" data-project-sort="idle"><span>Idle</span> <span data-total="total_idle">—</span></button></th>
+              <th scope="col" title="Paused agents across all projects"><button type="button" data-project-sort="paused"><span>Paused</span> <span data-total="total_paused">—</span></button></th>
+              <th scope="col" title="Crashed agents across all projects"><button type="button" data-project-sort="crashed"><span>Crashed</span> <span data-total="total_crashed">—</span></button></th>
+              <th scope="col" title="Unread messages across all projects"><button type="button" data-project-sort="unread"><span>Unread</span> <span data-total="total_unread">—</span></button></th>
+              <th scope="col">Next step</th>
             </tr></thead>
             <tbody id="dashboard-rows" role="rowgroup"></tbody>
           </table>
@@ -139,13 +169,40 @@
               </div>
             </div>
             <div id="agent-panel-body">
-            <div class="agent-toolbar"><label class="search-field"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/></svg><input type="search" id="agent-search" aria-label="Search agents" placeholder="Search agents"></label><div class="compact-agent-view"><label for="compact-agent-view">Agent view</label><select id="compact-agent-view"></select></div>
-              <div class="state-shortcuts">
-                <div class="filter-actions" role="group" aria-label="Agent views"></div>
-                <details id="agent-states">
-                  <summary>By state</summary>
-                  <div class="filter-actions" role="group" aria-label="Agent states"></div>
-                </details>
+            <div class="agent-toolbar"><label class="search-field"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/></svg><input type="search" id="agent-search" aria-label="Search agents" placeholder="Search agents"></label>
+              <div class="agent-view-tools">
+                <div class="compact-agent-view"><label for="compact-agent-view">Agent view</label><select id="compact-agent-view"></select></div>
+                <div class="state-shortcuts">
+                  <div class="filter-actions" role="group" aria-label="Agent views"></div>
+                  <details id="agent-states">
+                    <summary>By state</summary>
+                    <div class="filter-actions" role="group" aria-label="Agent states"></div>
+                  </details>
+                </div>
+                <div class="agent-sort">
+                  <label for="agent-sort">Sort by</label>
+                  <select id="agent-sort" aria-controls="agents">
+                    <option value="id">Agent ID</option>
+                    <option value="name" data-kind="text">Name</option>
+                    <option value="group" data-kind="text">Group</option>
+                    <option value="state" data-kind="text">State</option>
+                    <option value="provider" data-kind="text">Provider</option>
+                    <option value="model" data-kind="text">Model</option>
+                    <option value="launched_by">Launched by</option>
+                    <option value="turns">Turns</option>
+                    <option value="tokens">Tokens used</option>
+                    <optgroup label="Dates">
+                      <option value="launched" data-kind="date">Launch date</option>
+                      <option value="last_turn" data-kind="date">Last turn</option>
+                      <option value="last_paused" data-kind="date">Last paused</option>
+                      <option value="last_resumed" data-kind="date">Last resumed</option>
+                      <option value="last_closed" data-kind="date">Last closed</option>
+                      <option value="last_reopened" data-kind="date">Last reopened</option>
+                    </optgroup>
+                  </select>
+                  <button type="button" id="agent-direction" aria-controls="agents">Highest first</button>
+                  <label class="agent-compare"><input type="checkbox" id="agent-compare" aria-controls="agents">Compare across groups</label>
+                </div>
               </div>
               <details class="agent-filters" id="agent-filters"><summary>Filters</summary><p class="query-help">Match all = AND, match any = OR. Exclude = NOT. Add groups to combine them. Values are literal, including spaces and commas; Text matches one phrase in agent metadata, not conversations or files.</p><div class="filter-builder" id="agent-filter-builder"></div><datalist id="filter-options-provider"><option value="claude"></option><option value="codex"></option></datalist><datalist id="filter-options-state"><option value="working"></option><option value="idle"></option><option value="paused"></option><option value="crashed"></option><option value="done"></option><option value="closed"></option><option value="replaced"></option></datalist><datalist id="filter-options-pause_reason"><option value="manual"></option><option value="limit"></option><option value="restart"></option></datalist><p class="query-help" id="agent-filter-draft-status" role="status"></p><p class="inline-error" id="agent-filter-draft-error" role="alert" hidden></p><pre class="filter-preview" id="agent-filter-preview" aria-label="Filter query preview" hidden></pre><div class="filter-editor-actions"><button type="button" class="small primary" id="apply-agent-filter">Apply filters</button><button type="button" class="small" id="cancel-agent-filter">Reset editor</button></div><p class="query-help">The search box also supports uppercase <code>NOT</code>, <code>AND</code>, <code>OR</code> in that precedence; spaces mean AND and parentheses group conditions. The selected agent view also applies to this search. Pause reasons: <code>manual</code>, <code>limit</code>, <code>restart</code>; a positive reason implies paused.</p></details>
               <p class="inline-error" id="agent-query-error" role="alert" hidden></p>

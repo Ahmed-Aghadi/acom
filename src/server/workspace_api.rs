@@ -736,13 +736,17 @@ fn route_inner(ws: &Arc<Workspace>, method: &str, p: &[&str], q: &Query, b: &Val
             )?))
         }
         ("GET", ["dashboard"]) => {
-            allowed_query(q, "search cursor since limit max_bytes")?;
+            allowed_query(q, "search sort direction cursor since limit max_bytes")?;
             Ok(J(ws.dashboard(
                 &q.get("search").unwrap_or_default(),
+                q.get("sort").as_deref().unwrap_or("name"),
+                q.get("direction").as_deref(),
                 q.get("cursor").as_deref(),
                 q.get("since").as_deref(),
-                q.int("limit")?.unwrap_or(50),
-                q.int("max_bytes")?.unwrap_or(16000),
+                (
+                    q.int("limit")?.unwrap_or(50),
+                    q.int("max_bytes")?.unwrap_or(16000),
+                ),
             )?))
         }
         ("GET", ["overview"]) => Ok(J(overview(ws, q)?)),
@@ -1260,6 +1264,248 @@ mod tests {
     }
 
     #[test]
+    fn dashboard_orders_all_matches_and_binds_cursors_to_the_order() {
+        let f = Fixture::new();
+        let get = |query: &str| f.request("GET", "/dashboard", query, json!({}));
+        let [one, two] = f.ids.as_slice() else {
+            unreachable!()
+        };
+        let second = f.ws.lookup(two).unwrap();
+        f.ws.lookup(one)
+            .unwrap()
+            .lock()
+            .db
+            .execute_batch(
+                "UPDATE agents SET launched_at=20; UPDATE messages SET at=30;
+             INSERT INTO activity(project,at,actor,what) VALUES(1,40,'user','Earlier');",
+            )
+            .unwrap();
+        f.ws.global
+            .lock()
+            .db
+            .execute(
+                "UPDATE workspace_projects SET created_at=CASE id WHEN ?1 THEN 100 ELSE 50 END,
+             imported_at=CASE id WHEN ?1 THEN NULL ELSE 200 END",
+                [one],
+            )
+            .unwrap();
+        second.lock().db.execute_batch(
+            "UPDATE agents SET state='idle',launched_at=120;
+             UPDATE agents SET state='paused';
+             UPDATE agents SET state='working';
+             UPDATE agents SET state='closed';
+             UPDATE agents SET state='idle';
+             INSERT INTO agents(id,project,name,task,harness,model,effort,state,launched_by,launched_at)
+                VALUES(2,1,'Extra','','codex','gpt-6-sol','medium','working',0,90);
+             INSERT INTO messages VALUES(2,1,1,'Second',150);
+             INSERT INTO activity(project,at,actor,what) VALUES(1,4000000000,'user','Recent');",
+        ).unwrap();
+        for (sort, value) in [
+            ("created", 100),
+            ("added", 200),
+            ("last_message", 150),
+            ("last_activity", 4000000000_i64),
+            ("launched", 120),
+            ("agents", 2),
+            ("idle", 1),
+            ("working", 1),
+            ("unread", 2),
+        ] {
+            let query = format!("search=WORKSPACE-api-test&sort={sort}&limit=1");
+            let first = get(&query).unwrap();
+            let (higher, lower) = if sort == "created" {
+                (one, two)
+            } else {
+                (two, one)
+            };
+            assert_eq!(first["items"][0]["id"], *higher, "{sort}");
+            assert_eq!(first["items"][0][sort], value, "{sort}");
+            assert_eq!(first["total"], 2);
+            assert_eq!(first["total_agents"], 3);
+            assert_eq!(first["total_unread"], 3);
+            let next = format!("{query}&cursor={}", first["next_cursor"].as_str().unwrap());
+            assert_eq!(get(&next).unwrap()["items"][0]["id"], *lower);
+            assert_eq!(
+                get(&format!("{query}&direction=asc")).unwrap()["items"][0]["id"],
+                *lower
+            );
+            assert_eq!(get(&format!("{next}&direction=asc")).unwrap_err().0, 409);
+        }
+        for sort in [
+            "last_paused",
+            "last_resumed",
+            "last_closed",
+            "last_reopened",
+        ] {
+            for direction in ["asc", "desc"] {
+                let query = format!("sort={sort}&direction={direction}");
+                let page = get(&query).unwrap();
+                assert_eq!(page["items"][0]["id"], *two, "{sort}");
+                assert!(page["items"][0][sort].is_number());
+                assert_eq!(page["items"][1].get(sort), Some(&Value::Null));
+                let poll = format!("{query}&since={}", page["revision"].as_str().unwrap());
+                assert_eq!(get(&poll).unwrap()["unchanged"], true);
+            }
+        }
+        for query in ["sort=crashed&direction=desc", "sort=paused&direction=asc"] {
+            assert_eq!(get(query).unwrap()["items"][0]["id"], *one.min(two));
+        }
+        assert_eq!(get("direction=desc").unwrap()["items"][0]["id"], *two);
+        let page = get("sort=unread&limit=1").unwrap();
+        let cursor = page["next_cursor"].as_str().unwrap();
+        assert_eq!(
+            get(&format!("sort=agents&cursor={cursor}")).unwrap_err().0,
+            409
+        );
+        second
+            .lock()
+            .db
+            .execute("INSERT INTO user_reads VALUES(1,2)", [])
+            .unwrap();
+        assert_eq!(
+            get(&format!("sort=unread&cursor={cursor}")).unwrap_err().0,
+            409
+        );
+        let poll = format!(
+            "sort=unread&limit=1&since={}",
+            page["revision"].as_str().unwrap()
+        );
+        assert_eq!(get(&poll).unwrap()["items"][0]["id"], *one);
+    }
+
+    #[test]
+    fn dashboard_reads_history_only_for_matching_lifecycle_sorts() {
+        let f = Fixture::new();
+        let one = f.ws.lookup(&f.ids[0]).unwrap();
+        let two = f.ws.lookup(&f.ids[1]).unwrap();
+        for engine in [&one, &two] {
+            engine
+                .lock()
+                .db
+                .execute_batch(
+                    "INSERT INTO events(project,agent,at,actor,kind,details)
+                 VALUES(1,1,100,'acom','agent.state','{\"from\":\"crashed\",\"to\":\"working\"}')",
+                )
+                .unwrap();
+        }
+        let get = |q: &str| f.request("GET", "/dashboard", q, json!({})).unwrap();
+        for query in [
+            "",
+            "sort=agents",
+            "sort=last_message",
+            "sort=launched",
+            "sort=disk",
+        ] {
+            get(query);
+        }
+        assert_eq!(one.lifecycle_steps(), 0);
+        assert_eq!(two.lifecycle_steps(), 0);
+        let page = get("sort=last_resumed&search=one");
+        assert_eq!(page["items"][0]["last_resumed"], 100);
+        assert!(one.lifecycle_steps() > 0);
+        assert_eq!(two.lifecycle_steps(), 0);
+        let poll = format!(
+            "sort=last_resumed&search=one&since={}",
+            page["revision"].as_str().unwrap()
+        );
+        assert_eq!(get(&poll)["unchanged"], true);
+        get("sort=last_closed&search=one");
+        assert_eq!(one.lifecycle_steps(), 0);
+    }
+
+    #[test]
+    fn dashboard_warm_polls_seek_latest_activity_and_message_without_scans() {
+        use rusqlite::StatementStatus;
+        let f = Fixture::new();
+        let engine = f.ws.lookup(&f.ids[0]).unwrap();
+        engine.lock().db.execute_batch(
+            "WITH RECURSIVE n(i) AS (SELECT 2 UNION ALL SELECT i+1 FROM n WHERE i<2000)
+             INSERT INTO messages SELECT i,1,1,'Example',i FROM n;
+             INSERT INTO activity(project,at,actor,what) SELECT 1,at+1,'user','Example' FROM messages ORDER BY id;",
+        ).unwrap();
+        let get = |query: &str| f.request("GET", "/dashboard", query, json!({})).unwrap();
+        for (sort, date) in [("last_message", 2000), ("last_activity", 2001)] {
+            let query = format!("sort={sort}&search=one");
+            let page = get(&query);
+            assert_eq!(page["items"][0][sort], date);
+            let poll = format!("{query}&since={}", page["revision"].as_str().unwrap());
+            for _ in 0..5 {
+                assert_eq!(get(&poll)["unchanged"], true);
+            }
+        }
+        let st = engine.lock();
+        let stats = st.db.prepare_cached(App::DASHBOARD_REVISIONS).unwrap();
+        assert!(stats.get_status(StatementStatus::Run) >= 10);
+        assert_eq!(stats.get_status(StatementStatus::FullscanStep), 0);
+    }
+
+    #[test]
+    fn dashboard_disk_order_reuses_only_completed_project_rankings() {
+        let f = Fixture::new();
+        let dashboard = |query: &str| f.request("GET", "/dashboard", query, json!({})).unwrap();
+        let scan = |query: &str| {
+            f.request("GET", "/storage/details", query, json!({}))
+                .unwrap()
+        };
+        let unknown = dashboard("sort=disk");
+        assert!(
+            unknown["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|p| p.get("disk") == Some(&Value::Null))
+        );
+        let path = f.ws.lookup(&f.ids[1]).unwrap().home.join("example");
+        std::fs::write(&path, vec![0; 256 * 1024]).unwrap();
+        let report = scan("view=projects&limit=1");
+        assert_eq!(report["complete"], true);
+        assert_eq!(report["has_more"], true);
+        let first = dashboard(&format!(
+            "sort=disk&since={}",
+            unknown["revision"].as_str().unwrap()
+        ));
+        assert_eq!(first["items"][0]["id"], f.ids[1]);
+        assert_eq!(first["items"][0]["disk"], report["items"][0]["bytes"]);
+        assert_eq!(first["items"][0]["disk_as_of"], report["as_of"]);
+        assert!(first["items"][1]["disk"].is_number());
+        std::fs::remove_file(&path).unwrap();
+        let poll = format!("sort=disk&since={}", first["revision"].as_str().unwrap());
+        scan("view=agents");
+        assert_eq!(dashboard(&poll)["unchanged"], true);
+        let directory = &f.ws.lookup(&f.ids[0]).unwrap().home;
+        let missing = f.root.join("unavailable");
+        std::fs::rename(directory, &missing).unwrap();
+        let partial = scan("view=projects");
+        std::fs::rename(missing, directory).unwrap();
+        assert_eq!(partial["complete"], false);
+        assert_eq!(dashboard(&poll)["unchanged"], true);
+        let update = scan(&format!("view=projects&project={}", f.ids[1]));
+        scan(&format!(
+            "view=projects&offset=1&version={}",
+            report["version"].as_str().unwrap()
+        ));
+        let page = dashboard(&poll);
+        let by_id = |id: &str| {
+            page["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|p| p["id"] == id)
+                .unwrap()
+        };
+        assert_eq!(by_id(&f.ids[1])["disk"], update["items"][0]["bytes"]);
+        assert_eq!(by_id(&f.ids[0])["disk"], first["items"][1]["disk"]);
+        let path = f.root.join("later");
+        std::fs::create_dir(&path).unwrap();
+        let added = f.ws.add(path.to_str().unwrap(), "user").unwrap();
+        for direction in ["asc", "desc"] {
+            let page = dashboard(&format!("sort=disk&direction={direction}"));
+            assert_eq!(page["items"][2]["id"], added["id"]);
+            assert!(page["items"][2]["disk"].is_null());
+        }
+    }
+
+    #[test]
     fn dashboard_validates_cursors_filters_and_byte_budget() {
         let f = Fixture::new();
         let get = |query: &str| f.request("GET", "/dashboard", query, json!({}));
@@ -1269,6 +1515,11 @@ mod tests {
             "max_bytes=511",
             "search=%ZZ",
             "search=a&search=b",
+            "sort=other",
+            "sort=",
+            "sort=idle&sort=paused",
+            "direction=",
+            "direction=descending",
             "since=bad",
             "cursor=bad",
         ] {

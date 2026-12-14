@@ -129,6 +129,49 @@
       const input = exact || (field == null ? $('[data-filter-op]',root) : fields.find(input => input.value === field));
       (input || $('#cancel-agent-filter')).focus({preventScroll:true});
     }
+    const agentSort = $('#agent-sort'), agentDirection = $('#agent-direction'), agentCompare = $('#agent-compare');
+    function agentOrderQuery() {
+      // The default keeps ordinary newest-ID paging, also used by the shared directory.
+      return state.agentSort === 'id' && state.agentDirection === 'desc' ? null : {sort:state.agentSort, direction:state.agentDirection};
+    }
+    function showAgentOrder() {
+      agentSort.value = state.agentSort;
+      agentCompare.checked = state.agentCompare;
+      const kind = agentSort.selectedOptions[0].dataset.kind;
+      const labels = kind === 'text' ? ['A–Z','Z–A'] : kind === 'date' ? ['Oldest first','Newest first'] : ['Lowest first','Highest first'];
+      const index = state.agentDirection === 'asc' ? 0 : 1;
+      setText(agentDirection, labels[index]);
+      agentDirection.dataset.direction = state.agentDirection;
+      agentDirection.title = 'Switch to ' + labels[1-index];
+    }
+    function restoreAgentOrder() {
+      let saved;
+      try { saved = JSON.parse(stored('acom:agent-sort')); } catch (_) {}
+      const valid = [...agentSort.options].some(option => option.value === saved?.sort) && ['asc','desc'].includes(saved.direction);
+      state.agentSort = valid ? saved.sort : 'id';
+      state.agentDirection = valid ? saved.direction : 'desc';
+      state.agentCompare = valid && saved.compare === true;
+      showAgentOrder();
+    }
+    function changeAgentOrder(sort, direction) {
+      const changed = sort !== state.agentSort || direction !== state.agentDirection;
+      state.agentSort = sort; state.agentDirection = direction; state.agentCompare = agentCompare.checked;
+      showAgentOrder();
+      if (!storeValue('acom:agent-sort', JSON.stringify({sort,direction,compare:state.agentCompare}))) {
+        toast('Agent sorting applies to this tab, but browser storage is unavailable.', true);
+      }
+      if (allAgentPages) stopLoadingAgents();
+      if (!changed) { renderAgents(); return; }
+      clearContent($('#agents'));
+      delete state.pages.agentBrowser; state.agentBrowser = [];
+      clearTimeout(agentSearchTimer); agentSearchTimer = null;
+      refreshAgentBrowser();
+    }
+    restoreAgentOrder();
+    agentSort.addEventListener('change', () => changeAgentOrder(agentSort.value, agentSort.selectedOptions[0].dataset.kind === 'text' ? 'asc' : 'desc'));
+    agentDirection.addEventListener('click', () => changeAgentOrder(state.agentSort, state.agentDirection === 'asc' ? 'desc' : 'asc'));
+    agentCompare.addEventListener('change', () => changeAgentOrder(state.agentSort, state.agentDirection));
+
     function stopLoadingAgents() {
       allAgentPages = null;
       setText($('#agent-load-progress'),'');
@@ -239,13 +282,14 @@
       if (!ready) { setHTML(root, emptyState('agents', page?.error ? 'Agents unavailable' : 'Loading agents…', page?.error || '')); return; }
       if (!page.project_total) { setHTML(root, emptyState('agents', 'No agents yet', state.project ? 'Launch your first agent with a task. Its progress and status will appear here.' : 'Add a project folder, then launch an agent to start working.')); return; }
       if (!agents.length) { setHTML(root, emptyState('search', 'No agents match', 'Try a different query or clear filters.')); return; }
-      const groups = new Map();
+      const groups = new Map(), entries = [];
+      const addRow = agent => entries.push([`agent:${localKey(agent.id)}`,agentRow(agent)]);
       for (const agent of agents) {
+        if (state.agentCompare) { addRow(agent); continue; }
         const group = agent.group || '';
         if (!groups.has(group)) groups.set(group, []);
         groups.get(group).push(agent);
       }
-      const entries = [];
       for (const [group, members] of groups) {
         const open = !foldedGroups.has(group);
         const count = fmt(members.length);
@@ -254,17 +298,18 @@
           `<button type="button" class="group-title" data-agent-group="${esc(group)}" aria-expanded="${open}">
             ${svgIcon('chevron')}<span>${esc(name)}</span><span class="group-count" title="Loaded agents in this group">${count}</span>
           </button>`]);
-        if (open) for (const agent of members) entries.push([`agent:${localKey(agent.id)}`,agentRow(agent)]);
+        if (open) members.forEach(addRow);
       }
       keepReading(root,()=>syncViews(root,entries));
       updateWaitTimers();
     }
     async function refreshAgentBrowser() {
-      if (allAgentPages && allAgentPages.page.scope !== collectionPath('agentBrowser')) stopLoadingAgents();
+      const scope = collectionPath('agentBrowser');
+      if (allAgentPages && allAgentPages.page.scope !== scope) stopLoadingAgents();
       renderAgents();
       try { if (!await agentQuery()) { renderAgents(); updatePaging(); return; } }
       catch (error) { toast(error.message, true); return; }
-      const scope = collectionPath('agentBrowser');
+      if (scope !== collectionPath('agentBrowser')) return;
       if (state.pages.agentBrowser?.scope !== scope) { state.pages.agentBrowser = {scope,items:[],loaded:0}; state.agentBrowser = []; }
       renderAgents(); updatePaging();
       try { await loadCollection('agentBrowser'); }
@@ -376,9 +421,12 @@
       const waitReason = !starting && a.wake_reason ? `<div class="meta wait-reason">${esc(a.wake_reason)}</div>` : '';
       const problem = a.has_problem || problemText ? `<div data-part="problem" class="problem">${a.state === 'replaced' ? 'Previous crash' : unavailable ? 'Model unavailable' : a.pause_reason === 'limit' ? 'Usage limit' : a.state === 'crashed' ? 'Crashed' : 'Problem'}: ${esc(problemText || 'See Details')}</div>` : '';
       const recovery = !starting && a.pause_reason === 'limit' ? `<div class="meta wait-reason">${state.startupHold?.project_held ? 'Startup hold is active in this project.' : state.settings?.auto_resume ? 'Auto-resume is on: waiting for confirmed usage and an active slot.' : 'Auto-resume is off: resume manually when ready.'}</div>` : '';
+      const group = state.agentCompare ? `<div data-part="group" class="meta">${a.group ? 'Group · ' + esc(a.group) : 'No group'}</div>` : '';
+      const date = state.agentSort.startsWith('last_') ? `<div data-part="date" class="meta">${esc(agentSort.selectedOptions[0].text)} · ${esc(when(a[state.agentSort]))}</div>` : '';
+      const showLaunch = state.agentSort === 'launched' || state.agentSort === 'launched_by';
       return `<div class="agent" data-agent="${a.id}">
-        <div data-part="identity"><div class="agent-name"><span>${esc(a.name)}</span><span class="pill ${starting && a.state === 'done' ? 'waiting' : esc(a.state)}">${starting && a.state === 'done' ? 'queued' : esc(agentStateLabel(a))}</span>${queued}</div><div class="meta"><span class="agent-id">#${a.id}</span> · ${esc(a.harness)} / ${esc(a.model)} / ${esc(a.effort)}</div></div>
-        <div data-part="body">${taskMarkup}<div data-part="notices">${stopping}${waiting}${diagnostics}${replacement}${problem}${recovery}${waitReason}</div><div class="agent-usage" data-part="usage"><div data-part="context" class="meta">context ${tokenCount(a.context)} · ${fmt(a.turns)} ${a.turns===1?'turn':'turns'}</div>${agentTokenSummary(a)}</div><div data-part="launch" class="meta">launched by ${who(a.launched_by)} at ${when(a.launched_at)}</div></div>
+        <div data-part="identity"><div class="agent-name"><span>${esc(a.name)}</span><span class="pill ${starting && a.state === 'done' ? 'waiting' : esc(a.state)}">${starting && a.state === 'done' ? 'queued' : esc(agentStateLabel(a))}</span>${queued}</div><div class="meta"><span class="agent-id">#${a.id}</span> · ${esc(a.harness)} / ${esc(a.model)} / ${esc(a.effort)}</div>${group}${date}</div>
+        <div data-part="body">${taskMarkup}<div data-part="notices">${stopping}${waiting}${diagnostics}${replacement}${problem}${recovery}${waitReason}</div><div class="agent-usage" data-part="usage"><div data-part="context" class="meta">context ${tokenCount(a.context)} · ${fmt(a.turns)} ${a.turns===1?'turn':'turns'}</div>${agentTokenSummary(a)}</div><div data-part="launch" class="meta${showLaunch?' sort-value':''}">launched by ${who(a.launched_by)} at ${when(a.launched_at)}</div></div>
         <div data-part="buttons" class="agent-buttons"><button class="small" data-action="details" data-id="${a.id}">Details</button>${buttons}${hold}${close}</div>
       </div>`;
     }

@@ -94,7 +94,7 @@ node --test tests/storage.cjs tests/http-boundaries.cjs tests/process-cleanup.cj
 node --test tests/failure-reporting.cjs
 node --test tests/token-usage.cjs tests/live-scope.cjs
 node --test tests/cli-context.cjs tests/controls.cjs tests/owner-cli.cjs tests/owner-watch.cjs
-node --test tests/search.cjs
+node --test tests/search.cjs tests/agent-sort.cjs
 node --test tests/licenses.cjs
 node --test tests/docs.cjs
 cargo audit
@@ -127,7 +127,7 @@ node --test tests/backup-history.cjs tests/issues-ui.cjs
 ACOM_BROWSER_TEST=1 node --test tests/backup-revisions.cjs tests/storage.cjs
 ACOM_BROWSER_TEST=1 node --test tests/controls.cjs tests/subscriptions.cjs
 ACOM_BROWSER_TEST=1 node --test tests/server.cjs
-ACOM_BROWSER_TEST=1 node --test tests/search.cjs
+ACOM_BROWSER_TEST=1 node --test tests/search.cjs tests/agent-sort.cjs
 ```
 
 The [browser launcher](../tests/browser.cjs) defaults to Chromium. Set `ACOM_UI_BROWSER=webkit` for the UI suites and the optional browser paths on a disposable server. The chart drag simulation uses the Chromium DevTools Protocol. Both engines run touch and keyboard checks.
@@ -135,7 +135,7 @@ The [browser launcher](../tests/browser.cjs) defaults to Chromium. Set `ACOM_UI_
 ```sh
 npx playwright install webkit
 ACOM_UI_BROWSER=webkit node --test tests/ui.cjs tests/dashboard.cjs tests/charts.cjs tests/project-data.cjs tests/permission-options.cjs tests/backup-history.cjs tests/issues-ui.cjs
-ACOM_UI_BROWSER=webkit ACOM_BROWSER_TEST=1 node --test tests/server.cjs tests/backup-revisions.cjs tests/controls.cjs tests/storage.cjs tests/search.cjs tests/subscriptions.cjs
+ACOM_UI_BROWSER=webkit ACOM_BROWSER_TEST=1 node --test tests/server.cjs tests/backup-revisions.cjs tests/controls.cjs tests/storage.cjs tests/search.cjs tests/agent-sort.cjs tests/subscriptions.cjs
 ```
 
 For the real-server browser dashboard, project setup, settings and filter flows:

@@ -14,6 +14,7 @@ use crate::paging::fingerprint;
 pub use crate::paging::{PageQuery, bounded_record};
 mod accounts;
 mod agent_query;
+mod agent_sort;
 mod controls;
 pub(crate) mod cost;
 mod launch;
@@ -179,6 +180,9 @@ pub struct AgentFilter<'a> {
     pub provider: Option<&'a str>,
     pub model: Option<&'a str>,
     pub effort: Option<&'a str>,
+    pub sort: Option<&'a str>,
+    pub direction: Option<&'a str>,
+    pub cursor: Option<&'a str>,
 }
 
 impl Default for AgentFilter<'_> {
@@ -192,6 +196,9 @@ impl Default for AgentFilter<'_> {
             provider: None,
             model: None,
             effort: None,
+            sort: None,
+            direction: None,
+            cursor: None,
         }
     }
 }
@@ -834,6 +841,8 @@ pub struct St {
 struct DashboardCache {
     agents: Option<(i64, Value)>,
     unread: Option<(i64, i64)>,
+    lifecycle: agent_sort::LifecycleCache,
+    agent_order: Option<(String, Vec<i64>)>,
 }
 
 pub struct App {

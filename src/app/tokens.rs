@@ -393,6 +393,20 @@ const EMPTY: Counts = Counts {
     total: None,
 };
 
+fn parse_ledger(saved: &str) -> R<Ledger> {
+    serde_json::from_str(saved)
+        .map_err(|error| Fail(500, format!("invalid token accounting: {error}")))
+}
+
+pub(super) fn displayed_total(saved: &str, harness: &str) -> R<Option<u64>> {
+    let ledger = parse_ledger(saved)?;
+    Ok(ledger
+        .last_total
+        .as_ref()
+        .map(|v| v.tokens)
+        .or_else(|| ledger.counts(harness).total))
+}
+
 fn load(st: &St, id: i64) -> R<(Ledger, String)> {
     let (harness, session): (String, Option<String>) = st.db.query_row(
         "SELECT harness,session_id FROM agents WHERE id=?1",
@@ -408,8 +422,7 @@ fn load(st: &St, id: i64) -> R<(Ledger, String)> {
         )
         .optional()?;
     let ledger: Ledger = if let Some(saved) = saved {
-        serde_json::from_str(&saved)
-            .map_err(|error| Fail(500, format!("invalid token accounting: {error}")))?
+        parse_ledger(&saved)?
     } else {
         Ledger {
             session,

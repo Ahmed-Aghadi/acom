@@ -234,5 +234,5 @@
         }
         displayed = report;
       }
-      return {select, render, invalidate};
+      return {select, render, invalidate, sizeOf};
     })();

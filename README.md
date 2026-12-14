@@ -25,10 +25,10 @@ acom serve
 
 Open <http://127.0.0.1:7400/>. Use `acom serve --port 7401` for another port.
 
-1. **Add a project.** The home page lists all projects. Choose **Add project** and select the folder where agents should work.
+1. **Add a project.** The home page lists all projects. Sort by name, counts, dates or disk usage from your latest scan. Choose **Add project** and select the folder where agents should work.
 2. **Review Settings.** New projects use read-only **Default**. Choose **Custom** or **Save as new config** to edit settings. **Apply configuration** applies a selection. Saving an edited shared configuration affects every project using it.
 3. **Launch an agent.** Choose an installed provider, a model your account can use, an effort level and a task. Catalog entries are not account-access checks.
-4. **Follow the work.** Overview shows active agents and agents needing attention out of all project agents, held locks out of all project locks, and your unread message count. The agent list shows state, status and usage. Select a group heading to fold it. **Row details** shows longer previews, launch times and action labels. Load all matching agents or collapse the entire list to reach the lock panels. **Details** separates their overview, activity, usage, coordination and configuration.
+4. **Follow the work.** Overview shows active agents and agents needing attention out of all project agents, held locks out of all project locks, and your unread message count. The agent list shows state, status and usage. Use **Sort by** and the direction button to find recent launches, closes or resumes. Choose **Compare across groups** for one ordered list. Select a group heading to fold it. **Row details** shows longer previews, launch times and action labels. Load all matching agents or collapse the entire list to reach the lock panels. **Details** separates their overview, activity, usage, coordination and configuration.
 
 Agents receive their identity, task, limits and the built-in [agent guide](src/guide.md). One server manages all your projects, each with its own agents, threads, locks and settings.
 

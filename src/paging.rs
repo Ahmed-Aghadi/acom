@@ -91,7 +91,6 @@ impl PageQuery {
         revision: &str,
         extra: &Value,
     ) -> R<Value> {
-        let count = candidates.len();
         let envelope = |items: &[Value], more: bool| {
             let last = items.last().and_then(|v| v["id"].as_i64());
             let mut value = json!({"items":items,"has_more":more,"next_before":if self.ascending(){None}else{last},"next_after":if self.ascending(){last}else{None},"through":through,"revision":revision,"total":total});
@@ -100,6 +99,15 @@ impl PageQuery {
             }
             value
         };
+        self.finish_items(candidates, envelope)
+    }
+
+    pub(crate) fn finish_items(
+        &self,
+        candidates: Vec<Value>,
+        envelope: impl Fn(&[Value], bool) -> Value,
+    ) -> R<Value> {
+        let count = candidates.len();
         let mut items = Vec::new();
         for mut item in candidates.into_iter().take(self.limit as usize) {
             if item["truncated"] == true {

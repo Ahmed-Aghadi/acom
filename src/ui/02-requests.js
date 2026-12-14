@@ -62,7 +62,7 @@
     }
     function collectionPath(key, project = state.selectedProject) {
       if (key==='installationLocks') return '/dashboard/global-locks';
-      const path=key==='agentBrowser' ? query('/agents',{category:state.agentFilter,search:state.agentSearch}) : key==='threads' ? query('/threads',{sort:state.threadSort,category:state.threadFilter,...state.threadListFilter}) : `/${key}`;
+      const path=key==='agentBrowser' ? query('/agents',{category:state.agentFilter,search:state.agentSearch,...agentOrderQuery()}) : key==='threads' ? query('/threads',{sort:state.threadSort,category:state.threadFilter,...state.threadListFilter}) : `/${key}`;
       return ['agents','agentBrowser','threads','locks','global-locks','activity'].includes(key)&&project ? projectPath(path,project) : path;
     }
     const threadListCache = new Map();
@@ -92,8 +92,8 @@
       clearContent($('#thread-list'));
     }
     async function loadCollection(key, more = false, batch = null) {
-      if (key === 'agentBrowser' && !await agentQuery()) return;
       const scope = collectionPath(key);
+      if (key === 'agentBrowser' && (!await agentQuery() || scope !== collectionPath(key))) return;
       const page = key === 'threads' ? threadListPage(scope) : (state.pages[key] ||= {scope, items:[], loaded:0});
       if (batch && (batch !== allAgentPages || page !== batch.page || !page.has_more || page.scope !== scope)) return;
       if (['agents','agentBrowser','threads','locks','global-locks','activity'].includes(key)&&!state.selectedProject) {
@@ -102,10 +102,10 @@
       }
       if (page.scope !== scope) { state.pages[key] = {scope, items:[], loaded:0}; return loadCollection(key, more); }
       const sourceRevision = state.revisions?.[key === 'agentBrowser' ? 'agents' : key];
-      const cursorPage=['threads','projects','configs'].includes(key);
+      const cursorPage=['threads','projects','configs'].includes(key) || (key === 'agentBrowser' && !!agentOrderQuery());
       if (!more && !page.revalidate && !page.error && !page.retrying && page.revision && sourceRevision!=null && sourceRevision === (['agents','agentBrowser'].includes(key)||cursorPage ? page.sourceRevision : page.revision)) return;
-      if (page.pending) { try { await page.pending; } catch (error) { if (error.status !== 409) throw error; } return more ? loadCollection(key, true, batch) : undefined; }
       const current = () => state.pages[key] === page && collectionPath(key) === scope && (!batch || batch === allAgentPages);
+      if (page.pending) { try { await page.pending; } catch (error) { if (current() && error.status !== 409) throw error; } return more && current() ? loadCollection(key, true, batch) : undefined; }
       page.pending = (async () => {
         if (key === 'activity' && page.revision && !more) {
           let after = page.next_after || 0, through = null, revision = null, incoming = [], next;

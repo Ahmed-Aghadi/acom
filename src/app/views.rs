@@ -1,5 +1,16 @@
 use super::*;
 
+const AGENT_TABLES: &[&str] = &[
+    "agents",
+    "agent_token_usage",
+    "context_observations",
+    "locks",
+    "agent_handoffs",
+    "agent_starts",
+    "agent_failures",
+    "events",
+];
+
 const OVERVIEW_COLLECTIONS: &[(&str, &[&str])] = &[
     (
         "projects",
@@ -17,19 +28,7 @@ const OVERVIEW_COLLECTIONS: &[(&str, &[&str])] = &[
     ("configs", &["configs", "projects"]),
     ("settings", &["configs", "projects"]),
     ("global_settings", &["global_settings"]),
-    (
-        "agents",
-        &[
-            "agents",
-            "agent_token_usage",
-            "context_observations",
-            "locks",
-            "agent_handoffs",
-            "agent_starts",
-            "agent_failures",
-            "events",
-        ],
-    ),
+    ("agents", AGENT_TABLES),
     (
         "threads",
         &[
@@ -207,21 +206,45 @@ impl App {
     /// Each workspace engine contains one project. Polls read revision counters;
     /// a message never forces a rescan of agents, or vice versa.
     pub(crate) fn dashboard_counts(&self) -> R<(Value, i64, bool)> {
-        self.dashboard_counts_locked(&self.lock())
+        self.dashboard_counts_for("agents")
     }
 
-    pub(crate) fn dashboard_counts_locked(&self, st: &St) -> R<(Value, i64, bool)> {
-        let (agents_version, unread_version): (i64, i64) = st.db.prepare_cached(
-            "SELECT (SELECT value FROM view_revisions WHERE name='agents'), sum(value)
-             FROM view_revisions WHERE name IN ('threads','messages','members','member_intervals','user_reads')",
-        )?.query_row([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    pub(crate) fn dashboard_counts_for(&self, sort: &str) -> R<(Value, i64, bool)> {
+        let history = matches!(
+            sort,
+            "last_paused" | "last_resumed" | "last_closed" | "last_reopened"
+        );
+        self.dashboard_counts_locked(&self.lock(), history)
+    }
+
+    // Read the newest message and activity by primary key. Aggregating either
+    // history here would scan every project on each poll.
+    pub(crate) const DASHBOARD_REVISIONS: &str =
+        "SELECT (SELECT value FROM view_revisions WHERE name='agents'), sum(value),
+         (SELECT CASE WHEN at>0 THEN at END FROM messages ORDER BY id DESC LIMIT 1),
+         (SELECT CASE WHEN at>0 THEN at END FROM activity ORDER BY id DESC LIMIT 1)
+         FROM view_revisions WHERE name IN ('threads','messages','members','member_intervals','user_reads')";
+
+    pub(crate) fn dashboard_counts_locked(&self, st: &St, history: bool) -> R<(Value, i64, bool)> {
+        let (agents_version, unread_version, last_message, last_activity) = st
+            .db
+            .prepare_cached(Self::DASHBOARD_REVISIONS)?
+            .query_row([], |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get::<_, Option<i64>>(2)?,
+                    r.get::<_, Option<i64>>(3)?,
+                ))
+            })?;
         let mut cache = self
             .dashboard_cache
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         if cache.agents.as_ref().map(|(version, _)| *version) != Some(agents_version) {
             let counts = rows(&st.db, &format!(
-                "SELECT count(*) agents, count(*) FILTER (WHERE state='working') working,
+                "SELECT count(*) agents, max(launched_at) FILTER (WHERE launched_at>0) launched,
+                 count(*) FILTER (WHERE state='working') working,
                  count(*) FILTER (WHERE state='idle') idle, count(*) FILTER (WHERE state='paused') paused,
                  count(*) FILTER (WHERE state='crashed') crashed,
                  count(*) FILTER (WHERE {PAUSE_ELIGIBLE}) pause_eligible,
@@ -238,11 +261,19 @@ impl App {
             )?;
             cache.unread = Some((unread_version, unread));
         }
-        Ok((
-            cache.agents.as_ref().unwrap().1.clone(),
-            cache.unread.unwrap().1,
-            st.starts_held,
-        ))
+        let mut counts = cache.agents.as_ref().unwrap().1.clone();
+        counts["last_message"] = json!(last_message);
+        counts["last_activity"] = json!(last_activity);
+        if history {
+            // First use walks the event history. Ordinary directory and
+            // overview polls need only the counters and newest row IDs.
+            let dates = cache.lifecycle.latest(st)?;
+            counts["last_paused"] = json!(dates.last_paused);
+            counts["last_resumed"] = json!(dates.last_resumed);
+            counts["last_closed"] = json!(dates.last_closed);
+            counts["last_reopened"] = json!(dates.last_reopened);
+        }
+        Ok((counts, cache.unread.unwrap().1, st.starts_held))
     }
 
     pub fn project_view(&self, id: i64) -> R<Value> {
@@ -398,6 +429,7 @@ impl App {
         q: PageQuery,
     ) -> R<Value> {
         let query = filters.normalized()?;
+        let order = agent_sort::Order::parse(filters, &q)?;
         let predicate = match filters.category {
             "all" => "1",
             "active" => "is_active",
@@ -420,24 +452,16 @@ impl App {
           (state='crashed' AND EXISTS(SELECT 1 FROM agent_failures f WHERE f.agent_id=id AND json_extract(f.details,'$.kind')='model_unavailable')) model_unavailable,launched_by,launched_at,
           pause_reason,paused_by,paused_at,done_req,turns,ended_at,wake_queued_at,wake_why wake_reason
           FROM ({}) WHERE {predicate}", Self::agent_source(st, &condition));
-        let mut page = self.select_page(
-            st,
-            &q,
-            &[
-                "agents",
-                "agent_token_usage",
-                "context_observations",
-                "locks",
-                "agent_handoffs",
-                "agent_starts",
-                "agent_failures",
-                "events",
-            ],
-            &Self::agent_scope(st, project, filters.category, &query),
-            &sql,
-            &args,
-            true,
-        )?;
+        let scope = Self::agent_scope(st, project, filters.category, &query);
+        let mut page = if let Some(order) = &order {
+            let revision = self.view_revision(st, AGENT_TABLES, &order.scope(&scope))?;
+            if let Some(unchanged) = q.snapshot(&revision)? {
+                return Ok(unchanged);
+            }
+            order.select(self, st, q.limit, revision, &sql, args)?
+        } else {
+            self.select_page(st, &q, AGENT_TABLES, &scope, &sql, &args, true)?
+        };
         for item in &mut page.items {
             tokens::attach(st, item)?;
             item["locks"] = json!(st.held_by(item["id"].as_i64().unwrap())?);
@@ -449,7 +473,11 @@ impl App {
         let counts = Self::agent_counts(st, project, &query)?;
         let project_total: i64 = st.db.query_row("SELECT count(*) FROM agents WHERE ?1 IS NULL OR project=?1", [project], |r| r.get(0))?;
         let event_cursor: i64 = st.db.query_row("SELECT coalesce(max(id),0) FROM events", [], |r| r.get(0))?;
-        page.finish_with(&q, &json!({"counts":counts,"project_total":project_total,"event_cursor":event_cursor}))
+        let extra = json!({"counts":counts,"project_total":project_total,"event_cursor":event_cursor});
+        match order {
+            Some(order) => order.finish(page, &q, extra),
+            None => page.finish_with(&q, &extra),
+        }
         })
     }
 
