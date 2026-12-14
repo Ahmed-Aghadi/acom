@@ -19,6 +19,26 @@ fn sample(store: &Store) -> Report<'_> {
 }
 
 #[test]
+fn persistent_issue_writer_uses_delete_extra() {
+    let file = path();
+    let store = Store::new(file.clone());
+    let journal = store.open(true).unwrap();
+    let mode: String = journal
+        .db
+        .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+        .unwrap();
+    let sync: i64 = journal
+        .db
+        .query_row("PRAGMA synchronous", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(mode, "delete");
+    assert_eq!(sync, 3);
+    drop(journal);
+    drop(store);
+    std::fs::remove_file(file).unwrap();
+}
+
+#[test]
 fn repeats_across_restarts_keep_their_history_and_reject_stale_actions() {
     let file = path();
     {

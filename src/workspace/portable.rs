@@ -254,6 +254,7 @@ impl Workspace {
                     [directory.join("acom.db").to_string_lossy()],
                 )?;
                 let committed = (|| -> R<Option<(String, String)>> {
+                    st.db.execute_batch("PRAGMA imported.synchronous=EXTRA")?;
                     let transaction = rusqlite::Transaction::new_unchecked(
                         &st.db,
                         rusqlite::TransactionBehavior::Immediate,

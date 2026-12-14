@@ -108,8 +108,8 @@ pub(super) fn initialize(db: &Connection, path: Option<&Path>) -> R<()> {
         }
     }
     db.execute_batch(
-        "PRAGMA main.journal_mode=DELETE; PRAGMA main.synchronous=FULL;
-                      PRAGMA global.journal_mode=DELETE; PRAGMA global.synchronous=FULL;",
+        "PRAGMA main.journal_mode=DELETE; PRAGMA main.synchronous=EXTRA;
+                      PRAGMA global.journal_mode=DELETE; PRAGMA global.synchronous=EXTRA;",
     )?;
     db.execute_batch(SCHEMA)?;
     db.execute_batch(globals::SCHEMA)?;
@@ -368,6 +368,32 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn core_and_attached_shared_store_use_delete_extra() {
+        let root = std::env::temp_dir().join(format!(
+            "acom-shared-durability-{}",
+            crate::harness::new_uuid()
+        ));
+        std::fs::create_dir(&root).unwrap();
+        let app = App::open(root.clone(), "http://127.0.0.1:0".into()).unwrap();
+        let st = app.lock();
+        for schema in ["main", "global"] {
+            let journal: String = st
+                .db
+                .query_row(&format!("PRAGMA {schema}.journal_mode"), [], |r| r.get(0))
+                .unwrap();
+            let sync: i64 = st
+                .db
+                .query_row(&format!("PRAGMA {schema}.synchronous"), [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(journal, "delete");
+            assert_eq!(sync, 3);
+        }
+        drop(st);
+        drop(app);
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn delayed_shared_lock_replay_keeps_events_visible_before_revocation() {

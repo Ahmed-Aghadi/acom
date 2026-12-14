@@ -251,6 +251,7 @@ impl Store {
         }
     }
     fn open(&self, persist: bool) -> R<Journal> {
+        let new_file = persist && !self.path.exists();
         let db = if persist {
             let db = Connection::open_with_flags(
                 &self.path,
@@ -266,13 +267,23 @@ impl Store {
         let (app_id,version,tables):(i64,i64,i64)=db.query_row(
             "SELECT application_id,user_version,(SELECT count(*) FROM sqlite_schema) FROM pragma_application_id,pragma_user_version",[],
             |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
-        if (app_id, version, tables) == (0, 0, 0) {
-            db.execute_batch(SCHEMA)?;
-        } else if app_id != 1094929737 || version != 1 {
+        let empty = (app_id, version, tables) == (0, 0, 0);
+        if !empty && (app_id != 1094929737 || version != 1) {
             return Err(Fail(
                 503,
                 "unrecognized operational issue database, existing file left unchanged".into(),
             ));
+        }
+        if persist {
+            db.execute_batch("PRAGMA journal_mode=DELETE; PRAGMA synchronous=EXTRA")?;
+        }
+        if empty {
+            db.execute_batch(SCHEMA)?;
+        }
+        if new_file {
+            std::fs::File::open(self.path.parent().unwrap_or(std::path::Path::new(".")))
+                .and_then(|parent| parent.sync_all())
+                .map_err(|e| Fail(500, e.to_string()))?;
         }
         let delayed = db
             .prepare("SELECT project FROM issues WHERE code=? AND resolved_at IS NULL")?

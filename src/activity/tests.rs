@@ -37,6 +37,23 @@ impl Drop for Fixture {
     }
 }
 #[test]
+fn activity_writer_uses_delete_extra() {
+    let f = Fixture::new();
+    f.write(CODEX, 1, "output");
+    let writer = f.capture.writers.lock().unwrap().get(&1).unwrap().clone();
+    let writer = writer.lock().unwrap();
+    let journal: String = writer
+        .db
+        .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+        .unwrap();
+    let sync: i64 = writer
+        .db
+        .query_row("PRAGMA synchronous", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(journal, "delete");
+    assert_eq!(sync, 3);
+}
+#[test]
 fn finish_retries_transient_failures_and_releases_writer_after_final_error() {
     let mut calls = 0;
     retry_flush(|| {

@@ -180,6 +180,7 @@ fn open_db(path: &Path, flags: OpenFlags) -> io::Result<Connection> {
 }
 
 fn db_at(path: &Path, writable: bool) -> io::Result<Connection> {
+    let new_file = writable && !path.exists();
     let flags = if writable {
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE
     } else {
@@ -187,7 +188,7 @@ fn db_at(path: &Path, writable: bool) -> io::Result<Connection> {
     };
     let db = open_db(path, flags)?;
     if writable {
-        db.execute_batch("PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL")
+        db.execute_batch("PRAGMA journal_mode=DELETE; PRAGMA synchronous=EXTRA")
             .map_err(invalid)?;
         if !db.table_exists(None, "sessions").map_err(invalid)? {
             db.execute_batch("PRAGMA page_size=2048").map_err(invalid)?;
@@ -198,6 +199,9 @@ fn db_at(path: &Path, writable: bool) -> io::Result<Connection> {
             .map_err(invalid)?;
         db.execute_batch(SCHEMA).map_err(invalid)?;
         db.execute_batch(versioned::SCHEMA).map_err(invalid)?;
+        if new_file {
+            File::open(path.parent().unwrap_or(Path::new(".")))?.sync_all()?;
+        }
     }
     Ok(db)
 }
@@ -960,6 +964,20 @@ pub fn test_backup(store: &Path) -> io::Result<()> {
 mod tests {
     use super::*;
     use std::os::unix::fs::symlink;
+
+    #[test]
+    fn native_writer_uses_delete_extra() {
+        let stage = Stage::new(&std::env::temp_dir()).unwrap();
+        let db = db_at(&stage.0.join("native.db"), true).unwrap();
+        let journal: String = db
+            .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+            .unwrap();
+        let sync: i64 = db
+            .query_row("PRAGMA synchronous", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(journal, "delete");
+        assert_eq!(sync, 3);
+    }
 
     struct Fixture {
         tmp: Stage,

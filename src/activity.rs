@@ -246,16 +246,16 @@ struct Writer {
 impl Writer {
     fn open(path: &Path) -> R<Self> {
         use std::os::unix::fs::OpenOptionsExt;
-        match std::fs::OpenOptions::new()
+        let created = match std::fs::OpenOptions::new()
             .create_new(true)
             .write(true)
             .mode(0o600)
             .open(path)
         {
-            Ok(_) => {}
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+            Ok(_) => true,
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => false,
             Err(e) => return Err(fail(e)),
-        }
+        };
         let db = Connection::open_with_flags(
             path,
             OpenFlags::SQLITE_OPEN_READ_WRITE
@@ -263,12 +263,17 @@ impl Writer {
                 | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?;
         db.busy_timeout(std::time::Duration::from_secs(3))?;
-        db.execute_batch("PRAGMA trusted_schema=OFF;PRAGMA foreign_keys=ON")?;
+        db.execute_batch("PRAGMA journal_mode=DELETE;PRAGMA synchronous=EXTRA;PRAGMA trusted_schema=OFF;PRAGMA foreign_keys=ON")?;
         if !db.table_exists(None, "frames")? {
             db.execute_batch("PRAGMA page_size=2048")?;
             let tx = db.unchecked_transaction()?;
             tx.execute_batch(SCHEMA)?;
             tx.commit()?;
+        }
+        if created {
+            std::fs::File::open(path.parent().unwrap_or(Path::new(".")))
+                .and_then(|parent| parent.sync_all())
+                .map_err(fail)?;
         }
         Ok(Self {
             db,
