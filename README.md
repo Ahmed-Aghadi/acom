@@ -30,7 +30,7 @@ Leave the terminal open. Follow the URL it prints, normally <http://127.0.0.1:74
 ## First conversation
 
 1. On **All projects**, choose **Add project**. Select an existing empty folder and choose **Add**. The project opens in **Overview**.
-2. Review **Settings → Models & providers**. Choose **Launch**, select the installed CLI under **Harness**, then a model and effort your account supports. A catalog entry does not guarantee access.
+2. Review **Project settings → Models & providers**. Choose **Launch**, select the installed CLI under **Harness**, then a model and effort your account supports. A catalog entry does not guarantee access.
 3. Leave **Start** at **Now**. Give the agent this task and choose **Launch**. This uses provider quota.
 
    > Start a private thread with me called Postcard. Ask me which city to write about, then end your turn idle and wait for my reply. Don’t edit files or launch helpers.
@@ -75,9 +75,9 @@ Use `acom limits` to check subscription usage and `acom guide` for the instructi
 
 Use **Jump to** in the header or press Ctrl+K (⌘K on Mac) outside text fields. Search for a destination such as recovery, permissions or archives. Use the arrow keys and Enter to open it.
 
-**Settings** edits the selected project's configuration, with sections for models, limits, locks and behavior, recovery, and prompt guidance. **Application settings** holds installation-wide check intervals and browser preferences. Theme, message layout, and action confirmations save automatically in this browser. Phones default to a sticky message header and larger screens show details beside each message. Changes to server intervals, including **Use defaults**, apply when you choose **Save server settings**. **Storage & archives** handles disk usage and project snapshots. Captured-file cleanup previews the batch and asks for confirmation before moving it to trash or permanently deleting it.
+**Project settings** edits the selected project's configuration, with sections for models, limits, locks and behavior, recovery, and prompt guidance. **Application settings** holds installation-wide check intervals and browser preferences. Theme, message layout, and action confirmations save automatically in this browser. Phones default to a sticky message header and larger screens show details beside each message. Changes to server intervals, including **Use defaults**, apply when you choose **Save server settings**. **Storage & archives** handles disk usage and project snapshots. Captured-file cleanup previews the batch and asks for confirmation before moving it to trash or permanently deleting it.
 
-In **Settings → Prompt guidance**, read the built-in agent guide or preview saved instructions for an agent. Leave the additional guidance empty unless your project has its own instructions. A group or selected-agent rule stays with the project across configuration switches. Selected-agent instructions follow that agent’s permanent replacements.
+In **Project settings → Prompt guidance**, read the built-in agent guide or preview saved instructions for an agent. Leave the additional guidance empty unless your project has its own instructions. A group or selected-agent rule stays with the project across configuration switches. Selected-agent instructions follow that agent’s permanent replacements.
 
 ![Project settings with explicit shared configuration scope and section navigation](docs/images/settings.png)
 
@@ -157,10 +157,10 @@ Under **Model weights and notes**, save dated observations and optional relative
 ## Limits and recovery
 
 - Set project-level concurrency, subscription-usage and context limits. Soft limits warn; configured hard limits act. Account usage is shared, but each project applies its own thresholds.
-- **Settings → Limits → Launch and retry safeguards** can cap total agents created, delegated retries per unresolved worker, or new launches and retries after repeated provider crashes. Expand **Current safeguard counts** to inspect the applied rules.
+- **Project settings → Limits → Launch and retry safeguards** can cap total agents created, delegated retries per unresolved worker, or new launches and retries after repeated provider crashes. Expand **Current safeguard counts** to inspect the applied rules.
 - Start with `acom serve --hold` to inspect projects before agents can run. Leave the server running and release the hold from the **Startup hold** banner or a second terminal. Run `acom release-hold --current-project` from one project's folder, or `acom release-hold` for all projects. Manual pauses stay in effect.
 - Choose **Keep paused** on a limit-paused agent to hold it through usage recovery and resume it when ready. Manual pause badges show who paused the agent when known.
-- Open **Settings → Recovery** or run `acom limits` to see the project’s usage auto-resume and model-specific crash policies together. A recognized provider quota stop can auto-resume on confirmed recovery even with no crash retries configured.
+- Open **Project settings → Recovery** or run `acom limits` to see the project’s usage auto-resume and model-specific crash policies together. A recognized provider quota stop can auto-resume on confirmed recovery even with no crash retries configured.
 - **Pause project** and **Resume project** affect the current project. Global controls are under **All-project actions**. Agent-list filters never narrow those actions.
 - Choose exactly which states an agent can pause, resume, close or reopen for its helpers, selected agents, or the whole project. Under **Delegated controls → Project locks**, grant **Disable** and **Enable** separately for named locks or all current and future project locks. Grants start empty. Only the user manages global lock availability.
 

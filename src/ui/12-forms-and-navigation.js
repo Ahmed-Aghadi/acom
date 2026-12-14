@@ -286,7 +286,7 @@
         const rule = {harness:$('[name=retry_harness]',root).value,model:selected('retry_model','retry_custom_model'),same_model_retries:sameModelRetries};
         const target = next.harnesses[rule.harness];
         if (source === rule.model) settingsFailure('Choose a different replacement model.',$('[name=retry_model]',root));
-        if (!target?.enabled || !target.models.includes(rule.model)) settingsFailure('Enable the retry provider and allow its model in Harnesses.',$('[name=retry_model]',root));
+        if (!target?.enabled || !target.models.includes(rule.model)) settingsFailure('Enable the retry provider and allow its model in Models & providers.',$('[name=retry_model]',root));
         next.crash_retries[source] = rule;
       });
       next.preference_limits = {guidance_bytes:optionalCount(form,'guidance_bytes',1,10485760),compact_bytes:optionalCount(form,'compact_bytes',1,10485760)};

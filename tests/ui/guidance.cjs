@@ -238,7 +238,8 @@ test('retry rules support custom IDs and reject duplicate source models without 
   await (await visibleControl(page,rule.locator('[name=retry_custom_model]'))).fill('future-target');
   const beforeGrant = data.requests.length;
   await page.locator('[form=settings-form]').click();
-  await page.waitForFunction(() => document.querySelector('#toast').textContent.includes('allow its model in Harnesses'));
+  const modelsTab=await page.locator('#settings-jump-models').innerText();
+  await page.waitForFunction(label=>document.querySelector('#toast').textContent.includes('allow its model in '+label),modelsTab,{timeout:4000});
   assert.equal(data.requests.length, beforeGrant, 'a retry cannot implicitly allow its target');
   const harness = page.locator('[data-harness=claude]');
   await (await visibleControl(page,harness.locator('.model-picker summary'))).click();
