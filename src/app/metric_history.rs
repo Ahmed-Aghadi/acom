@@ -640,67 +640,92 @@ impl App {
             metrics::Scope::SinceImport { origin_id } => (None, Some(origin_id.as_str())),
         };
         let st = self.lock();
-        let mut totals = serde_json::Map::new();
-        for metric in selected
+        #[derive(Default)]
+        struct CounterTotal {
+            total: u128,
+            known: u64,
+            unknown: u64,
+            corrections: u64,
+            partial: bool,
+            provisional: bool,
+            origins: HashSet<String>,
+            agents: HashSet<i64>,
+        }
+        let mut accumulators = selected
             .iter()
-            .filter(|metric| metric.kind == Kind::Counter)
-        {
-            let mut statement=st.db.prepare("SELECT c.baseline,c.latest,c.quality,c.origin_id FROM agents a LEFT JOIN (SELECT c.* FROM counter_origins c JOIN recording_origins o ON o.id=c.origin_id WHERE c.metric=?1 AND (?3 IS NULL OR o.source_instance=?3) AND (?4 IS NULL OR o.id=?4)) c ON c.agent_id=a.id WHERE (?2 IS NULL OR a.id=?2) ORDER BY c.origin_id,a.id")?;
-            let mut rows = statement.query(params![metric.metric, agent, source, since])?;
-            let (mut total, mut known, mut unknown, mut corrections, mut origins) =
-                (0_u128, 0_u64, 0_u64, 0_u64, 0_u64);
-            let (mut partial, mut provisional, mut previous_origin) = (false, false, String::new());
-            while let Some(row) = rows.next()? {
-                let baseline: Option<String> = row.get(0)?;
-                let latest: Option<String> = row.get(1)?;
-                let quality: Option<String> = row.get(2)?;
-                let origin: Option<String> = row.get(3)?;
-                if let Some(origin) = origin
-                    && origin != previous_origin
-                {
-                    origins += 1;
-                    previous_origin = origin;
-                }
-                let parse = |value: Option<String>| {
-                    value
-                        .map(|value| {
-                            value.parse::<u64>().map_err(|error| {
-                                Fail(500, format!("invalid durable metric counter: {error}"))
-                            })
+            .filter(|series| series.kind == Kind::Counter)
+            .map(|series| (series.metric.clone(), CounterTotal::default()))
+            .collect::<BTreeMap<_, _>>();
+        if accumulators.is_empty() {
+            return Ok(json!({}));
+        }
+        let agent_count: u64 = st.db.query_row(
+            "SELECT count(*) FROM agents WHERE (?1 IS NULL OR id=?1)",
+            [agent],
+            |row| row.get(0),
+        )?;
+        let mut statement = st.db.prepare(
+            "SELECT c.metric,c.baseline,c.latest,c.quality,c.origin_id,c.agent_id \
+             FROM counter_origins c JOIN agents a ON a.id=c.agent_id \
+             JOIN recording_origins o ON o.id=c.origin_id \
+             WHERE (?1 IS NULL OR a.id=?1) AND (?2 IS NULL OR o.source_instance=?2) \
+             AND (?3 IS NULL OR o.id=?3)",
+        )?;
+        let mut rows = statement.query(params![agent, source, since])?;
+        while let Some(row) = rows.next()? {
+            let metric: String = row.get(0)?;
+            let Some(total) = accumulators.get_mut(&metric) else {
+                continue;
+            };
+            let baseline: Option<String> = row.get(1)?;
+            let latest: Option<String> = row.get(2)?;
+            let quality: String = row.get(3)?;
+            total.origins.insert(row.get(4)?);
+            total.agents.insert(row.get(5)?);
+            let parse = |value: Option<String>| {
+                value
+                    .map(|value| {
+                        value.parse::<u64>().map_err(|error| {
+                            Fail(500, format!("invalid durable metric counter: {error}"))
                         })
-                        .transpose()
-                };
-                let baseline = parse(baseline)?;
-                let latest = parse(latest)?;
-                if let Some(delta) = baseline
-                    .zip(latest)
-                    .and_then(|(baseline, latest)| latest.checked_sub(baseline))
-                {
-                    total = total
-                        .checked_add(u128::from(delta))
-                        .ok_or_else(|| Fail(500, "aggregate counter overflow".into()))?;
-                    known += 1;
-                } else {
-                    unknown += 1;
-                    corrections += u64::from(
-                        baseline
-                            .zip(latest)
-                            .is_some_and(|(baseline, latest)| latest < baseline),
-                    );
-                }
-                partial |= matches!(quality.as_deref(), None | Some("unknown" | "partial"));
-                provisional |= quality.as_deref() == Some("provisional");
+                    })
+                    .transpose()
+            };
+            let baseline = parse(baseline)?;
+            let latest = parse(latest)?;
+            if let Some(delta) = baseline
+                .zip(latest)
+                .and_then(|(baseline, latest)| latest.checked_sub(baseline))
+            {
+                total.total = total
+                    .total
+                    .checked_add(u128::from(delta))
+                    .ok_or_else(|| Fail(500, "aggregate counter overflow".into()))?;
+                total.known += 1;
+            } else {
+                total.unknown += 1;
+                total.corrections += u64::from(
+                    baseline
+                        .zip(latest)
+                        .is_some_and(|(baseline, latest)| latest < baseline),
+                );
             }
-            let quality = if known == 0 {
+            total.partial |= matches!(quality.as_str(), "unknown" | "partial");
+            total.provisional |= quality == "provisional";
+        }
+        let mut totals = serde_json::Map::new();
+        for (metric, mut counter) in accumulators {
+            counter.unknown += agent_count - counter.agents.len() as u64;
+            let quality = if counter.known == 0 {
                 "unknown"
-            } else if unknown > 0 || partial {
+            } else if counter.unknown > 0 || counter.partial {
                 "partial"
-            } else if provisional {
+            } else if counter.provisional {
                 "provisional"
             } else {
                 "final"
             };
-            totals.insert(metric.metric.clone(),json!({"known_subtotal":if known>0{Some(total.to_string())}else{None},"quality":quality,"known_series":known,"unknown_series":unknown,"corrections":corrections,"origins":origins}));
+            totals.insert(metric,json!({"known_subtotal":if counter.known>0{Some(counter.total.to_string())}else{None},"quality":quality,"known_series":counter.known,"unknown_series":counter.unknown,"corrections":counter.corrections,"origins":counter.origins.len()}));
         }
         Ok(Value::Object(totals))
     }
@@ -1097,6 +1122,7 @@ mod tests {
     use super::*;
     use crate::harness::{Event, TokenSource, TokenUsage};
     use std::fs;
+    use std::time::Instant;
 
     struct Fixture(PathBuf);
     impl Fixture {
@@ -1158,6 +1184,208 @@ mod tests {
         )
         .unwrap();
         app.capture_agent_metrics(1, true);
+    }
+
+    // Opt-in workload: ../qa cargo test --locked --offline bench_counter_origin_totals -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn bench_counter_origin_totals() {
+        let project_count = 16;
+        let agents = 1_000_i64;
+        let selected = [
+            "fresh_in",
+            "cache_write",
+            "cache_read",
+            "output",
+            "total_tokens",
+        ]
+        .map(|metric| Series {
+            entity: "agent:*".into(),
+            metric: metric.into(),
+            kind: Kind::Counter,
+        });
+        let build = Instant::now();
+        let mut projects = Vec::new();
+        for _ in 0..project_count {
+            let fixture = Fixture::new();
+            let app = fixture.app();
+            {
+                let st = app.lock();
+                let origin = st
+                    .db
+                    .query_row(
+                        "SELECT origin_id FROM active_recording_origin WHERE id=1",
+                        [],
+                        |r| r.get::<_, String>(0),
+                    )
+                    .unwrap();
+                st.db.execute_batch("BEGIN IMMEDIATE").unwrap();
+                let mut agent_insert = st.db.prepare_cached("INSERT INTO agents(id,project,name,task,harness,model,effort,state,launched_by,launched_at) VALUES(?1,1,'worker','synthetic task','claude','test','medium','done',0,0)").unwrap();
+                let mut counter_insert = st.db.prepare_cached("INSERT INTO counter_origins(origin_id,agent_id,metric,baseline,latest,observed_at,quality) VALUES(?1,?2,?3,'0',?4,1,'final')").unwrap();
+                for id in 2..=agents {
+                    agent_insert.execute([id]).unwrap();
+                    for metric in &selected {
+                        counter_insert
+                            .execute(params![origin, id, metric.metric, id.to_string()])
+                            .unwrap();
+                    }
+                }
+                drop(counter_insert);
+                drop(agent_insert);
+                st.db.execute_batch("COMMIT").unwrap();
+            }
+            projects.push((fixture, app));
+        }
+        println!(
+            "projects={project_count} agents={agents} build={:?}",
+            build.elapsed()
+        );
+        {
+            let st = projects[0].1.lock();
+            let mut plan = st.db.prepare("EXPLAIN QUERY PLAN SELECT c.metric,c.baseline,c.latest,c.quality,c.origin_id,c.agent_id FROM counter_origins c JOIN agents a ON a.id=c.agent_id JOIN recording_origins o ON o.id=c.origin_id WHERE (?1 IS NULL OR a.id=?1) AND (?2 IS NULL OR o.source_instance=?2) AND (?3 IS NULL OR o.id=?3)").unwrap();
+            let details = plan
+                .query_map(
+                    params![
+                        Option::<i64>::None,
+                        Option::<String>::None,
+                        Option::<String>::None
+                    ],
+                    |row| row.get::<_, String>(3),
+                )
+                .unwrap()
+                .map(Result::unwrap)
+                .collect::<Vec<_>>();
+            println!("totals_plan={details:?}");
+        }
+        for scope in [
+            metrics::Scope::All,
+            projects[0].1.metric_scope("recorded_here").unwrap(),
+        ] {
+            let started = Instant::now();
+            for _ in 0..(16 / project_count).max(1) {
+                for (_, app) in &projects {
+                    let totals = app.metric_totals(&scope, None, &selected).unwrap();
+                    assert_eq!(totals["total_tokens"]["known_series"], agents - 1);
+                }
+            }
+            println!("scope={scope:?} reads={:?}", started.elapsed());
+        }
+        let (fixture, app) = projects.remove(0);
+        let churn = Instant::now();
+        {
+            let st = app.lock();
+            let origin = st
+                .db
+                .query_row(
+                    "SELECT origin_id FROM active_recording_origin WHERE id=1",
+                    [],
+                    |r| r.get::<_, String>(0),
+                )
+                .unwrap();
+            let before = st.db.total_changes();
+            st.db.execute_batch("BEGIN IMMEDIATE").unwrap();
+            for id in 2..=agents {
+                st.db.execute("UPDATE counter_origins SET latest=?1 WHERE origin_id=?2 AND agent_id=?3 AND metric='total_tokens'", params![(id + 1).to_string(), origin, id]).unwrap();
+            }
+            st.db.execute_batch("COMMIT").unwrap();
+            println!(
+                "churn={:?} rows_changed={}",
+                churn.elapsed(),
+                st.db.total_changes() - before
+            );
+        }
+        drop(app);
+        let reopen = Instant::now();
+        let reopened = App::open(
+            fixture.0.join("state"),
+            "http://127.0.0.1:0/p/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa".into(),
+        )
+        .unwrap();
+        println!("cold_open={:?}", reopen.elapsed());
+        let started = Instant::now();
+        let total = reopened
+            .metric_totals(&metrics::Scope::All, None, &selected)
+            .unwrap();
+        println!(
+            "cold_first_total={:?} total={}",
+            started.elapsed(),
+            total["total_tokens"]["known_subtotal"]
+        );
+    }
+
+    #[test]
+    fn totals_preserve_missing_agents_origins_corrections_and_quality() {
+        let fixture = Fixture::new();
+        let app = fixture.app();
+        let first = app.metric_history.lock().unwrap().origin.clone().unwrap();
+        let second = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+        {
+            let st = app.lock();
+            st.db.execute("INSERT INTO agents(id,project,name,task,harness,model,effort,state,launched_by,launched_at) VALUES(2,1,'worker','synthetic task','claude','test','medium','working',0,0)", []).unwrap();
+            st.db
+                .execute(
+                    "INSERT INTO recording_origins(id,source_instance,started_at) VALUES(?1,?2,1)",
+                    params![second, second],
+                )
+                .unwrap();
+            for (origin, agent, metric, baseline, latest, quality) in [
+                (
+                    first.id.as_str(),
+                    1,
+                    "total_tokens",
+                    Some("0"),
+                    Some("10"),
+                    "final",
+                ),
+                (second, 1, "total_tokens", Some("8"), Some("5"), "final"),
+                (first.id.as_str(), 2, "total_tokens", None, None, "unknown"),
+                (second, 2, "output", Some("0"), Some("4"), "provisional"),
+            ] {
+                st.db.execute("INSERT INTO counter_origins(origin_id,agent_id,metric,baseline,latest,observed_at,quality) VALUES(?1,?2,?3,?4,?5,NULL,?6)", params![origin, agent, metric, baseline, latest, quality]).unwrap();
+            }
+        }
+        let selected = ["total_tokens", "output"].map(|metric| Series {
+            entity: "agent:*".into(),
+            metric: metric.into(),
+            kind: Kind::Counter,
+        });
+        let all = app
+            .metric_totals(&metrics::Scope::All, None, &selected)
+            .unwrap();
+        assert_eq!(
+            all["total_tokens"],
+            json!({"known_subtotal":"10","quality":"partial","known_series":1,"unknown_series":2,"corrections":1,"origins":2})
+        );
+        assert_eq!(
+            all["output"],
+            json!({"known_subtotal":"4","quality":"partial","known_series":1,"unknown_series":1,"corrections":0,"origins":1})
+        );
+        let here = app
+            .metric_totals(
+                &metrics::Scope::RecordedHere {
+                    source_instance: first.source_instance,
+                },
+                None,
+                &selected,
+            )
+            .unwrap();
+        assert_eq!(
+            here["output"],
+            json!({"known_subtotal":null,"quality":"unknown","known_series":0,"unknown_series":2,"corrections":0,"origins":0})
+        );
+        let since = app
+            .metric_totals(
+                &metrics::Scope::SinceImport {
+                    origin_id: second.into(),
+                },
+                Some(1),
+                &selected,
+            )
+            .unwrap();
+        assert_eq!(
+            since["total_tokens"],
+            json!({"known_subtotal":null,"quality":"unknown","known_series":0,"unknown_series":1,"corrections":1,"origins":1})
+        );
     }
 
     #[test]
