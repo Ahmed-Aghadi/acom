@@ -218,7 +218,7 @@ Agent commands use positive `ACOM_ID` caller identity and act on the agent's pro
 | `acom me` | Your ID, name, group, state, task, launch details, usage, locks, visible current threads, wait/subscription counts and warnings |
 | `acom permissions [ID]` | Inspect direct, live, received and issued grants and their sources |
 | `acom permissions issue ID --file FILE` / `acom permissions withdraw GRANT_ID` | Issue authorized grants to a direct helper or withdraw an issued grant and its dependent grants |
-| `acom preferences [ID] [--set JSON --if-version V]` | Read or edit authorized guidance and peer wake preferences |
+| `acom preferences [AGENT_ID] [--set JSON --if-version VERSION] [--notify]` | Read or edit authorized guidance and peer wake preferences. Owners supply the project-local agent number. A launched agent can omit it to select itself. |
 | `acom control <pause\|resume\|close\|reopen> --agents <launched\|all\|IDs>` | Apply only granted actions, with per-target outcomes and optional state guard |
 | `acom limits` | All limits with their soft and hard values, and current usage |
 | `acom cost [--by agent\|project\|group\|model\|turn]` | Inspect [turn accounting](#turn-accounting) and coverage |
@@ -437,7 +437,7 @@ A peer lifecycle request binds its caller's working turn/PID and target project.
 
 ### Preference permissions
 
-Both `launch --preferences JSON` and `preferences [ID] --set JSON --if-version V` take independent `guidance` and `wake` fields. An omitted field stays unchanged. Null clears a field in an edit. Guidance uses nonblank `text` and nonempty `occasions` from `launch`, `wake`, `resume` and `compact`. The owner can edit any non-replaced agent's preferences and request an immediate notice. Agent edits after launch require a working caller and an applicable grant for every supplied field.
+Both `launch --preferences JSON` and `preferences [AGENT_ID] --set JSON --if-version VERSION` take independent `guidance` and `wake` fields. An edit replaces each supplied top-level preference in full, leaves omitted ones unchanged and clears ones set to null. Use `--set -` to read JSON from stdin. The edit requires the version inside the full preference record. A changed version rejects the edit without applying any field. Guidance uses nonblank `text` and nonempty `occasions` from `launch`, `wake`, `resume` and `compact`. The owner can edit any non-replaced agent's preferences and use `--notify` to request an immediate wake for an eligible idle agent. Agent edits after launch require a working caller and an applicable grant for every supplied field.
 
 | Actions | Scope and target states |
 |---|---|

@@ -133,7 +133,8 @@ Agent commands (your ID comes from ACOM_ID; they act on your project):
   status <text>                           Set your status text
   group <name>                            Put yourself in a group
   done                                    Mark your task finished, then end your turn
-  preferences [ID] [--set JSON --if-version V]  Inspect or edit authorized guidance and wake preferences
+  preferences [AGENT_ID] [--set JSON --if-version VERSION]
+                                          Inspect or edit guidance and wake rules. Try usage preferences
   permissions [ID]                       Inspect grants and their sources (default: yourself)
   permissions issue ID --file FILE / permissions withdraw GRANT_ID
                                           Delegate to a direct helper or withdraw your grant
@@ -1529,10 +1530,13 @@ impl CursorPageArgs {
 
 #[derive(Args)]
 struct RecordArgs {
+    /// Continue a large record at the returned UTF-8 byte offset.
     #[arg(long, value_parser = clap::value_parser!(i64).range(0..))]
     offset: Option<i64>,
+    /// Keep all chunks on the same read version. Use with --offset.
     #[arg(long, requires = "offset")]
     version: Option<String>,
+    /// JSON byte budget for one read, from 512 to 65536.
     #[arg(long, default_value_t = 16000, value_parser = clap::value_parser!(i64).range(512..=65536))]
     max_bytes: i64,
 }
@@ -1904,8 +1908,8 @@ enum Cmd {
         /// Confirm review of earlier crashes on the replacement model.
         #[arg(long)]
         ack_crashes: bool,
-        /// Grant array from the user or authorized launcher, committed before startup. - reads stdin.
-        #[arg(long, conflicts_with = "replace")]
+        /// Path to a JSON array of permissions to give the new agent. Use - for stdin. See acom usage grants.
+        #[arg(long, value_name = "FILE", conflicts_with = "replace")]
         grants_file: Option<String>,
         /// Owner-only additional launch instructions for this agent and its true replacements.
         #[arg(long, conflicts_with = "replace")]
@@ -1941,14 +1945,18 @@ enum Cmd {
         #[command(flatten)]
         record: RecordArgs,
     },
-    /// Read preferences, or patch them with a JSON object and the observed version. Use --set - for stdin.
+    /// Read or edit one agent's instructions and peer message wake rule. See acom usage preferences.
     Preferences {
-        #[arg(value_parser=clap::value_parser!(i64).range(1..))]
+        /// Agent number in this project. A launched agent can omit it to select itself.
+        #[arg(value_name="AGENT_ID",value_parser=clap::value_parser!(i64).range(1..))]
         id: Option<i64>,
-        #[arg(long,requires="if_version",conflicts_with_all=["offset","version"])]
+        /// Supply guidance or wake as a JSON object. Use - for stdin. Omitted preferences stay unchanged.
+        #[arg(long,value_name="JSON",requires="if_version",conflicts_with_all=["offset","version"])]
         set: Option<String>,
-        #[arg(long, requires = "set")]
+        /// Copy version from the last read of this agent's preferences. A stale edit is rejected.
+        #[arg(long, value_name = "VERSION", requires = "set")]
         if_version: Option<String>,
+        /// Owner only. Request an immediate wake for an eligible idle agent after a change.
         #[arg(long, requires = "set")]
         notify: bool,
         #[command(flatten)]

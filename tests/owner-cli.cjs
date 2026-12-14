@@ -236,6 +236,38 @@ test('new owner workflows reject invalid inputs without changing state, maintena
   assert.notEqual(unauthorized.code,0);
 }));
 
+test('the manual’s preference and grant examples work in a project, and stale edits leave settings intact',()=>fixture(async({ok,cli,root,db})=>{
+  const cwd=path.join(root,'project');
+  const read=(...args)=>ok(['preferences','2',...args],{cwd});
+  const previous=await read();
+  const guidance={occasions:['wake'],text:'Check the handoff.'};
+  const initial=await read('--set',JSON.stringify({guidance}),'--if-version',previous.version);
+  const {usage}=await ok(['--json','usage','preferences']);
+  const patch=usage.match(/acom preferences 2 --set '([^']+)' --if-version VERSION/)[1];
+  const saved=await read('--set',patch,'--if-version',initial.version);
+  assert.equal(saved.agent,2);
+  assert.deepEqual(saved.effective_wake.value,{tags:['review']});
+  assert.deepEqual(saved.guidance.value,guidance);
+  const clear='{"wake":null}';
+  const stale=await cli(['preferences','2','--set',clear,'--if-version',initial.version],{cwd});
+  assert.notEqual(stale.code,0);
+  assert.match(stale.stderr,/preferences changed/);
+  assert.deepEqual(await read(),saved);
+  const cleared=await read('--set',clear,'--if-version',saved.version);
+  assert.equal(cleared.wake,undefined);
+  assert.deepEqual(cleared.guidance.value,guidance);
+
+  const grants=await ok(['--json','usage','grants']);
+  const json=grants.usage.match(/```json\n([\s\S]+?)\n```/)[1];
+  assert.deepEqual(JSON.parse(json),[{action:'pause',scope:'launched',states:['working']}]);
+  fs.writeFileSync(path.join(cwd,'grants.json'),json);
+  // Exercise the real file and validation path without starting a provider.
+  const queued=await ok(['--json','launch','--name','Lead','--task','Coordinate the review',
+    '--grants-file','grants.json','--not-before',String(Math.floor(Date.now()/1000)+3600)],{cwd});
+  assert.ok(queued.schedule>0);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM agents').get().n,2);
+}));
+
 test('offline topics match the Markdown sections and find text outside the titles', t => {
   const {spawnSync} = require('node:child_process');
   const root = fs.mkdtempSync(path.join(os.tmpdir(),'acom-manual-'));
@@ -307,7 +339,7 @@ test('user guide, API reference and command help work offline without creating s
     }
     assert.match(JSON.parse(api.stdout).api,/user\/developer reference/);
     assert.match(JSON.parse(api.stdout).api,/Agents must use acom CLI commands only, never direct HTTP calls or user commands/);
-    for(const args of [['--help'],['usage','--help'],['watch','--help'],['settings','--help'],['config','--help'],['permissions','set','--help'],['metrics','samples','--help'],['project','export','--help'],['launch','--help']]) {
+    for(const args of [['--help'],['usage','--help'],['watch','--help'],['settings','--help'],['config','--help'],['permissions','set','--help'],['preferences','--help'],['metrics','samples','--help'],['project','export','--help'],['launch','--help']]) {
       const help=spawnSync(binary,args,{env,encoding:'utf8'});
       assert.equal(help.status,0,help.stderr);assert.ok(help.stdout.length>0);
       if(args.length===1) {
@@ -318,7 +350,16 @@ test('user guide, API reference and command help work offline without creating s
         assert.doesNotMatch(help.stdout,/Owner controls may require delegated permission when used by agents/);
       }
       if(args[1]==='export') assert.match(help.stdout,/\.tar\.zst/);
-      if(args[0]==='launch') assert.match(help.stdout,/stdin/);
+      if(args[0]==='preferences') {
+        assert.match(help.stdout,/AGENT_ID/);
+        assert.match(help.stdout,/--set <JSON>/);
+        assert.match(help.stdout,/--if-version <VERSION>/);
+        assert.match(help.stdout,/acom usage preferences/);
+      }
+      if(args[0]==='launch') {
+        assert.match(help.stdout,/stdin/);
+        assert.match(help.stdout,/acom usage grants/);
+      }
     }
     for (const args of [['serve','--hold'],['release-hold']]) {
       const denied=spawnSync(binary,args,{env:{...env,ACOM_ID:'7'},encoding:'utf8',timeout:5000});

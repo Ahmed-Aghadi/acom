@@ -57,7 +57,8 @@ In a terminal, `acom usage start` prints the first walkthrough. `acom usage --li
 | Find an agent or a message | [Dashboard](#dashboard-and-controls) · [Agent search](#finding-agents) · [Threads, drafts and receipts](#threads-and-messages) |
 | Use the terminal | [Owner CLI](#owner-cli) · [Watch events](#observe-events-without-agent-turns) · [Logs and paging](#activity-logs-and-bounded-reads) |
 | Choose defaults for my team | [Projects and settings](#projects-and-settings) · [Models](#models-and-self-configuration) · [Schedule a launch](#scheduling-and-attribution) |
-| Let an agent manage helpers | [Permissions](#assign-and-review-permissions) · [Project rules](#project-permissions) · [Handoffs](#replacement-handoffs) |
+| Choose which messages wake an agent | [Agent preferences](#agent-preferences) · [Group and project rules](#message-wakes-and-instructions) |
+| Let an agent manage helpers | [Grants and grant files](#grants-and-grant-files) · [Edit permissions](#assign-and-review-permissions) · [Project rules](#project-permissions) · [Handoffs](#replacement-handoffs) |
 | Coordinate work | [Messages and wake rules](#message-wakes-and-instructions) · [Waits and subscriptions](#waits-and-subscriptions) · [Shared locks](#share-a-resource-across-projects) |
 | Understand a pause or token count | [Lifecycle](#agents-and-lifecycle) · [Limits](#limits-and-locks) · [Usage recovery](#usage-recovery-and-prompts) · [Token history](#historical-metrics) |
 | Investigate a failure | [Issues](#review-operational-issues) · [Agent crashes](#crash-recovery) · [Server interruptions](#check-an-installation-after-a-crash) |
@@ -135,13 +136,33 @@ Settings files contain the complete settings object, not a config record or a pa
 
 `acom settings prompt-rules` returns this project's rules, edit version, slot count and limit, and states of selected agents and their permanent successors. In Project settings, open **Group and selected-agent guidance** and expand a rule to see its saved text. Completed and closed agents keep their rules. Permanent replacements inherit the selection. **Remove this rule** stops future use for that entire selection and leaves per-agent preferences intact. Pass the edited rule array to `acom settings set-prompt-rules --file rules.json --version VERSION`. An empty array clears the rules. `acom settings prompt-preview compact --agent 7` shows what applies to that agent after compaction. Both reads accept the usual `--offset`, `--version` and `--max-bytes` options for large records.
 
+### Grants and grant files
+
+A **grant** gives an agent permission to take a particular action in acom. Suppose you want a review lead to pause its own helpers while they’re working. In **Launch → Delegated controls → Agents it launched**, select just **working** in the **Pause** row. Leave the controls empty for a first conversation.
+
+To reuse the same selection, choose **Permission presets → Download preset**. The result is a **grants file**, a text file containing a list of permissions in JSON. For this example you could also save the following as `grants.json`.
+
+```json
+[{"action":"pause","scope":"launched","states":["working"]}]
+```
+
+Read it as three questions. **What** can the lead do? Pause. **Who** can it pause? Its direct helpers, including their permanent replacements. **When**? While the helper is working. This grant alone does not allow the lead to resume a helper or pass the permission on.
+
+If you want to start that lead from a terminal, run the following once from the project folder containing the file. This starts a real provider turn. `--grants-file` takes the path to the file.
+
+```sh
+acom launch --name Lead --task "Coordinate the review" --grants-file grants.json
+```
+
+Use `acom permissions 1` to review the result if the lead is agent 1. To change what instructions a helper receives or which messages wake it, see [Agent preferences](#agent-preferences). To let the lead give permissions to its helpers, see [Assign and review permissions](#assign-and-review-permissions).
+
 ### Assign and review permissions
 
 The owner can assign grants in **Launch → Delegated controls** or edit a worker's direct grants in **Agent Details → Configuration → Delegated controls**. Choose actions, scopes and eligible target states. A row checkbox selects all eligible states for that action. For project lock enable and disable permissions, choose individual names or project scope for current and future locks. Only the owner can enable or disable global locks.
 
 To delegate several actions at once, first select the permissions the agent can use. In **Advanced permissions → Permission to delegate**, choose the selected permissions for one level or unlimited levels and press **Allow delegation**. The new authorities start with the same limits. You can edit them separately before saving. Existing authorities stay unchanged.
 
-Under **Permission presets**, use **Download preset** to save a grant selection as a `.json` file. Choose your own filename and use **Load preset** to reuse it. The file is a grant array accepted by `--grants-file`. Loading it validates the selections for the current project and fills the draft. Launch or apply the draft to grant the permissions.
+Under **Permission presets**, **Load preset** validates a [grants file](#grants-and-grant-files) for the current project and fills the draft. Launch or apply the draft to grant the permissions.
 
 The following `lead-grants.json` lets an agent grant its direct helpers permission to edit their own wake tags. It also lets the agent pass a narrower depth of issuing authority to another lead. Add a separate `self-wake` grant if the first agent also needs to edit its own wake rule.
 
@@ -160,7 +181,7 @@ The following `lead-grants.json` lets an agent grant its direct helpers permissi
 ]
 ```
 
-As owner, launch the agent with `acom launch --name "Review lead" --task "Coordinate review" --grants-file lead-grants.json`. To issue the example use permission, put the inner `grant` object in a JSON array in `helper-grants.json`. The lead can pass the file to `acom launch --grants-file helper-grants.json` with a task, or run `acom permissions issue 7 --file helper-grants.json` for its existing direct helper 7.
+As owner, launch the agent with `acom launch --name "Review lead" --task "Coordinate review" --grants-file lead-grants.json`. To let a helper change its own wake tags, put the inner `grant` object in a JSON array in `helper-grants.json`. The lead can pass the file to `acom launch --grants-file helper-grants.json` with a task, or run `acom permissions issue 7 --file helper-grants.json` for its existing direct helper 7.
 
 The helper can change tags within the approved values if untagged behavior stays the same. A launcher with `initial-wake` permission can set `--preferences '{"wake":{"untagged":false}}'` at launch to keep untagged peer messages quiet when the helper later adds tags. Agents inspect their received and issued records with `acom permissions` and can withdraw a grant they issued with `acom permissions withdraw GRANT_ID`. Issuance and withdrawal deliver notices on the next eligible update.
 
@@ -197,15 +218,35 @@ Open **Project settings → Locks & behavior → Project permissions**. Choose w
 
 Use `replace` or `revoke` for other direct changes. For a live grant use `live`, recipients `{"type":"all"}` or `{"type":"group","name":"Review"}`, and optional `exclude` IDs inside the rule. Remove by source with `{"operation":"remove","id":1}`. Agent Details shows direct, live and delegation sources.
 
+### Agent preferences
+
+Preferences control two things for one agent. **Guidance** supplies instructions at times you choose, such as when the agent wakes. **Wake** selects which messages from other agents can start a turn. To edit them in the dashboard, open **Agent Details → Configuration → Guidance and peer message wakes**.
+
+Suppose a review lead launched a helper and you want only ordinary peer messages tagged `review` to wake that helper. Your own messages and authorized explicit reopen requests still qualify. Other peer messages stay in its inbox.
+
+1. In the project folder, run `acom agents` to find the helper’s number. This is the `ID` in `acom preferences ID`. We’ll use agent 2.
+2. Run `acom preferences 2` and review any existing wake rule. Copy the value of `version` from the result. If you see `truncated`, [read the complete record](#activity-logs-and-bounded-reads) first. Each chunk has a separate read version. Use the version inside the assembled preferences for edits.
+3. In the command below, replace `VERSION` with that value. `--set JSON` means to supply the settings as text with names and values. The single quotes keep the JSON together in a shell such as Bash.
+
+```sh
+acom preferences 2 --set '{"wake":{"tags":["review"]}}' --if-version VERSION
+```
+
+`--if-version` prevents you from overwriting a newer edit. If the version changed, read the preferences again and review the change. On success, look for `review` in `effective_wake.value.tags`.
+
+The example replaces the entire `wake` rule, including any old sender or thread restrictions. It leaves `guidance` alone. To remove this override, use `--set '{"wake":null}'` with the latest version. A [group or project rule](#message-wakes-and-instructions) may then apply. Use `--set -` to supply the JSON through standard input.
+
+Only the owner can add `--notify` to request an immediate wake for an eligible idle agent. An owner edit takes effect when saved. Without `--notify`, the notice accompanies the next update. To give a lead permission to change a helper’s preferences, see [grants](#grants-and-grant-files).
+
 ### Message wakes and instructions
 
-In Project settings → Prompt guidance, open **Peer message wakes** to set a project rule or type a group name and load its rule. In Agent Details → Configuration, **Guidance and peer message wakes** edits one agent. Your agent override wins, followed by its current group, project and delegated preference. With no rule, every peer message qualifies. Your messages always qualify. Quiet messages remain in the inbox for the next update. An eligible wake still respects pauses, startup hold and capacity.
+In **Project settings → Prompt guidance**, open **Peer message wakes** to set a project rule or type a group name and load its rule. Your [per-agent override](#agent-preferences) wins, followed by the agent’s current group, project and delegated preference. With no rule, every peer message qualifies. Your messages and authorized explicit reopen requests bypass the filter. Quiet messages remain in the inbox for the next update. An eligible wake still respects pauses, startup hold and capacity.
 
-`acom wake-rule [--group NAME]` and `acom preferences ID` return the version to use with `--set JSON --if-version VERSION`. Use JSON null to clear a rule or field. The owner can add `--notify` to a preference edit to wake an eligible idle agent immediately. Without that flag, changes take effect immediately and peer or owner edit notices accompany the next update.
+Run `acom wake-rule` to inspect the project rule or `acom wake-rule --group Review` for a group. To edit the rule, repeat that command with `--set JSON --if-version VERSION` using the version you read. Supply the rule itself, without the `wake` wrapper used by `acom preferences`. Use `--set null` to clear a rule.
 
 For example, `{"tags":["review"],"senders":[2,3]}` matches the review tag from either sender. Tags are optional, exact and case sensitive. Thread IDs use `threads`. Untagged messages qualify unless a tag filter is set, or you specify `untagged` explicitly. Use `{}` to allow all. `acom tags` lists visible tags. Search by tag in Threads or use `acom messages --tag review`.
 
-Preferences have independent `guidance` and `wake` fields. Use initial grants to supply preferences at helper launch and edit grants to change a peer's preferences later. `self-guidance` and `self-wake` let a working agent update its own permitted fields. For example, an agent with guidance permission for wake can read `acom preferences` and use `acom preferences --set '{"guidance":{"occasions":["wake"],"text":"Check the handoff."}}' --if-version VERSION`. Omitted fields stay unchanged. Owner-authored preferences and applicable owner wake rules are protected from agent edits. A true replacement keeps saved preferences.
+Use initial grants to supply preferences at helper launch and edit grants to change a peer's preferences later. `self-guidance` and `self-wake` let a working agent update its own permitted fields. For example, an agent with guidance permission for wake can read `acom preferences` and use `acom preferences --set '{"guidance":{"occasions":["wake"],"text":"Check the handoff."}}' --if-version VERSION`. Omitting `wake` leaves that rule unchanged. Owner-authored preferences and applicable owner wake rules are protected from agent edits. A true replacement keeps saved preferences.
 
 In **Project settings → Prompt guidance → Per-agent guidance limits**, set the byte limits for per-agent instructions. The defaults are 2,000 UTF-8 bytes overall and 1,000 when the occasions include compaction. A blank limit disables that cap. The transport ceiling still applies. In the CLI the corresponding settings are `preference_limits.guidance_bytes` and `preference_limits.compact_bytes`. Use JSON null to disable either cap. Lowering a limit applies to subsequent writes. To limit an individual agent further, restrict when it can change guidance, set a smaller byte cap or approve exact text templates. For wakes, choose editable fields and optional allowed sender IDs, thread IDs and tags. See the [preference grant fields](../SPEC.md#preference-permissions).
 
