@@ -566,6 +566,29 @@ Global **Resume all** and **Resume restart-paused** skip held projects. A plain 
 
 Ctrl-C and SIGTERM stop owned workers and persist running turns as restart-paused, releasing their locks after their commands and background tools stop. Idle agents and existing manual/limit pauses stay unchanged. Starting the server does not resume interrupted turns automatically: `acom resume-restart` resumes only restart-paused agents across all projects, reporting any failures; manual pauses still need an explicit Resume. After an abrupt kill, startup cleans owned leftovers and releases interrupted agents' locks.
 
+### Check an installation after a crash
+
+A normal restart lets SQLite recover interrupted transactions. If the previous startup or shutdown did not finish, acom checks the required databases and records the result in **Issues** when startup succeeds. A large project can take longer to check. An interrupted compaction queue stays stopped. Startup removes its verified temporary copies only after checking the live database. It leaves ambiguous files and unregistered project directories in place for review.
+
+Check recent work before resuming agents. Buffered output and the latest changes to provider sessions may be missing. Project files live outside the databases and can be partially written. A successful database check cannot establish that every intended change reached disk.
+
+**If startup fails or data looks incomplete, preserve the evidence first.** With the server stopped, copy the entire `ACOM_HOME`, including hidden files, journal files and the matching executable if stored there. Keep the matching build and the untouched original separately. Use a consistent filesystem snapshot if the machine is still writing data. Back up the project folders separately. Work on a disposable copy with its own `ACOM_HOME` and port. An empty dashboard can mean the project list is missing while the project databases are intact.
+
+Use the matching build as the installation owner. These commands use the local `ACOM_HOME` (default `~/.acom`). They refuse to share an installation with a running server.
+
+| Command | Result |
+| --- | --- |
+| `acom doctor` | Check layout, required databases, project identities, settings and interrupted operations without starting a server. |
+| `acom doctor --deep` | Run full SQLite integrity checks and include optional metric history, issue records, activity and native backup databases. This can take time on large installations. |
+| `acom doctor --restore-registry` | Rebuild **only a missing** `global/acom.db` when the recovery metadata, shared settings and every project agree. Never replaces a file. |
+| `acom doctor --export-project UUID --output /absolute/path/rescue.tar.zst` | Save a healthy project's core and applied settings to a new file outside `ACOM_HOME` when another project blocks startup. Plain `.tar` also works. |
+
+Both inspection commands are read-only. Use `--json` for structured results. Required failures exit with status 1. Optional-store warnings alone leave the exit status at 0. If the check reports SQLite sidecars, keep them with the corresponding database. After preserving a copy, try a normal restart with `acom serve --hold` on the working copy, then stop it and check again. Never delete a journal to force a repair.
+
+**Restoring the registry.** A compatible startup saves a small copy of the installation ID and project list in `global/shared.db`. Add, import and removal update it together with the registry. Restoration is available only if that copy already exists and validates. A rebuilt registry preserves project IDs and paths, holds all agent starts and cannot recover earlier global activity or other records stored only in the missing database. Start the recovered installation, review projects and Issues, then release the hold for the projects you have verified. If the original registry exists but is damaged, preserve it and restore a matching installation backup. Do not delete it to enable this command.
+
+**Rescuing a project.** Offline export needs an intact registry, shared database and selected project. If a project blocks startup, `acom doctor` lists up to 100 other project IDs that passed the required checks. The export command validates the selected project against the archive format before writing it. It omits metrics, activity logs, native backups and Issues. Protect the private archive. [Inspect and import it](#project-archives) into a separate installation using a fresh project folder. Import keeps project-local history and starts no workers. If validation fails, preserve the original files for manual recovery. These tools cannot reconstruct missing project contents or repair failing storage.
+
 ### Recover a provider conversation
 
 In Agent Details → Configuration, inspect **Native session backups** or run `acom storage backups AGENT`. Each session row records the provider, session ID, original relative path, latest captured byte count and time. `in_progress` is a checked copy taken during a turn; `captured` means the turn ended and the available files were captured. acom checks during long turns (about every 30 seconds) and again at turn end. Each successful checkpoint commits one consistent source file set to that agent's native backup database. If the transcript is present and a supporting file has been removed, the next verified checkpoint reflects that removal. If the transcript itself disappears or capture fails, the last committed copy remains available. Checkpoints are samples: a change undone between them may never appear in history.

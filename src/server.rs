@@ -10,7 +10,6 @@ use crate::workspace::Workspace;
 use serde_json::{Value, json};
 use std::hash::{Hash, Hasher};
 use std::io::Read;
-use std::os::fd::AsRawFd;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
@@ -51,16 +50,11 @@ pub fn serve(port: u16, hold: bool) {
         eprintln!("can't create {}: {e}", home.display());
         std::process::exit(1);
     }
-    // One server per machine: it owns every project's agents.
-    let lock = std::fs::File::create(home.join("serve.lock")).expect("serve.lock");
-    if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-        let port = std::fs::read_to_string(home.join("port")).unwrap_or_default();
-        eprintln!(
-            "acom is already running (port {}). One server handles every project.",
-            port.trim()
-        );
-        std::process::exit(1);
-    }
+    let lock =
+        crate::workspace::recovery::InstallationLock::acquire(&home, true).unwrap_or_else(|e| {
+            eprintln!("can't lock {}: {}", home.display(), e.1);
+            std::process::exit(1);
+        });
     let url = format!("http://127.0.0.1:{port}");
     let server = match tiny_http::Server::http(("127.0.0.1", port)) {
         Ok(s) => s,
@@ -69,10 +63,21 @@ pub fn serve(port: u16, hold: bool) {
             std::process::exit(1);
         }
     };
-    let app = match Workspace::open_with_hold(home.clone(), url.clone(), hold) {
+    if let Err(error) = lock.mark_running() {
+        eprintln!(
+            "can't persist startup marker in {}: {error}",
+            home.display()
+        );
+        std::process::exit(1);
+    }
+    let app = match Workspace::open_for_server(home.clone(), url.clone(), hold, lock.unclean) {
         Ok(a) => a,
         Err(e) => {
             eprintln!("can't start: {}", e.1);
+            eprintln!(
+                "Preserve the entire data directory including journals. With the server stopped, run acom doctor using the same ACOM_HOME ({}).",
+                home.display()
+            );
             std::process::exit(1);
         }
     };
@@ -85,11 +90,11 @@ pub fn serve(port: u16, hold: bool) {
         Err(e) => eprintln!("couldn't read startup hold status: {}", e.1),
         _ => {}
     }
-    {
+    let ticker = {
         let app = app.clone();
         thread::spawn(move || {
             loop {
-                thread::sleep(Duration::from_secs(1));
+                thread::park_timeout(Duration::from_secs(1));
                 if STOP_REQUESTED.load(Ordering::Relaxed) {
                     break;
                 }
@@ -107,8 +112,8 @@ pub fn serve(port: u16, hold: bool) {
                     issue.resolved();
                 }
             }
-        });
-    }
+        })
+    };
     while !STOP_REQUESTED.load(Ordering::Relaxed) {
         match server.recv_timeout(Duration::from_millis(100)) {
             Ok(Some(req)) => {
@@ -122,11 +127,26 @@ pub fn serve(port: u16, hold: bool) {
             }
         }
     }
-    if let Err(e) = app.shutdown() {
+    STOP_REQUESTED.store(true, Ordering::Relaxed);
+    ticker.thread().unpark();
+    let saved = app.shutdown();
+    let tick_stopped = ticker.join().is_ok();
+    if let Err(e) = saved {
         eprintln!(
             "couldn't save shutdown state: {}. Interrupted agents will be reconciled on restart.",
             e.1
         );
+    } else if !tick_stopped || Arc::strong_count(&app) > 1 {
+        eprintln!(
+            "Work was still in progress at shutdown. The next startup will check the databases."
+        );
+    } else {
+        drop(app);
+        if let Err(error) = lock.mark_stopped() {
+            eprintln!(
+                "Couldn't clear startup marker: {error}. The next startup will check the databases."
+            );
+        }
     }
     drop(lock);
 }

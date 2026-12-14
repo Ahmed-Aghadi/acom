@@ -78,22 +78,7 @@ fn token(project: &str, agent: i64, files: &[Entry]) -> String {
         .collect()
 }
 
-fn rename(from: &File, to: &File, name: &str) -> R<()> {
-    let name = CString::new(name).map_err(|_| bad("invalid captured filename"))?;
-    let result = unsafe {
-        libc::renameat2(
-            from.as_raw_fd(),
-            name.as_ptr(),
-            to.as_raw_fd(),
-            name.as_ptr(),
-            libc::RENAME_NOREPLACE,
-        )
-    };
-    if result != 0 {
-        return Err(crate::archive::io(std::io::Error::last_os_error()));
-    }
-    Ok(())
-}
+use crate::archive::move_exclusive as rename;
 
 fn recheck(logs: &File, files: &[Entry], agent: i64) -> R<()> {
     let current = entries(logs, agent)?;

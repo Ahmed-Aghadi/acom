@@ -89,7 +89,7 @@ cargo test --locked --offline -p tiny_http --lib
 cargo clippy --all-targets -- -D warnings
 cargo fmt --check
 cargo build && node --test tests/server.cjs tests/pagination.cjs tests/thread-access.cjs tests/wait-watch.cjs tests/subscriptions.cjs
-node --test tests/backup-revisions.cjs
+node --test tests/backup-revisions.cjs tests/startup-recovery.cjs
 node --test tests/storage.cjs tests/http-boundaries.cjs tests/process-cleanup.cjs
 node --test tests/failure-reporting.cjs
 node --test tests/token-usage.cjs tests/live-scope.cjs
@@ -101,6 +101,8 @@ cargo audit
 ```
 
 Use `benchmark_warm_overview` to time 100 unchanged polls against two synthetic projects containing 1,000 agents and 2,000 messages together. The timer excludes setup and the first load. `benchmark_native_revision_space` compares logical bytes, compressed payloads and the SQLite allocation after append, rewrite and truncation. Use the same profile, storage and fixture sizes when comparing revisions.
+
+Run `ACOM_CRASH_TEST=1 node --test tests/startup-recovery.cjs` with an isolated `ACOM_BINARY` and at least 1 GiB of free temporary space to exercise a real process interruption. The opt-in test kills its own held fixture server after a live compaction has written at least 16 MiB of rollback journal. It checks the journal survives offline inspection, verifies 2,048 payloads by checksum after restart, checks database integrity and verifies scratch cleanup and Issues. The operating system remains running throughout, so this does not simulate a power cut.
 
 Additional opt-in fixtures measure different costs. Use a disposable disk-backed test directory for I/O comparisons. Keep the profile and load comparable.
 

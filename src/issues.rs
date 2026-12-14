@@ -29,12 +29,18 @@ macro_rules! catalog {
 }
 
 catalog! {
+    UNCLEAN: "server.unclean", "warning", "Previous startup or shutdown was interrupted",
+        "SQLite checks passed for the registry, shared settings and registered project databases. Interrupted turns remain paused.",
+        "Check project files and recent activity before resuming agents. For a fuller check, stop the server and run acom doctor --deep.";
+    UNREGISTERED: "registry.unregistered", "error", "Unregistered project data found",
+        "Some project directories have no matching registry entry. Startup left them in place.",
+        "Preserve the full data directory. Stop the server and run acom doctor to identify the affected projects before adding folders again.";
     COMPACTION_RECOVERED: "storage.compaction_recovered", "warning", "Interrupted compaction cleaned up",
         "Startup verified the project database and removed temporary copies from interrupted compaction. The queue was not resumed.",
         "Scan unused database pages again if you still want to compact this project.";
     COMPACTION_REVIEW: "storage.compaction_review", "error", "Compaction files need review",
         "Startup could not safely clean up all temporary compaction files. They may contain private data.",
-        "Preserve the project directory and check the live database before reviewing leftover files.";
+        "Preserve the project directory. Stop the server and run acom doctor to check the project before reviewing leftover files.";
     NATIVE_REWRITE: "native.rewrite", "error", "Earlier session content changed",
         "A verified snapshot differs from previously saved content. The prior revision was retained.",
         "Compare the revisions and recover either copy if needed.";

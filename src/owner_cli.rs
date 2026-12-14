@@ -415,6 +415,80 @@ pub enum MetricsCommand {
     },
 }
 
+pub fn show_doctor(home: &std::path::Path, report: &Value) {
+    println!("ACOM_HOME  {}", home.display());
+    if report["restored"] == true {
+        println!(
+            "Recovered {} projects. Agent starts are held. {}",
+            report["projects"],
+            report["notes"].as_str().unwrap()
+        );
+        if let Some(warning) = report["warning"].as_str() {
+            println!("{warning}");
+        }
+        return;
+    }
+    if let Some(archive) = report["archive"].as_str() {
+        println!("Saved {archive}\n{}", report["notes"].as_str().unwrap());
+        for warning in report["warnings"].as_array().into_iter().flatten() {
+            println!("{}", warning.as_str().unwrap());
+        }
+        return;
+    }
+    println!(
+        "Checked {} databases across {} projects.",
+        report["checked"]["databases"], report["checked"]["projects"]
+    );
+    if report["unclean_shutdown"] == true {
+        println!(
+            "Previous startup or shutdown did not finish. The next startup will check core databases."
+        );
+    }
+    for issue in report["issues"].as_array().unwrap() {
+        println!(
+            "{}  {}  {}\n  {}",
+            issue["severity"].as_str().unwrap(),
+            issue["path"].as_str().unwrap(),
+            issue["error"].as_str().unwrap(),
+            issue["guidance"].as_str().unwrap()
+        );
+    }
+    if report["issue_overflow"] != 0 {
+        println!("{} additional findings omitted.", report["issue_overflow"]);
+    }
+    if report["ok"] == true {
+        println!("Required database checks passed.");
+    } else {
+        println!(
+            "Preserve the entire installation, including SQLite journals, before attempting recovery."
+        );
+    }
+    if report["registry_recovery"]["available"] == true {
+        println!(
+            "A verified registry copy is available. Run acom doctor --restore-registry to restore the project list with agent starts held. Previous global activity cannot be recovered this way."
+        );
+    } else if let Some(reason) = report["registry_recovery"]["reason"].as_str() {
+        println!("Registry recovery unavailable. {reason}");
+    }
+    if let Some(projects) = report["export_candidates"].as_array() {
+        println!(
+            "These projects passed the core checks. Offline export validates each archive separately."
+        );
+        for project in projects {
+            println!("  {}", project.as_str().unwrap());
+        }
+        if report["export_candidates_omitted"] != 0 {
+            println!(
+                "{} more projects passed.",
+                report["export_candidates_omitted"]
+            );
+        }
+        println!(
+            "Use acom doctor --export-project UUID --output /absolute/path/rescue.tar.zst to save a project's core and settings."
+        );
+    }
+}
+
 pub fn require_owner() {
     if my_id().is_some() {
         die("this command is for the user; launched agents must use their delegated commands");

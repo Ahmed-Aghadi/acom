@@ -15,7 +15,7 @@ async function until(label, check) {
   assert.fail('Timed out waiting for ' + label);
 }
 
-async function serve(root, home, binary, hold, run, {claudeOrigin, signal} = {}) {
+async function serve(root, home, binary, hold, run, {claudeOrigin, signal, simulateCrash = false} = {}) {
   const probe = net.createServer();
   probe.listen(0, '127.0.0.1');
   await once(probe, 'listening');
@@ -57,9 +57,11 @@ async function serve(root, home, binary, hold, run, {claudeOrigin, signal} = {})
     await run(api);
   } finally {
     signal?.removeEventListener('abort', stop);
-    stop();
+    if (simulateCrash) child.kill('SIGKILL');
+    else stop();
     const [code, reason] = await exit;
-    assert.ok(code === 0 || reason === 'SIGTERM', errors || `Unexpected server exit ${code} ${reason}`);
+    assert.ok(simulateCrash ? reason === 'SIGKILL' : code === 0 || reason === 'SIGTERM',
+      errors || `Unexpected server exit ${code} ${reason}`);
   }
 }
 

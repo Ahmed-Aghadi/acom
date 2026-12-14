@@ -2054,6 +2054,21 @@ enum Cmd {
         #[arg(long)]
         hold: bool,
     },
+    /// Check the local ACOM_HOME while the server is stopped. Read-only by default.
+    Doctor {
+        /// Run full integrity checks and include optional history, logs and native backups.
+        #[arg(long, conflicts_with_all=["restore_registry","export_project"])]
+        deep: bool,
+        /// Rebuild a missing registry from verified recovery metadata. Holds agent starts.
+        #[arg(long, conflicts_with = "export_project")]
+        restore_registry: bool,
+        /// Rescue one healthy project's core and settings as an importable archive.
+        #[arg(long,value_name="UUID",value_parser=project_uuid,requires="output")]
+        export_project: Option<String>,
+        /// New absolute .tar or .tar.zst file outside ACOM_HOME.
+        #[arg(long, requires = "export_project")]
+        output: Option<std::path::PathBuf>,
+    },
     /// Allow normal agent starts again in the specified scope.
     ReleaseHold {
         /// Release only the current folder's project (default: all projects, unless --project is supplied).
@@ -3212,6 +3227,31 @@ fn main() {
         Cmd::Storage { cmd } => owner_cli::storage(cmd),
         Cmd::Metrics { cmd, global } => owner_cli::metrics(cmd, global),
         Cmd::Watch { args } => owner_watch::run(args),
+        Cmd::Doctor {
+            deep,
+            restore_registry,
+            export_project,
+            output,
+        } => {
+            owner_cli::require_owner();
+            if cli_options().server.is_some() || explicit_project().is_some() {
+                die("doctor checks the local ACOM_HOME and does not accept --server or --project");
+            }
+            let home = app::acom_home();
+            let report = workspace::recovery::run(
+                &home,
+                deep,
+                restore_registry,
+                export_project.as_deref().zip(output.as_deref()),
+            )
+            .unwrap_or_else(|e| die(&format!("{}: {}", home.display(), e.1)));
+            if !output_json(&report) {
+                owner_cli::show_doctor(&home, &report);
+            }
+            if report["ok"] == false {
+                exit(1);
+            }
+        }
         Cmd::Serve { port, hold } => {
             owner_cli::require_owner();
             if cli_options().json || cli_options().server.is_some() || explicit_project().is_some()

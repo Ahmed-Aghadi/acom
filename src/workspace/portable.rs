@@ -4,6 +4,9 @@ use crate::archive::{self, Stage};
 use std::collections::BTreeSet;
 use std::fs::File;
 
+mod rescue;
+pub(crate) use rescue::rescue_project;
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Manifest {
@@ -29,6 +32,29 @@ enum Configuration {
         key: Option<String>,
         settings: Box<Settings>,
     },
+}
+
+fn publish_archive(
+    stage: &Stage,
+    destination: &Path,
+    manifest: Manifest,
+    mut files: Vec<(String, PathBuf, u64)>,
+    notes: &str,
+) -> R<Value> {
+    let path = stage.0.join("manifest.json");
+    let encoded = serde_json::to_vec(&manifest).map_err(|e| Fail(500, e.to_string()))?;
+    if encoded.len() > 1024 * 1024 {
+        return Err(bad("archive configuration manifest exceeds 1 MiB"));
+    }
+    fs::write(&path, &encoded).map_err(io_error)?;
+    files.insert(0, ("manifest.json".into(), path, encoded.len() as u64));
+    let publication_warning = archive::write_archive(destination, &files)?;
+    let mut warnings = manifest.warnings;
+    warnings.extend(publication_warning);
+    Ok(
+        json!({"exported":true,"project":manifest.project,"archive":destination,"files":files.len(),
+        "snapshot_at":manifest.exported_at,"warnings":warnings,"metrics_error":manifest.metrics_error,"notes":notes}),
+    )
 }
 
 impl Workspace {
@@ -126,25 +152,13 @@ impl Workspace {
             metrics_error: snapshot["metrics_error"].as_str().map(str::to_owned),
             warnings,
         };
-        let path = stage.0.join("manifest.json");
-        let encoded = serde_json::to_vec(&manifest).map_err(|e| Fail(500, e.to_string()))?;
-        if encoded.len() > 1024 * 1024 {
-            return Err(bad("archive configuration manifest exceeds 1 MiB"));
-        }
-        fs::write(&path, encoded).map_err(io_error)?;
-        files.insert(
-            0,
-            (
-                "manifest.json".into(),
-                path.clone(),
-                fs::metadata(&path).map_err(io_error)?.len(),
-            ),
-        );
-        let publication_warning = archive::write_archive(Path::new(destination), &files)?;
-        let mut warnings = manifest.warnings;
-        warnings.extend(publication_warning);
-        let receipt = json!({"exported":true,"project":id,"archive":destination,"files":files.len(),"snapshot_at":manifest.exported_at,"warnings":warnings,"metrics_error":manifest.metrics_error,
-            "notes":"Core state and effective settings are consistent snapshots. Activity and native backups reflect the captured state at export. Recover native files explicitly to a separate directory. The archive contains private project data."});
+        let receipt = publish_archive(
+            &stage,
+            Path::new(destination),
+            manifest,
+            files,
+            "Core state and effective settings are consistent snapshots. Activity and native backups reflect the captured state at export. Recover native files explicitly to a separate directory. The archive contains private project data.",
+        )?;
         if let Err(error) = engine.lock().log(Some(1), by, "exported project snapshot") {
             let mut receipt = receipt;
             receipt["audit_warning"] = json!(error.1);
@@ -278,7 +292,7 @@ impl Workspace {
                             params![id, config],
                         )?;
                     }
-                    transaction.execute("INSERT INTO workspace_projects(id,path,name,created_at,source_instance,imported_at) VALUES(?,?,?,?,?,?)",params![project.id,project.path,project.name,project.created_at,project.source_instance,project.imported_at])?;
+                    recovery::register(&transaction, &project)?;
                     transaction.execute("DELETE FROM workspace_imports WHERE project=?", [&id])?;
                     let identity = match config {
                         Some(1) => Some(("default".into(), "Default".into())),
@@ -372,11 +386,25 @@ impl Workspace {
 
     // A process can stop before import has an intent row, or during an export
     // or inspection. All three use the same temporary stage directory.
-    pub(super) fn recover_unregistered_stages(&self) -> R<()> {
+    pub(super) fn recover_unregistered_stages(&self, records: &[Project]) -> R<()> {
         let mut stages = Vec::new();
+        let mut unregistered = 0;
         for entry in fs::read_dir(self.home.join("projects")).map_err(io_error)? {
             let entry = entry.map_err(io_error)?;
             let name = entry.file_name();
+            // A stop between reserving a UUID and committing its registry row
+            // can leave a complete core. Only report these, never adopt or move them.
+            if let Some(id) = name.to_str()
+                && validate_uuid(id).is_ok()
+            {
+                if records
+                    .binary_search_by_key(&id, |p| p.id.as_str())
+                    .is_err()
+                {
+                    unregistered += 1;
+                }
+                continue;
+            }
             let Some(id) = name
                 .to_str()
                 .and_then(|name| name.strip_prefix(".acom-stage-"))
@@ -403,6 +431,15 @@ impl Workspace {
         }
         if !stages.is_empty() {
             self.sync_directories()?;
+        }
+        let issue = self.global.issue(crate::issues::UNREGISTERED, None);
+        if unregistered > 0 {
+            eprintln!(
+                "{unregistered} unregistered entries under projects/. Preserve the installation and run acom doctor with the server stopped."
+            );
+            issue.record(json!({"unregistered_projects":unregistered}));
+        } else {
+            issue.resolved();
         }
         Ok(())
     }

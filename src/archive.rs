@@ -1,8 +1,10 @@
 //! A regular-file ustar subset with optional streaming Zstandard compression.
 use crate::app::{Fail, R, bad};
 use std::collections::BTreeSet;
+use std::ffi::CString;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -13,6 +15,23 @@ const MAX_SECONDS: u64 = 900;
 
 pub fn io(error: std::io::Error) -> Fail {
     Fail(500, error.to_string())
+}
+
+pub(crate) fn move_exclusive(from: &File, to: &File, name: &str) -> R<()> {
+    let name = CString::new(name).map_err(|_| bad("invalid file name"))?;
+    let result = unsafe {
+        libc::renameat2(
+            from.as_raw_fd(),
+            name.as_ptr(),
+            to.as_raw_fd(),
+            name.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    };
+    if result != 0 {
+        return Err(io(std::io::Error::last_os_error()));
+    }
+    Ok(())
 }
 
 pub struct Stage(pub PathBuf);

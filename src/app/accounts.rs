@@ -55,6 +55,35 @@ pub(super) const TABLES: &[&str] = &[
     "global_settings",
 ];
 
+pub(crate) fn check_saved_configs(db: &Connection, attached: bool) -> R<()> {
+    let sql = if attached {
+        "SELECT id,settings FROM global.configs"
+    } else {
+        "SELECT id,settings FROM configs"
+    };
+    for saved in rows(db, sql, [])? {
+        let text = saved["settings"].as_str().ok_or_else(|| {
+            bad(format!(
+                "invalid saved settings type for config {}; saved data has not been changed",
+                saved["id"]
+            ))
+        })?;
+        let settings: Settings = serde_json::from_str(text).map_err(|e| {
+            bad(format!(
+                "invalid saved settings for config {}: {e}; saved data has not been changed",
+                saved["id"]
+            ))
+        })?;
+        settings.check().map_err(|e| {
+            bad(format!(
+                "invalid saved settings for config {}: {}; saved data has not been changed",
+                saved["id"], e.1
+            ))
+        })?;
+    }
+    Ok(())
+}
+
 /// Project and shared-account writes use SQLite's multi-file rollback journal.
 /// Metrics are deliberately not attached: their WAL/checkpoint lifecycle is optional.
 pub(super) fn initialize(db: &Connection, path: Option<&Path>) -> R<()> {
@@ -86,26 +115,7 @@ pub(super) fn initialize(db: &Connection, path: Option<&Path>) -> R<()> {
         ));
     }
     if populated {
-        for saved in rows(db, "SELECT id,settings FROM global.configs", [])? {
-            let text = saved["settings"].as_str().ok_or_else(|| {
-                bad(format!(
-                    "invalid saved settings type for config {}; saved data has not been changed",
-                    saved["id"]
-                ))
-            })?;
-            let settings: Settings = serde_json::from_str(text).map_err(|e| {
-                bad(format!(
-                    "invalid saved settings for config {}: {e}; saved data has not been changed",
-                    saved["id"]
-                ))
-            })?;
-            settings.check().map_err(|e| {
-                bad(format!(
-                    "invalid saved settings for config {}: {}; saved data has not been changed",
-                    saved["id"], e.1
-                ))
-            })?;
-        }
+        check_saved_configs(db, true)?;
     }
     db.execute_batch(
         "PRAGMA main.journal_mode=DELETE; PRAGMA main.synchronous=EXTRA;

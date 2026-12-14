@@ -145,6 +145,8 @@ New activity and native session databases use smaller SQLite pages to reduce ove
 
 Ctrl-C or SIGTERM stops owned workers and tools, then releases their locks. Interrupted working turns become **restart-paused**; idle agents and existing pauses retain their state. Restarting the server does not resume interrupted turns automatically. Use **Resume restart-paused** when ready.
 
+After an interrupted startup or shutdown, acom checks the registry, shared settings and project databases before serving requests. Review **Issues** and recent activity before resuming agents. If startup fails, **preserve the entire data directory, including SQLite journal files**. With the server stopped, use `acom doctor` to find the affected files. [Recovery instructions](docs/usage.md#check-an-installation-after-a-crash) cover deeper checks, restoring a missing project list and exporting a healthy project when another one is damaged.
+
 Use a fresh data directory for this storage format. If you keep an older installation, give the new server its own `ACOM_HOME`, executable and port. See [storage, restarts and upgrades](docs/usage.md#storage-restarts-and-upgrades) and [project archives](docs/usage.md#project-archives).
 
 ## Troubleshooting

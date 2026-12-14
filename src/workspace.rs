@@ -5,12 +5,14 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
-use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 mod dashboard;
+mod doctor;
 mod portable;
+pub(crate) mod recovery;
 
 const LAYOUT_FILE: &str = "workspace.json";
 const PAGE_LIMIT: usize = 200;
@@ -44,7 +46,7 @@ struct Layout {
     version: u32,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 struct Project {
     id: String,
     path: String,
@@ -52,6 +54,17 @@ struct Project {
     created_at: i64,
     source_instance: String,
     imported_at: Option<i64>,
+}
+
+fn project_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Project> {
+    Ok(Project {
+        id: row.get(0)?,
+        path: row.get(1)?,
+        name: row.get(2)?,
+        created_at: row.get(3)?,
+        source_instance: row.get(4)?,
+        imported_at: row.get(5)?,
+    })
 }
 
 #[derive(Serialize)]
@@ -77,9 +90,22 @@ impl Workspace {
         Self::open_with_hold(home, url, false)
     }
 
+    #[cfg(test)]
     pub fn open_with_hold(home: PathBuf, url: String, hold: bool) -> R<Arc<Self>> {
-        prepare_layout(&home)?;
+        Self::open_for_server(home, url, hold, false)
+    }
+
+    pub(crate) fn open_for_server(
+        home: PathBuf,
+        url: String,
+        hold: bool,
+        unclean: bool,
+    ) -> R<Arc<Self>> {
+        let fresh = prepare_layout(&home)?;
         let home = fs::canonicalize(home).map_err(io_error)?;
+        let existing = (!fresh)
+            .then(|| recovery::check_existing(&home, unclean))
+            .transpose()?;
         let url = url.trim_end_matches('/').to_owned();
         let global_home = home.join("global");
         if global_home.try_exists().map_err(io_error)? {
@@ -97,6 +123,27 @@ impl Workspace {
         let instance_id = {
             let st = global.lock();
             st.db.execute_batch(SCHEMA)?;
+            let saved = st
+                .db
+                .query_row(
+                    "SELECT instance_id FROM workspace_identity WHERE id=1",
+                    [],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()?;
+            let instance_id = match saved {
+                Some(id) => {
+                    validate_uuid(&id)?;
+                    id
+                }
+                None => {
+                    let id = crate::harness::try_new_uuid().map_err(io_error)?;
+                    st.db
+                        .execute("INSERT INTO workspace_identity VALUES(1,?)", [&id])?;
+                    id
+                }
+            };
+            recovery::initialize_index(&st.db)?;
             if hold {
                 let transaction = st.db.unchecked_transaction()?;
                 transaction.execute("INSERT OR IGNORE INTO workspace_start_hold VALUES(1)", [])?;
@@ -109,31 +156,16 @@ impl Workspace {
                 transaction.commit()?;
             }
             st.db.execute("DELETE FROM global.shared_lock_queue", [])?;
-            let saved = st
-                .db
-                .query_row(
-                    "SELECT instance_id FROM workspace_identity WHERE id=1",
-                    [],
-                    |row| row.get::<_, String>(0),
-                )
-                .optional()?;
-            match saved {
-                Some(id) => {
-                    validate_uuid(&id)?;
-                    id
-                }
-                None => {
-                    let id = crate::harness::try_new_uuid().map_err(io_error)?;
-                    st.db
-                        .execute("INSERT INTO workspace_identity VALUES(1,?)", [&id])?;
-                    id
-                }
-            }
+            instance_id
         };
         crate::app::private_directory(&home.join("projects")).map_err(io_error)?;
         crate::app::private_directory(&home.join("trash")).map_err(io_error)?;
         require_directory(&home.join("projects"))?;
         require_directory(&home.join("trash"))?;
+        if fresh {
+            recovery::sync_directory(&home.join("global"))?;
+            recovery::sync_directory(&home)?;
+        }
         let workspace = Arc::new(Self {
             home,
             url,
@@ -149,38 +181,26 @@ impl Workspace {
             .initialize_metric_origin(&workspace.instance_id, None)?;
         workspace.recover_removals()?;
         workspace.recover_imports()?;
-        workspace.recover_unregistered_stages()?;
-        for project in workspace.records()? {
-            validate_uuid(&project.id)?;
-            validate_uuid(&project.source_instance)?;
+        let records = workspace.records()?;
+        workspace.recover_unregistered_stages(&records)?;
+        if let Some(shared) = existing {
+            for project in &records {
+                recovery::check_project(
+                    &workspace.home,
+                    &shared,
+                    &workspace.instance_id,
+                    project,
+                    unclean,
+                )
+                .map_err(|e| e.at(format!("projects/{}/acom.db", project.id)))?;
+            }
+        }
+        for project in records {
             let directory = workspace.project_directory(&project.id);
-            require_directory(&directory)?;
-            if !directory.join("acom.db").is_file() {
-                return Err(conflict(format!(
-                    "project {} has no state database; restore it before starting",
-                    project.id
-                )));
-            }
             let reconcile_started = now();
-            let engine = workspace.open_engine(&project.id, directory)?;
-            let (name, path) = engine.lock().project(1)?;
-            if name != project.name || path != project.path {
-                return Err(conflict(format!(
-                    "project {} registry and saved project identity differ",
-                    project.id
-                )));
-            }
-            let count: i64 =
-                engine
-                    .lock()
-                    .db
-                    .query_row("SELECT count(*) FROM projects", [], |row| row.get(0))?;
-            if count != 1 {
-                return Err(conflict(format!(
-                    "project {} must contain exactly one local project",
-                    project.id
-                )));
-            }
+            let engine = workspace
+                .open_engine(&project.id, directory)
+                .map_err(|e| e.at(format!("projects/{}/acom.db", project.id)))?;
             crate::storage::compact::recover_stages(&engine);
             engine.initialize_metric_origin(&workspace.instance_id, project.imported_at)?;
             let reconciled = crate::app::rows(
@@ -198,6 +218,16 @@ impl Workspace {
             .lock()
             .db
             .execute("UPDATE global.usage_checks SET in_flight=0", [])?;
+        if unclean {
+            let projects = workspace.projects().len();
+            eprintln!(
+                "Previous startup or shutdown was interrupted. SQLite checks passed for the registry, shared settings and {projects} project databases. Review Issues before resuming interrupted agents."
+            );
+            workspace
+                .global
+                .issue(crate::issues::UNCLEAN, None)
+                .record(json!({"projects_checked":projects,"databases_checked":projects+2}));
+        }
         Ok(workspace)
     }
 
@@ -237,16 +267,7 @@ impl Workspace {
         let st = self.global.lock();
         let mut statement=st.db.prepare("SELECT id,path,name,created_at,source_instance,imported_at FROM workspace_projects ORDER BY id")?;
         statement
-            .query_map([], |row| {
-                Ok(Project {
-                    id: row.get(0)?,
-                    path: row.get(1)?,
-                    name: row.get(2)?,
-                    created_at: row.get(3)?,
-                    source_instance: row.get(4)?,
-                    imported_at: row.get(5)?,
-                })
-            })?
+            .query_map([], project_from_row)?
             .collect::<rusqlite::Result<Vec<_>>>()
             .map_err(Into::into)
     }
@@ -254,9 +275,7 @@ impl Workspace {
     fn record(&self, id: &str) -> R<Project> {
         validate_uuid(id)?;
         self.global.lock().db.query_row(
-            "SELECT id,path,name,created_at,source_instance,imported_at FROM workspace_projects WHERE id=?",[id],|row|Ok(Project {
-                id:row.get(0)?,path:row.get(1)?,name:row.get(2)?,created_at:row.get(3)?,source_instance:row.get(4)?,imported_at:row.get(5)?,
-            }),
+            "SELECT id,path,name,created_at,source_instance,imported_at FROM workspace_projects WHERE id=?",[id],project_from_row,
         ).optional()?.ok_or_else(||not_found(format!("no project {id}")))
     }
 
@@ -409,16 +428,10 @@ impl Workspace {
                     })?;
             let mut statement=st.db.prepare("SELECT id,path,name,created_at,source_instance,imported_at FROM workspace_projects WHERE id>? ORDER BY id LIMIT ?")?;
             let records = statement
-                .query_map(params![after.unwrap_or(""), (limit + 1) as i64], |row| {
-                    Ok(Project {
-                        id: row.get(0)?,
-                        path: row.get(1)?,
-                        name: row.get(2)?,
-                        created_at: row.get(3)?,
-                        source_instance: row.get(4)?,
-                        imported_at: row.get(5)?,
-                    })
-                })?
+                .query_map(
+                    params![after.unwrap_or(""), (limit + 1) as i64],
+                    project_from_row,
+                )?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             (records, total)
         };
@@ -495,10 +508,12 @@ impl Workspace {
                 imported_at: None,
             };
             let mut summary = self.summary(&project, &engine)?;
+            recovery::sync_directory(&directory)?;
+            recovery::sync_directory(&self.home.join("projects"))?;
             {
                 let st = self.global.lock();
                 let transaction = st.db.unchecked_transaction()?;
-                transaction.execute("INSERT INTO workspace_projects(id,path,name,created_at,source_instance,imported_at) VALUES(?,?,?,?,?,?)",params![project.id,project.path,project.name,project.created_at,project.source_instance,project.imported_at])?;
+                recovery::register(&transaction, &project)?;
                 transaction.execute(
                     "INSERT INTO global.config_uses(project,config) VALUES(?,1)",
                     [&project.id],
@@ -738,7 +753,7 @@ impl Workspace {
         let st = self.global.lock();
         let transaction = st.db.unchecked_transaction()?;
         transaction.execute("DELETE FROM workspace_allowed_starts WHERE project=?", [id])?;
-        transaction.execute("DELETE FROM workspace_projects WHERE id=?", [id])?;
+        recovery::unregister(&transaction, id)?;
         transaction.execute("DELETE FROM global.config_uses WHERE project=?", [id])?;
         transaction.execute("UPDATE global.shared_locks SET projects=(SELECT json_group_array(value) FROM json_each(projects) WHERE value<>?1)
             WHERE EXISTS(SELECT 1 FROM json_each(projects) WHERE value=?1)",[id])?;
@@ -997,22 +1012,32 @@ pub(crate) fn require_directory(path: &Path) -> R<()> {
     Ok(())
 }
 
-fn prepare_layout(home: &Path) -> R<()> {
+fn validate_layout(marker: &Path) -> R<()> {
+    let metadata = fs::symlink_metadata(marker).map_err(io_error)?;
+    if !metadata.is_file() || metadata.nlink() != 1 || metadata.len() > 4096 {
+        return Err(conflict("invalid workspace layout marker"));
+    }
+    let layout: Layout = serde_json::from_reader(crate::archive::regular(marker)?)
+        .map_err(|error| conflict(format!("invalid workspace layout marker: {error}")))?;
+    if layout.format != "acom-workspace" || layout.version != 1 {
+        return Err(conflict(
+            "unsupported workspace data format; saved data has not been changed",
+        ));
+    }
+    Ok(())
+}
+
+fn prepare_layout(home: &Path) -> R<bool> {
     if fs::symlink_metadata(home.join("acom.db")).is_ok() {
         return Err(conflict(
             "this directory contains the previous acom format; keep it as a backup and select a fresh ACOM_HOME",
         ));
     }
     let marker = home.join(LAYOUT_FILE);
-    match fs::read(&marker) {
-        Ok(bytes) => {
-            let layout: Layout = serde_json::from_slice(&bytes)
-                .map_err(|error| conflict(format!("invalid workspace layout marker: {error}")))?;
-            if layout.format != "acom-workspace" || layout.version != 1 {
-                return Err(conflict(
-                    "unsupported workspace data format; saved data has not been changed",
-                ));
-            }
+    match fs::symlink_metadata(&marker) {
+        Ok(_) => {
+            validate_layout(&marker)?;
+            Ok(false)
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             if home.try_exists().map_err(io_error)? {
@@ -1037,10 +1062,11 @@ fn prepare_layout(home: &Path) -> R<()> {
             file.write_all(b"{\"format\":\"acom-workspace\",\"version\":1}\n")
                 .map_err(io_error)?;
             file.sync_all().map_err(io_error)?;
+            recovery::sync_directory(home)?;
+            Ok(true)
         }
-        Err(error) => return Err(io_error(error)),
+        Err(error) => Err(io_error(error)),
     }
-    Ok(())
 }
 
 fn combined_errors(errors: Vec<String>) -> R<()> {

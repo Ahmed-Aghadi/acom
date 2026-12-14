@@ -13,6 +13,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use crate::paging::fingerprint;
 pub use crate::paging::{PageQuery, bounded_record};
 mod accounts;
+pub(crate) use accounts::check_saved_configs;
 mod agent_query;
 mod agent_sort;
 mod controls;
@@ -861,7 +862,7 @@ pub struct App {
     pub metric_history: Mutex<metric_history::History>,
 }
 
-const SCHEMA: &str = "
+pub(crate) const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS projects (id INTEGER PRIMARY KEY AUTOINCREMENT, path TEXT NOT NULL UNIQUE, name TEXT NOT NULL, created_at INTEGER NOT NULL,
   config INTEGER DEFAULT 1, custom TEXT);
 CREATE TABLE IF NOT EXISTS agents (
@@ -1154,7 +1155,7 @@ fn initialize_views(db: &Connection) -> R<()> {
 
 /// Development schemas changed before release; don't serve a half-working old
 /// database or alter its records. Starting with a separate ACOM_HOME is safe.
-fn check_stored_schema(db: &Connection) -> R<()> {
+pub(crate) fn check_stored_schema(db: &Connection) -> R<()> {
     let populated: bool = db.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table')",
         [],

@@ -265,6 +265,9 @@ Agent commands use positive `ACOM_ID` caller identity and act on the agent's pro
 | Command | What it does |
 |---|---|
 | `acom serve [--port N] [--hold]` | Run the server (one per data directory). With `--hold`, hold agent starts in all projects before scheduling begins |
+| `acom doctor [--deep]` | Owner-only offline check of the local data directory. Required failures set status 1. `--deep` also checks optional SQLite stores and uses full integrity checks. |
+| `acom doctor --restore-registry` | Restore an absent installation registry from verified recovery metadata with a persistent hold on all agent starts. |
+| `acom doctor --export-project UUID --output PATH` | Rescue one healthy project into a new private `.tar` or `.tar.zst` outside the installation with its core and effective settings. |
 | `acom release-hold [--current-project]` | Release one project (also via `--project UUID`) or, by default, the installation hold |
 | `acom projects` | List projects |
 | `acom project read <ID>` | One bounded project record |
@@ -673,7 +676,7 @@ Writers record operation-specific facts up to 2,048 JSON bytes, excluding raw er
 ACOM_HOME/
   workspace.json, port, serve.lock
   global/acom.db             registry and installation identity
-  global/shared.db           configuration templates, settings, account journal/readings
+  global/shared.db           configuration templates, settings, account journal/readings, registry recovery metadata
   global/issues.db           optional operational issue history
   global/metrics.db          optional account/check history only
   projects/<UUID>/acom.db    authoritative project coordination/accounting/drafts
@@ -685,7 +688,15 @@ ACOM_HOME/
 
 The format is fresh-only. Old root-database layouts and incompatible application/schema versions are rejected without migration or automatic deletion; use a backed-up separate data directory. Schema definitions live in [app.rs](src/app.rs), its focused modules, [workspace.rs](src/workspace.rs) and [metrics.rs](src/metrics.rs), rather than a second column inventory here. Project engines keep internal project row 1; that implementation detail is never a public project identity. Removed duplicate agent token columns, frozen-lock fields and unknown-membership backfill are not retained.
 
+The server and offline doctor take exclusive locks on the home directory and existing `serve.lock`. The server creates the file if necessary, records a running marker only after acquiring the locks and binding its port, and clears it after a successful shutdown. A remaining marker triggers SQLite quick checks on the registry, shared state and registered cores before requests are served. SQLite handles hot rollback journals on writable startup. A successful check records `server.unclean` in Issues. A missing marker from an older build does not establish a clean shutdown.
+
+A workspace marker requires an existing, nonempty registry and shared database. Required databases must be regular files with a single link. Startup rejects mismatched identities and missing or unreadable registered cores, identifies the failure and recommends offline diagnosis. Unregistered UUID entries are reported in Issues and preserved.
+
 A compaction stage uses a private directory, a synced marker binding its UUID to the original core's device and inode, and a fixed list of temporary filenames. Recovery checks the live core and removes only verified scratch. Unrecognized, linked and legacy files stay in place with a review issue. Recovery never replays a compaction queue or promotes a temporary database.
+
+The registry ID, revision and project metadata are mirrored in the attached shared database. The first compatible startup creates the copy. Project registration, import and removal maintain both copies within the same transaction. Offline repair requires an absent registry, no SQLite sidecars on required inputs, an exact project directory set, matching identities, configuration references and recording origins. It validates a staged database with the previous revision and an installation-wide start hold, then publishes without replacement. Lost registry-only records are outside the repair scope. A post-publication sync failure returns a warning about the applied change.
+
+`doctor` rejects remote and project selectors and mutually exclusive actions. Offline checks never open an application engine or replay journals. SQLite reads are immutable after checking for sidecars. Blocked checks identify the affected path. Directory scans and the registry check are limited to 10,000 entries each. Diagnostics report up to 1,000 findings and a count of further findings. Optional store failures are warnings. When project checks fail and the installation checks passed, the report lists up to 100 project IDs that passed the core checks and counts additional candidates. Rescue export requires a healthy registry, shared state and selected core. The archive omits metric history, activity, native backups and issues. See the [offline recovery workflow](docs/usage.md#check-an-installation-after-a-crash).
 
 Core and shared writes use on-disk DELETE journals and EXTRA synchronization for atomic attached transactions. Activity, operational issues and native backup writes also use DELETE and EXTRA. [SQLite documents the extra directory sync after journal deletion](https://www.sqlite.org/pragma.html#pragma_synchronous). Optional metrics use a separate WAL database and never participate in core commits. Shared account/configuration events replay transactionally once into each project's history with a durable cursor. New identity/reactivation/subscription baselines catch up first; a bounded backlog refuses registration rather than silently skipping crossings. Saved-configuration references prevent concurrent deletion/apply races. Detached workers and callbacks are qualified by project home/URL plus process/turn identity, not a globally reusable numeric ID.
 
