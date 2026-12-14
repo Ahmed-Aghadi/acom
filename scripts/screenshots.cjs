@@ -47,14 +47,10 @@ async function main() {
     project = await api('POST', '/projects', { path: projectDir });
     const runtimeHome = projectHome(home, project.id);
     const now = Math.floor(Date.now() / 1000);
-    const registry = new DatabaseSync(path.join(home, 'global', 'acom.db'));
-    try { registry.prepare('UPDATE workspace_projects SET path=?,name=? WHERE id=?').run('/workspace/sample-app', 'sample-app', project.id); }
-    finally { registry.close(); }
     const db = new DatabaseSync(path.join(runtimeHome, 'acom.db'));
     try {
       db.exec('PRAGMA busy_timeout=5000');
       db.exec('BEGIN');
-      db.prepare('UPDATE projects SET path=?,name=? WHERE id=1').run('/workspace/sample-app', 'sample-app');
       db.exec('DELETE FROM activity WHERE project=1');
       const insert = db.prepare(`INSERT INTO agents(id,project,name,grp,task,harness,model,effort,state,status_text,pause_reason,pause_from,paused_at,launched_by,launched_at,turns)
         VALUES(?,1,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
@@ -114,6 +110,15 @@ async function main() {
     } finally { db.close(); }
     browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM || undefined, headless: true });
     const page = await browser.newPage({ viewport: { width: 1600, height: 1000 }, deviceScaleFactor: 1, colorScheme: 'dark', locale: 'en-US', timezoneId: 'UTC' });
+    // Mask temporary paths only in the capture. Editing the registry directly
+    // would leave its recovery index out of sync before the next project add.
+    await page.route(url => ['/overview','/projects','/dashboard'].includes(url.pathname), async route => {
+      const response = await route.fetch();
+      const json = JSON.parse(await response.text(), (key, value) =>
+        key === 'path' && typeof value === 'string' && path.dirname(value) === root
+          ? '/workspace/' + path.basename(value) : value);
+      await route.fulfill({response, json});
+    });
     const pageErrors = [];
     page.on('pageerror', error => pageErrors.push(error.message));
     const images = process.env.ACOM_SCREENSHOT_DIR || path.resolve(__dirname, '../docs/images');
@@ -164,10 +169,7 @@ async function main() {
     for (const name of ['client-app', 'release-tools']) {
       const folder = path.join(root, name);
       fs.mkdirSync(folder);
-      const added = await api('POST', '/projects', {path:folder});
-      const registry = new DatabaseSync(path.join(home, 'global', 'acom.db'));
-      try { registry.prepare('UPDATE workspace_projects SET path=? WHERE id=?').run('/workspace/' + name, added.id); }
-      finally { registry.close(); }
+      await api('POST', '/projects', {path:folder});
     }
     const shared = new DatabaseSync(path.join(home, 'global', 'shared.db'));
     try {

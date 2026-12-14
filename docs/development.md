@@ -190,7 +190,7 @@ Keep a private record per attempt with the revision, prompt hash, timing, reques
 
 ## Screenshots
 
-The README images show the actual dark-mode server/UI with synthetic sample data: the installation dashboard, project overview, agent details, project settings, a conversation and project-wide message search. The dashboard uses a sample usage reading and global lock. No model turns run. The script uses a temporary data directory, an empty client PATH and isolated provider configuration; it never reads your acom database. It requires the optional Playwright setup above and a built binary.
+The README images show the actual dark-mode server/UI with synthetic sample data: the installation dashboard, project overview, agent details, project settings, a conversation and project-wide message search. The dashboard uses a sample usage reading and global lock. The browser substitutes `/workspace/` for temporary project paths in the capture. Keep the registry and recovery index intact when adding sample projects. No model turns run. The script uses a temporary data directory, an empty client PATH and isolated provider configuration; it never reads your acom database. It requires the optional Playwright setup above and a built binary.
 
 ```sh
 node scripts/screenshots.cjs
