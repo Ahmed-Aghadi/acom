@@ -1,0 +1,221 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>acom · User guide</title>
+  <script>
+    (() => {
+      let theme;
+      try { theme = localStorage.getItem('acom:theme'); } catch (_) {}
+      document.documentElement.dataset.theme = ['light','dark'].includes(theme) ? theme : matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+    })();
+  </script>
+  <link rel="stylesheet" href="/assets/workspace.css">
+  <style>
+    body { background:var(--panel); }
+    header { background:var(--rail); color:var(--rail-ink); }
+    .guide-width { width:min(1160px,100% - 48px); margin:auto; }
+    header .guide-width { display:flex; align-items:center; gap:20px; min-height:66px; }
+    header .brand { text-decoration:none; }
+    header strong { margin-right:auto; font-size:16px; }
+    header a:not(.brand) { color:var(--rail-ink); }
+    .reader { display:grid; grid-template-columns:276px minmax(0,1fr); gap:clamp(32px,5vw,84px); }
+    #contents { position:sticky; top:0; align-self:start; display:flex; flex-direction:column; max-height:100dvh; padding:30px 20px 18px 0; border-right:1px solid var(--line); }
+    #browse { display:none; }
+    #index { display:flex; flex-direction:column; min-height:0; }
+    #count { color:var(--muted); font-size:13px; margin:14px 6px 6px; }
+    #topics { overflow:auto; padding:5px; margin:0 -5px; scrollbar-width:thin; }
+    #topics a { display:block; padding:8px 10px; border-radius:7px; color:var(--secondary); text-decoration:none; }
+    #topics a.subtopic { padding-left:24px; }
+    #topics a:hover { background:var(--surface); }
+    #topics a[aria-current] { color:var(--accent); background:var(--accent-soft); font-weight:650; }
+    #topics small { display:block; overflow-wrap:anywhere; font-size:13px; color:var(--muted); margin-top:3px; }
+    #topics mark { color:var(--accent); font-weight:700; background:transparent; }
+    #guide { grid-column:2; max-width:760px; padding:34px 0 60px; font-size:16px; line-height:1.68; overflow-wrap:anywhere; }
+    #title { font-size:clamp(28px,3vw,38px); margin:0 0 20px; outline:none; }
+    #guide li { margin:0 0 12px; padding-left:4px; }
+    #guide li::marker { color:var(--accent); font-weight:650; }
+    #guide :is(ol,ul) { padding-left:1.5em; }
+    #guide blockquote { background:var(--accent-soft); padding:12px 18px; border-left:3px solid var(--accent); margin:16px 0; border-radius:0 8px 8px 0; }
+    #guide blockquote p { margin:0; }
+    #guide :is(pre,code) { font:0.9em/1.6 var(--mono); background:var(--surface); border-radius:5px; }
+    #guide code { padding:2px 4px; }
+    #guide pre { border-radius:9px; padding:16px; overflow:auto; }
+    #guide pre code { padding:0; font:inherit; }
+    #guide table { font-size:15px; margin:20px 0; }
+    #guide th { font-size:14px; font-weight:650; }
+    #guide :is(td,th) { padding:11px 12px; }
+    #guide a[target]::after { content:' ↗'; font-size:0.8em; }
+    #terminal { color:var(--muted); font-size:14px; margin-top:28px; }
+    #adjacent { display:flex; gap:20px; border-top:1px solid var(--line); margin-top:24px; padding-top:16px; }
+    #adjacent a { flex:1; }
+    #adjacent a[rel=next] { text-align:right; margin-left:auto; }
+    @media (max-width:800px) {
+      .guide-width { width:calc(100% - 32px); }
+      header .guide-width { min-height:56px; gap:14px; }
+      header .brand { font-size:21px; gap:6px; }
+      header .brand-mark { width:26px; height:26px; }
+      header strong { font-size:14px; }
+      .reader { display:block; }
+      #contents { position:static; border:none; padding:16px 0 0; }
+      #browse { display:block; text-align:left; width:100%; font-weight:600; }
+      #browse::after { content:'+'; float:right; }
+      #browse[aria-expanded=true]::after { content:'−'; }
+      #browse[aria-expanded=false] + #index { display:none; }
+      #index { margin-top:10px; max-height:55dvh; }
+      #query { font-size:16px; }
+      #guide { padding:22px 0 48px; }
+      #guide :is(td,th) { padding:8px 6px; }
+      #guide table { font-size:14px; }
+      #guide pre { white-space:pre-wrap; }
+    }
+  </style>
+</head>
+<body>
+  <header><div class="guide-width">
+    <a class="brand" href="/" aria-label="acom, all projects"><svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="9" fill="currentColor"/><path fill="#15382f" d="M5 24 14 7h5l-9 17zm9 0 6.6-12.5L27 24h-5l-1.5-3-1.5 3z"/></svg>acom</a>
+    <strong>User guide</strong>
+    <a href="/assets/user-guide.md">Plain text</a>
+  </div></header>
+  <div class="guide-width reader">
+    <aside id="contents" hidden>
+      <button type="button" id="browse" aria-expanded="false" aria-controls="index">Browse and search topics</button>
+      <div id="index">
+        <input type="search" id="query" placeholder="Search the guide" aria-label="Search the guide" aria-controls="topics">
+        <div id="count" role="status"></div>
+        <nav id="topics" aria-label="Guide topics"></nav>
+      </div>
+    </aside>
+    <main id="guide">
+      <h1 id="title" tabindex="-1">User guide</h1>
+      <div id="content"><p>Read the <a href="/assets/user-guide.md">plain text guide</a> or run <code>acom usage</code> in a terminal.</p></div>
+      <div id="terminal" hidden>In a terminal, run <code></code></div>
+      <nav id="adjacent" aria-label="Other topics"></nav>
+    </main>
+  </div>
+  <script src="/assets/markdown-it-15.0.3.min.js" integrity="sha384-ARStLecQmtLYjBgfD3+w+irhiSoLTnFk/ne6c0gRWQKQtC9791ZLMQ9D3OaBISt3"></script>
+  <script>
+    const $ = id => document.getElementById(id);
+    const query = $('query'), browse = $('browse');
+    const topics = [];
+    function linkTo(topic, label) {
+      const link = document.createElement('a');
+      link.href = '#' + topic.id;
+      link.textContent = label;
+      return link;
+    }
+    function indexGuide(source) {
+      // Only the embedded manual is rendered. No project data or workspace polling.
+      const template = document.createElement('template');
+      template.innerHTML = window.markdownit({html:false}).render(source);
+      for (const link of template.content.querySelectorAll('a')) {
+        const raw = link.getAttribute('href');
+        if (raw.startsWith('#')) continue;
+        if (raw === '../src/models.md') link.href = '/models';
+        else if (raw === '../src/guide.md') link.href = '/guide';
+        else if (raw === 'http://127.0.0.1:7400/') link.replaceWith(link.textContent);
+        else {
+          link.href = new URL(raw, 'https://github.com/Ahmed-Aghadi/acom/blob/main/docs/');
+          link.target = '_blank';
+          link.rel = 'noopener noreferrer';
+          link.title = 'Opens ' + link.hostname + ' in a new tab';
+        }
+      }
+      for (const node of Array.from(template.content.children)) {
+        if (node.matches('h2,h3')) {
+          const title = node.textContent;
+          const topic = {title, id:title.toLowerCase().replaceAll(',', '').replaceAll(' ', '-'), body:document.createElement('article')};
+          topic.link = linkTo(topic, title);
+          if (node.matches('h3')) topic.link.className = 'subtopic';
+          topics.push(topic);
+        } else if (topics.length) topics.at(-1).body.append(node);
+      }
+      for (const topic of topics) {
+        topic.text = Array.from(topic.body.children, node => node.textContent).join(' ').replace(/\s+/g, ' ');
+      }
+    }
+    function excerpt(text, match, length) {
+      const start = text.indexOf(' ',Math.max(0,match-36));
+      const from = match > 36 && start >= 0 && start < match ? start+1 : Math.max(0,match-36);
+      const to = match + length + 48;
+      const snippet = document.createElement('small'), mark = document.createElement('mark');
+      mark.textContent = text.slice(match, match+length);
+      snippet.append((from ? '…' : '') + text.slice(from,match), mark, text.slice(match+length,to) + (to < text.length ? '…' : ''));
+      return snippet;
+    }
+    function filter() {
+      const term = query.value.trim().toLowerCase();
+      const titles = [], mentions = [];
+      for (const {title, link, text} of topics) {
+        const match = text.toLowerCase().indexOf(term);
+        const inTitle = title.toLowerCase().includes(term);
+        link.textContent = title;
+        if (inTitle) titles.push(link);
+        else if (match >= 0) {
+          link.append(excerpt(text,match,term.length));
+          mentions.push(link);
+        }
+      }
+      $('topics').replaceChildren(...titles, ...mentions);
+      const count = titles.length + mentions.length;
+      $('count').textContent = count ? count + (count === 1 ? ' topic' : ' topics') : 'No topics found. Try a shorter search.';
+      $('topics').scrollTop = 0;
+    }
+    function expand(open) {
+      browse.setAttribute('aria-expanded', String(open));
+      if (open) query.focus();
+    }
+    function show() {
+      const id = location.hash.slice(1) || topics[0].id;
+      const index = topics.findIndex(topic => topic.id === id), current = topics[index];
+      const title = current?.title || 'Topic not found';
+      document.title = title + ' · acom user guide';
+      $('title').textContent = title;
+      $('content').replaceChildren(current?.body || linkTo(topics[0], 'Start at the beginning'));
+      $('terminal').hidden = !current;
+      $('terminal').querySelector('code').textContent = current ? 'acom usage ' + id : '';
+      $('adjacent').replaceChildren();
+      for (const [topic, rel, label] of [[topics[index-1], 'prev', '← Previous'], [topics[index+1], 'next', 'Next →']]) {
+        if (current && topic) {
+          const link = linkTo(topic, label + ' · ' + topic.title);
+          link.rel = rel;
+          $('adjacent').append(link);
+        }
+      }
+      for (const topic of topics) {
+        if (topic === current) topic.link.setAttribute('aria-current','page');
+        else topic.link.removeAttribute('aria-current');
+      }
+      expand(false);
+      if (current?.link.isConnected) current.link.scrollIntoView({block:'nearest'});
+      if (location.hash || document.activeElement !== document.body) $('title').focus({preventScroll:true});
+      window.scrollTo(0,0);
+    }
+    async function load() {
+      const response = await fetch('/assets/user-guide.md');
+      if (!response.ok) throw Error('Guide unavailable');
+      indexGuide(await response.text());
+      if (!topics.length) throw Error('No guide topics');
+      browse.onclick = () => expand(browse.getAttribute('aria-expanded') !== 'true');
+      query.oninput = filter;
+      query.onkeydown = event => {
+        if (event.key === 'Enter' && !event.isComposing) $('topics').firstElementChild?.click();
+      };
+      document.addEventListener('click', event => {
+        const link = event.target.closest('a');
+        if (link && link.hash && link.href === location.href && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
+          event.preventDefault();
+          show();
+        }
+      });
+      window.addEventListener('hashchange',show);
+      $('contents').hidden = false;
+      filter();
+      show();
+    }
+    load().catch(() => { $('title').textContent = 'Couldn’t load the interactive guide'; });
+  </script>
+</body>
+</html>

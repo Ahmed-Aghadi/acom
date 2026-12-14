@@ -881,6 +881,7 @@ fn route_inner(ws: &Arc<Workspace>, method: &str, p: &[&str], q: &Query, b: &Val
             _,
             []
             | ["assets", ..]
+            | ["help"]
             | ["guide"]
             | ["models"]
             | ["catalog"]

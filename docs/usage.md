@@ -8,7 +8,7 @@ New to acom? [Start here](#start-here), then learn the [core concepts](#core-con
 
 Run one agent through a question and a follow-up. You can explore the dashboard without launching anything. Launches and follow-up turns use your provider account.
 
-1. **Start the server.** After [installing acom](../README.md#quickstart), run `acom serve` and leave that terminal open. Open the URL it prints, normally <http://127.0.0.1:7400/>. If you already run an older version, read [Storage, restarts and upgrades](#storage-restarts-and-upgrades) first.
+1. **Start the server.** If you opened this guide from the dashboard, skip to step 2. Otherwise, after [installing acom](../README.md#quickstart), run `acom serve` and leave that terminal open. Open the URL it prints, normally <http://127.0.0.1:7400/>. If you already run an older version, read [Storage, restarts and upgrades](#storage-restarts-and-upgrades) first.
 2. **Choose a folder.** From **All projects**, choose **Add project**, select an existing empty folder and choose **Add**. The project opens in **Overview**. An empty folder makes it easy to follow the example. It does not isolate the agent.
 3. **Review access.** Agents run as your operating-system user. The default provider flags bypass tool approval prompts. Keep the local server private. Check **Project settings → Models & providers** and [Permissions](#permissions) before using real files.
 4. **Launch once.** Click **Launch**, pick the installed and signed-in **Harness** (`claude` or `codex`), a **Model** you can use and a supported **Effort**. Leave **Start** at **Now** and delegated controls empty. Paste this task, then choose **Launch**.
@@ -49,6 +49,8 @@ Look for a reply from the same agent in **Postcard**. Open your message’s rece
 **Know which limit you’re seeing.** Active limits count workers. Context is how much of a conversation the provider currently holds. Turn accounting tracks reported tokens. Subscription meters show account consumption, including other projects and work outside acom. A provider compacting conversation context is separate from [database compaction](#review-storage-and-cleanup), which reclaims disk space.
 
 ## Find a topic
+
+Open **User guide** from the dashboard sidebar, **More** on a phone, or **Jump to**. Search for a word or phrase in the guide. Titles come first, followed by matching passages. Press Enter to open the first result. Each topic has a link you can bookmark and a command for reading it in the terminal. Use **Plain text** for the whole manual. Links marked ↗ open external references in a new tab.
 
 In a terminal, `acom usage start` prints the first walkthrough. `acom usage --list` lists section IDs and `acom usage --list reopen` finds sections containing “reopen”. Read one by ID or a unique word from its title, for example `acom usage threads`. These commands work offline. Plain `acom usage` prints the full guide.
 

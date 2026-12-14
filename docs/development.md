@@ -127,7 +127,7 @@ npx playwright install chromium
 node --test tests/ui.cjs tests/dashboard.cjs
 node --test tests/charts.cjs tests/project-data.cjs tests/permission-options.cjs
 node --test tests/backup-history.cjs tests/issues-ui.cjs
-ACOM_BROWSER_TEST=1 node --test tests/backup-revisions.cjs tests/storage.cjs
+ACOM_BROWSER_TEST=1 node --test tests/backup-revisions.cjs tests/storage.cjs tests/http-boundaries.cjs
 ACOM_BROWSER_TEST=1 node --test tests/controls.cjs tests/subscriptions.cjs
 ACOM_BROWSER_TEST=1 node --test tests/server.cjs
 ACOM_BROWSER_TEST=1 node --test tests/search.cjs tests/agent-sort.cjs
@@ -138,7 +138,7 @@ The [browser launcher](../tests/browser.cjs) defaults to Chromium. Set `ACOM_UI_
 ```sh
 npx playwright install webkit
 ACOM_UI_BROWSER=webkit node --test tests/ui.cjs tests/dashboard.cjs tests/charts.cjs tests/project-data.cjs tests/permission-options.cjs tests/backup-history.cjs tests/issues-ui.cjs
-ACOM_UI_BROWSER=webkit ACOM_BROWSER_TEST=1 node --test tests/server.cjs tests/backup-revisions.cjs tests/controls.cjs tests/storage.cjs tests/search.cjs tests/agent-sort.cjs tests/subscriptions.cjs
+ACOM_UI_BROWSER=webkit ACOM_BROWSER_TEST=1 node --test tests/server.cjs tests/backup-revisions.cjs tests/controls.cjs tests/storage.cjs tests/search.cjs tests/agent-sort.cjs tests/subscriptions.cjs tests/http-boundaries.cjs
 ```
 
 For the real-server browser dashboard, project setup, settings and filter flows:
@@ -156,6 +156,8 @@ The browser shell is [ui.html](../src/ui.html). Its stylesheet and numbered Java
 Use the shared tab component in `src/ui-navigation.js` for section navigation; preserve panel DOM and drafts, reveal invalid hidden fields and scope asynchronous reads to the visible subject. Keep UI surfaces, text and controls on the shared theme tokens in `src/ui.html`, including the chart and archive modules. Check both themes, empty/populated views and narrow layouts; metadata must stay readable and live updates must preserve selection and reading position. Design review follows [Unslop](https://github.com/heydamir/unslop/blob/main/skills/unslop/SKILL.md) by Damir Sokolovsky, licensed under CC BY 4.0; no external UI code, fonts or assets are bundled from it.
 
 `tests/docs.cjs` checks local Markdown links, heading anchors, README images and the first-conversation examples using the bundled parser. It needs neither the executable nor Playwright. `tests/owner-cli.cjs` compares every offline topic with its actual Markdown section. Keep level 2 and 3 titles plain, unique and descriptive, with letters, digits, spaces, hyphens and commas. Use triple backticks for code blocks. Rebuild when the manual changes.
+
+The [browser reader](../src/ui/help.html) loads the same embedded manual at `/assets/user-guide.md` when someone opens `/help`. It shares the workspace theme and bundled Markdown parser. The agent instructions at `/guide` are separate. Run `ACOM_BROWSER_TEST=1 node --test tests/http-boundaries.cjs` to compare the browser index with the CLI and exercise both desktop and phone navigation. Set `ACOM_SCREENSHOT_DIR` to save disposable review captures.
 
 ## Real-provider tests
 

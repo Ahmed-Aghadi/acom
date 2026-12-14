@@ -70,6 +70,8 @@ a { color: var(--accent); text-underline-offset: 3px; }
 .installation-route :is(.project-banner, nav[aria-label="Project views"], .system-controls #project-bulk, .top [data-open="launch-dialog"]) { display:none; }
 .home-link { margin-bottom:20px; display:flex; align-items:center; gap:12px; min-height:40px; padding:8px 12px; border-radius:8px; font-weight:600; color:var(--rail-muted); text-decoration:none; }
 .home-link:hover { background:var(--rail-hover); color:var(--rail-ink); }
+#user-guide { margin-bottom:0; font-weight:550; }
+#user-guide span[aria-hidden] { margin-left:auto; }
 .home-link[aria-current="page"], .navigation button.active { background:var(--rail-active); color:var(--rail-active-ink); font-weight:700; }
 .navigation button { display: flex; align-items: center; gap: 12px; width: 100%; min-height:40px; padding:8px 12px; border: 1px solid transparent; border-radius:8px; text-align: left; font-weight: 550; color: var(--rail-muted); }
 .navigation button.active > .icon { color:var(--rail-active-ink); }

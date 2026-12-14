@@ -607,7 +607,9 @@ fn validate_request(method: &str, p: &[&str], q: &Query, b: &Value) -> R<()> {
     let (body, query, extra) = match (method, p) {
         ("GET", []) => ("", "project thread message", ""),
         ("GET", ["assets", name]) if assets::get(name).is_some() => ("", "", ""),
-        ("GET", ["guide"] | ["models"] | ["catalog"] | ["agents", _, "project"]) => ("", "", ""),
+        ("GET", ["help"] | ["guide"] | ["models"] | ["catalog"] | ["agents", _, "project"]) => {
+            ("", "", "")
+        }
         ("GET", ["hook", _, "compact"]) => ("", "", ""),
         ("GET", ["overview"]) => ("", "project since", RECORD),
         ("GET", ["locks" | "global-locks", "by-name"]) => ("", "project name", RECORD),
@@ -1107,6 +1109,7 @@ fn route(app: &Arc<App>, method: &str, p: &[&str], q: &Query, b: &Value) -> R<Re
     }
     let reply = match (method, p) {
         ("GET", []) => Reply::Html(UI),
+        ("GET", ["help"]) => Reply::Html(include_str!("ui/help.html")),
         ("GET", ["assets", name]) => assets::get(name).ok_or_else(|| not_found("unknown asset"))?,
         ("GET", ["models"]) => Reply::Text(crate::app::MODELS),
         ("GET", ["guide"]) => Reply::Text(crate::app::GUIDE),

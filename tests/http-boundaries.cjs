@@ -6,7 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const net = require('node:net');
 const http = require('node:http');
-const { spawn } = require('node:child_process');
+const { spawn, execFileSync } = require('node:child_process');
 const { DatabaseSync } = require('node:sqlite');
 const { attachGlobal } = require('./fixture-workspace.cjs');
 
@@ -73,7 +73,7 @@ async function fixture(run) {
       ...Object.fromEntries(Object.entries({projects:'workspace_projects',agents:'agents',configs:'global.configs',activity:'activity',events:'events'}).map(([key,table])=>[key,db.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all()])),
       projectDirectories:fs.readdirSync(path.join(home,'projects')).sort(),
     });
-    await run({ raw, project, snapshot, base });
+    await run({ raw, project, snapshot, base, env });
   } finally {
     for (const socket of sockets) socket.destroy();
     db?.close();
@@ -196,4 +196,123 @@ test('the embedded workspace serves only the declared assets with matching sourc
   }
   assert.equal((await fetch(base+'/assets/01-runtime.js')).status,404);
   assert.equal((await fetch(base+'/assets/missing.css')).status,404);
+}));
+
+test('the embedded reader and offline manual have the same source, separate from the agent guide', async()=>fixture(async({base})=>{
+  const html=await (await fetch(base)).text();
+  assert.match(html,/href="\/help"/);
+  for(const [url,file,mime] of [
+    ['/help','src/ui/help.html','text/html'],
+    ['/assets/user-guide.md','docs/usage.md','text/plain'],
+    ['/guide','src/guide.md','text/plain'],
+  ]) {
+    const response=await fetch(base+url);
+    assert.equal(response.status,200,url);
+    assert.equal(response.headers.get('content-type').split(';')[0],mime);
+    assert.equal(response.headers.get('x-content-type-options'),'nosniff');
+    assert.equal(await response.text(),fs.readFileSync(path.join(__dirname,'..',file),'utf8'));
+    assert.equal((await fetch(base+url+'?topic=unknown')).status,400);
+    assert.notEqual((await fetch(base+url,{method:'POST',body:'{}',headers:{'Content-Type':'application/json'}})).status,200);
+  }
+}));
+
+test('manual browser opens from the dashboard and jump menu and follows offline topic IDs', {
+  skip:process.env.ACOM_BROWSER_TEST!=='1'
+}, ()=>fixture(async({base,snapshot,env,project})=>{
+  const {launchBrowser, browserName}=require('./browser.cjs');
+  const {topics}=JSON.parse(execFileSync(binary,['usage','--json','--list'],{env,encoding:'utf8'}));
+  const browser=await launchBrowser();
+  try {
+    const context=await browser.newContext({viewport:{width:1300,height:900},colorScheme:'light'});
+    context.setDefaultTimeout(8000);
+    const errors=[],external=[];
+    context.on('page',page=>page.on('pageerror',error=>errors.push(error.message)));
+    await context.route(url=>url.origin!==base,route=>{external.push(route.request().url());return route.abort();});
+    async function capture(page,name){
+      if(process.env.ACOM_SCREENSHOT_DIR) await page.screenshot({
+        path:path.join(process.env.ACOM_SCREENSHOT_DIR,browserName+'-'+name+'.png'),animations:'disabled'
+      });
+    }
+    const home=await context.newPage();
+    await home.goto(base);
+    await home.locator('#dashboard-title').waitFor();
+    await home.getByText('No projects yet.',{exact:true}).waitFor();
+    await capture(home,'empty');
+    await home.setViewportSize({width:375,height:812});
+    await capture(home,'empty-phone');
+    await home.locator('#mobile-more').click();
+    await home.locator('#user-guide').waitFor();
+    await capture(home,'phone-menu');
+    await home.keyboard.press('Escape');
+    await home.setViewportSize({width:1300,height:900});
+    const before=snapshot();
+    const [page]=await Promise.all([context.waitForEvent('page'),home.locator('#user-guide').click()]);
+    const heading=title=>page.getByRole('heading',{name:title,level:1,exact:true}).waitFor();
+    await heading('Start here');
+    assert.equal(page.url(),base+'/help');
+    assert.equal(await page.locator('#content blockquote').count(),2);
+    assert.equal(await page.locator('html').getAttribute('data-theme'),'light');
+    assert.deepEqual(await page.locator('#topics a').evaluateAll(links=>links.map(a=>({id:a.hash.slice(1),title:a.textContent}))),topics);
+    await capture(page,'start');
+    await page.locator('#adjacent [rel=next]').click();
+    await heading('Core concepts');
+    await page.goBack();
+    await heading('Start here');
+    await page.locator('#content a[href="#troubleshooting"]').click();
+    await heading('Troubleshooting');
+    const query=page.locator('#query');
+    await query.fill('zzunmatchedtopic');
+    assert.equal(await page.locator('#topics a:visible').count(),0);
+    assert.match(await page.locator('#count').textContent(),/No topics/);
+    await capture(page,'no-matches');
+    await query.fill('RESTORE-REGISTRY');
+    assert.equal(await page.locator('#topics a:visible').count(),1);
+    assert.equal(await page.locator('#topics mark').textContent(),'restore-registry');
+    await query.press('Enter');
+    await heading('Check an installation after a crash');
+    assert.equal(await page.locator('#terminal code').innerText(),'acom usage check-an-installation-after-a-crash');
+    assert.equal(await page.evaluate(()=>document.activeElement.id),'title');
+    await page.close();
+    assert.deepEqual(snapshot(),before);
+
+    const added=await fetch(base+'/projects',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({path:project})});
+    assert.ok(added.ok);
+    const {id}=await added.json();
+    await home.evaluate(()=>localStorage.setItem('acom:theme','dark'));
+    await home.goto(base+'/?project='+id);
+    await home.locator('#agents').getByText('No agents yet',{exact:true}).waitFor();
+    await home.locator('#agent-search').fill('retained search');
+    await home.locator('#jump-open').click();
+    await home.locator('#jump-query').fill('user guide');
+    const [mobile]=await Promise.all([context.waitForEvent('page'),home.locator('#jump-query').press('Enter')]);
+    await mobile.setViewportSize({width:375,height:812});
+    await mobile.locator('#content blockquote').first().waitFor();
+    assert.equal(await mobile.locator('html').getAttribute('data-theme'),'dark');
+    assert.equal(await mobile.locator('#query').isVisible(),false);
+    await capture(mobile,'phone');
+    await mobile.locator('#browse').click();
+    await mobile.locator('#query').fill('preferences');
+    assert.equal(await mobile.locator('#topics a').first().textContent(),'Agent preferences');
+    await capture(mobile,'phone-search');
+    await mobile.locator('#topics [href="#agent-preferences"]').click();
+    await mobile.getByRole('heading',{name:'Agent preferences'}).waitFor();
+    assert.equal(await mobile.locator('#query').isVisible(),false);
+    assert.equal(await home.locator('#agent-search').inputValue(),'retained search');
+    await capture(mobile,'phone-topic');
+    for(const {id,title} of topics) {
+      await mobile.goto(base+'/help#'+id);
+      await mobile.getByRole('heading',{name:title,level:1,exact:true}).waitFor();
+      assert.ok(await mobile.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),id);
+    }
+    await mobile.goto(base+'/help#unknown');
+    await mobile.getByText('Topic not found',{exact:true}).waitFor();
+    await mobile.locator('#content a').click();
+    await mobile.locator('#content blockquote').first().waitFor();
+    await mobile.route('**/assets/user-guide.md',route=>route.abort());
+    await mobile.reload();
+    await mobile.getByText('Couldn’t load the interactive guide').waitFor();
+    assert.equal(await mobile.locator('#content a').getAttribute('href'),'/assets/user-guide.md');
+    assert.deepEqual(errors,[]);
+    assert.deepEqual(external,[]);
+  } finally {await browser.close();}
 }));

@@ -298,6 +298,7 @@ test('offline topics match the Markdown sections and find text outside the title
   assert.equal(JSON.parse(read('--json','THREADS')).usage,read('threads-and-messages'));
   assert.match(read('--list','restore-registry'),/check-an-installation-after-a-crash/);
   assert.doesNotMatch(read('--list','restore-registry'),/finding-agents/);
+  assert.match(read('--list','--','--if-version'),/agent-preferences/);
   assert.deepEqual(JSON.parse(read('--list','zzunmatchedtopic','--json')),{topics:[]});
   for (const input of ['','  ','zzunmatchedtopic','recovery']) {
     const result=cli('--json',input);
@@ -334,7 +335,7 @@ test('user guide, API reference and command help work offline without creating s
     const api=spawnSync(binary,['--json','api'],{env,encoding:'utf8'});
     assert.equal(api.status,0,api.stderr);
     assert.match(JSON.parse(api.stdout).api,/GET \/watch/);
-    for (const route of ['/metrics/projects','/metrics/maintenance','/metrics/reset','/assets/ui-navigation.js','POST /release-hold']) {
+    for (const route of ['/metrics/projects','/metrics/maintenance','/metrics/reset','/assets/ui-navigation.js','POST /release-hold','GET /help','GET /assets/user-guide.md']) {
       assert.ok(JSON.parse(api.stdout).api.includes(route), `Missing API route: ${route}`);
     }
     assert.match(JSON.parse(api.stdout).api,/user\/developer reference/);

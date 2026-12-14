@@ -51,21 +51,25 @@ Start with the [core concepts](docs/usage.md#core-concepts) to learn how a turn,
 | --- | --- |
 | Work from a terminal | [First conversation by CLI](docs/usage.md#owner-cli) · [Search](#search) |
 | Follow work across projects | [Workspace](#workspace) · [Conversations](#conversations) · [Message receipts](docs/usage.md#threads-and-messages) |
-| Coordinate several agents | [Delegated controls](docs/usage.md#assign-and-review-permissions) · [Waits](docs/usage.md#waits-and-subscriptions) · [Shared locks](docs/usage.md#share-a-resource-across-projects) |
+| Coordinate several agents | [Preferences](docs/usage.md#agent-preferences) · [Grants](docs/usage.md#grants-and-grant-files) · [Waits](docs/usage.md#waits-and-subscriptions) · [Shared locks](docs/usage.md#share-a-resource-across-projects) |
 | Manage usage | [Limits](#limits-and-recovery) · [Scheduled launches](#scheduled-launches) · [Turn accounting](#turn-accounting) |
 | Recover work or save space | [Check an installation](docs/usage.md#check-an-installation-after-a-crash) · [Review storage](docs/usage.md#review-storage-and-cleanup) · [Project archives](docs/usage.md#project-archives) |
 
-The same user guide is available offline. These commands need no server.
+Open **User guide** in the sidebar or find it with **Jump to**. On a phone, choose **More → User guide**. It opens in a new tab so you can follow a walkthrough alongside the dashboard.
+
+You can also look up a topic from a terminal without running a server.
 
 ```sh
 acom usage start
 acom usage concepts
+acom usage preferences
+acom usage grants
 acom usage --list
 acom usage --list reopen
 acom usage threads
 ```
 
-Use `acom limits` to check subscription usage and `acom guide` for the instructions sent to agents.
+To look up an option by name, put `--` before it, as in `acom usage --list -- --if-version`. Use `acom limits` to check subscription usage and `acom guide` for the instructions sent to agents.
 
 ## Workspace
 

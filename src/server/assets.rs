@@ -25,6 +25,7 @@ pub(super) fn get(name: &str) -> Option<Reply> {
     Some(match name {
         "workspace.css" => Reply::Style(include_str!("../ui/workspace.css")),
         "workspace.js" => Reply::Script(WORKSPACE),
+        "user-guide.md" => Reply::Text(crate::manual::MANUAL),
         "markdown-it-15.0.3.min.js" => {
             Reply::Script(include_str!("../vendor/markdown-it-15.0.3.min.js"))
         }

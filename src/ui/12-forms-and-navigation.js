@@ -502,6 +502,7 @@
         add('Usage history','Turn accounting','tokens cost weights model notes',()=>{show('usage');$('#cost-open').click();});
       }
       add('Workspace','All projects','directory dashboard',()=>$('#all-projects-link').click());
+      add('Help','User guide','start tutorial documentation manual learn topics troubleshooting',()=>$('#user-guide').click());
       add('Installation','Application settings','browser theme server polling',()=>show('application','#application-title'));
       add('Installation','Issues','incidents errors warnings failed backups versions',()=>show('issues','#page-issues h1'));
       add('Installation','Storage & archives','disk cleanup logs backups retention receipts trash age history export import compact core data largest',()=>show('storage','#storage-page-title'));
