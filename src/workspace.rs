@@ -181,6 +181,7 @@ impl Workspace {
                     project.id
                 )));
             }
+            crate::storage::compact::recover_stages(&engine);
             engine.initialize_metric_origin(&workspace.instance_id, project.imported_at)?;
             let reconciled = crate::app::rows(
                 &engine.lock().db,

@@ -2,7 +2,8 @@
 use super::*;
 use ring::digest::{Context, SHA256};
 use rusqlite::{Connection, OpenFlags, backup::Backup, backup::StepResult, ffi};
-use std::os::unix::fs::MetadataExt;
+use std::io::Write;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -218,12 +219,211 @@ pub(super) fn inventory(ws: &Workspace, project: Option<&str>) -> R<Inventory> {
     Ok(result)
 }
 
-struct Stages(Vec<PathBuf>);
+const STAGE_PREFIX: &str = ".compact-stage-";
+const STAGE_MARKER: &str = "owner";
+const STAGE_FILES: &[&str] = &[
+    STAGE_MARKER,
+    "snapshot.db",
+    "snapshot.db-journal",
+    "snapshot.db-wal",
+    "snapshot.db-shm",
+    "vacuum.db",
+    "vacuum.db-journal",
+    "vacuum.db-wal",
+    "vacuum.db-shm",
+];
+
+struct Stages(PathBuf);
 impl Drop for Stages {
     fn drop(&mut self) {
-        for path in &self.0 {
-            let _ = fs::remove_file(path);
+        let _ = remove_stage(&self.0);
+    }
+}
+
+fn stage_marker(uuid: &str, source: &fs::Metadata) -> String {
+    format!(
+        "acom-core-stage-v1\n{uuid}\n{}\n{}\n",
+        source.dev(),
+        source.ino()
+    )
+}
+
+fn create_stage(home: &Path, source: &Path, uuid: &str) -> R<(Stages, PathBuf, PathBuf)> {
+    let meta = fs::symlink_metadata(source).map_err(crate::archive::io)?;
+    if !meta.file_type().is_file() || meta.nlink() != 1 {
+        return Err(conflict("core database is linked or invalid"));
+    }
+    let dir = home.join(format!("{STAGE_PREFIX}{uuid}"));
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&dir)
+        .map_err(crate::archive::io)?;
+    let stages = Stages(dir.clone());
+    let marker = dir.join(STAGE_MARKER);
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(&marker)
+        .map_err(crate::archive::io)?;
+    file.write_all(stage_marker(uuid, &meta).as_bytes())
+        .map_err(crate::archive::io)?;
+    file.sync_all().map_err(crate::archive::io)?;
+    fs::File::open(&dir)
+        .and_then(|file| file.sync_all())
+        .map_err(crate::archive::io)?;
+    fs::File::open(home)
+        .and_then(|file| file.sync_all())
+        .map_err(crate::archive::io)?;
+    let snapshot = dir.join("snapshot.db");
+    let vacuumed = dir.join("vacuum.db");
+    reserve(&snapshot)?;
+    reserve(&vacuumed)?;
+    Ok((stages, snapshot, vacuumed))
+}
+
+fn verified_stage(dir: &Path, source: &fs::Metadata) -> bool {
+    let Some(uuid) = dir
+        .file_name()
+        .and_then(|name| name.to_str())
+        .and_then(|name| name.strip_prefix(STAGE_PREFIX))
+    else {
+        return false;
+    };
+    if crate::workspace::validate_uuid(uuid).is_err() {
+        return false;
+    }
+    let Ok(meta) = fs::symlink_metadata(dir) else {
+        return false;
+    };
+    if !meta.file_type().is_dir() || meta.mode() & 0o777 != 0o700 || meta.uid() != source.uid() {
+        return false;
+    }
+    let marker = dir.join(STAGE_MARKER);
+    let Ok(meta) = fs::symlink_metadata(&marker) else {
+        return false;
+    };
+    if !meta.file_type().is_file()
+        || meta.nlink() != 1
+        || meta.uid() != source.uid()
+        || meta.len() > 128
+        || meta.mode() & 0o777 != 0o600
+    {
+        return false;
+    }
+    let Ok(contents) = fs::read_to_string(marker) else {
+        return false;
+    };
+    contents == stage_marker(uuid, source)
+}
+
+fn remove_stage(dir: &Path) -> std::io::Result<()> {
+    let directory = fs::symlink_metadata(dir)?;
+    if !directory.file_type().is_dir() {
+        return Err(std::io::Error::other("invalid stage directory"));
+    }
+    let mut files = Vec::new();
+    for entry in fs::read_dir(dir)? {
+        if files.len() >= STAGE_FILES.len() {
+            return Err(std::io::Error::other("too many stage entries"));
         }
+        let entry = entry?;
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            return Err(std::io::Error::other("unknown stage entry"));
+        };
+        if !STAGE_FILES.contains(&name.as_str()) {
+            return Err(std::io::Error::other("unknown stage entry"));
+        }
+        let meta = fs::symlink_metadata(entry.path())?;
+        if !meta.file_type().is_file() || meta.nlink() != 1 || meta.uid() != directory.uid() {
+            return Err(std::io::Error::other("linked stage entry"));
+        }
+        files.push(entry.path());
+    }
+    // Retain the evidence of ownership until every large copy is gone.
+    files.sort_by_key(|path| path.ends_with(STAGE_MARKER));
+    for path in files {
+        fs::remove_file(path)?;
+    }
+    fs::File::open(dir)?.sync_all()?;
+    fs::remove_dir(dir)?;
+    fs::File::open(
+        dir.parent()
+            .ok_or_else(|| std::io::Error::other("missing stage parent"))?,
+    )?
+    .sync_all()
+}
+
+pub(crate) fn recover_stages(engine: &crate::app::App) {
+    const MAX_SCAN: usize = 4096;
+    let mut recovered = 0_u64;
+    let mut residual = 0_u64;
+    let mut limited = false;
+    let core = engine.home.join("acom.db");
+    let source = fs::symlink_metadata(&core)
+        .ok()
+        .filter(|meta| meta.file_type().is_file() && meta.nlink() == 1);
+    let mut sound = None;
+    match fs::read_dir(&engine.home) {
+        Ok(entries) => {
+            for (index, entry) in entries.enumerate() {
+                if index >= MAX_SCAN {
+                    limited = true;
+                    break;
+                }
+                let Ok(entry) = entry else {
+                    residual += 1;
+                    continue;
+                };
+                let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+                    continue;
+                };
+                if !name.starts_with(".compact-") {
+                    continue;
+                }
+                let Some(source) = &source else {
+                    residual += 1;
+                    continue;
+                };
+                let dir = entry.path();
+                if !verified_stage(&dir, source) {
+                    residual += 1;
+                    continue;
+                }
+                let healthy = *sound.get_or_insert_with(|| {
+                    let db = engine.lock();
+                    db.db
+                        .query_row("PRAGMA main.integrity_check", [], |row| {
+                            row.get::<_, String>(0)
+                        })
+                        .is_ok_and(|result| result == "ok")
+                });
+                if !healthy || remove_stage(&dir).is_err() {
+                    residual += 1;
+                    continue;
+                }
+                recovered += 1;
+            }
+        }
+        Err(_) => {
+            limited = true;
+        }
+    }
+    if recovered > 0 {
+        engine
+            .issue(crate::issues::COMPACTION_RECOVERED, None)
+            .subject("stage")
+            .record(json!({"stage_directories":recovered}));
+    }
+    let review = engine
+        .issue(crate::issues::COMPACTION_REVIEW, None)
+        .subject("stage");
+    if residual > 0 || limited {
+        review.record(json!({"residual_entries":residual,"scan_limited":limited}));
+        eprintln!("compaction recovery: project has scratch entries requiring review");
+    } else {
+        review.resolved();
     }
 }
 
@@ -546,12 +746,7 @@ pub(super) fn apply(
         }
         let path = engine.home.join("acom.db");
         let uuid = crate::harness::try_new_uuid().map_err(crate::archive::io)?;
-        let snapshot = engine.home.join(format!(".compact-{uuid}-snapshot.db"));
-        let vacuumed = engine.home.join(format!(".compact-{uuid}-vacuum.db"));
-        reserve(&snapshot)?;
-        let mut stages = Stages(vec![snapshot.clone()]);
-        reserve(&vacuumed)?;
-        stages.0.push(vacuumed.clone());
+        let (_stages, snapshot, vacuumed) = create_stage(&engine.home, &path, &uuid)?;
         let mut copy = Connection::open_with_flags(
             &snapshot,
             OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
@@ -715,6 +910,84 @@ mod tests {
             assert!(free > 0);
             (rowid, free as u64)
         }
+    }
+
+    #[test]
+    fn recovery_removes_only_marked_disposable_stages() {
+        let f = Fixture::new();
+        let engine = f.workspace.lookup(&f.project).unwrap();
+        let core = engine.home.join("acom.db");
+        let before = fs::read(&core).unwrap();
+        let id = crate::harness::new_uuid();
+        let (stage, snapshot, _) = create_stage(&engine.home, &core, &id).unwrap();
+        let clean = stage.0.clone();
+        fs::write(&snapshot, b"scratch").unwrap();
+        std::mem::forget(stage);
+
+        let id = crate::harness::new_uuid();
+        let (stage, _, _) = create_stage(&engine.home, &core, &id).unwrap();
+        let unknown = stage.0.clone();
+        fs::write(unknown.join("unexpected"), b"keep").unwrap();
+        std::mem::forget(stage);
+
+        let id = crate::harness::new_uuid();
+        let (stage, _, _) = create_stage(&engine.home, &core, &id).unwrap();
+        let linked = stage.0.clone();
+        std::os::unix::fs::symlink(&core, linked.join("snapshot.db-journal")).unwrap();
+        std::mem::forget(stage);
+
+        let id = crate::harness::new_uuid();
+        let (stage, _, _) = create_stage(&engine.home, &core, &id).unwrap();
+        let mismatched = stage.0.clone();
+        fs::write(mismatched.join(STAGE_MARKER), b"wrong source").unwrap();
+        std::mem::forget(stage);
+
+        let legacy = engine.home.join(format!(
+            ".compact-{}-snapshot.db",
+            crate::harness::new_uuid()
+        ));
+        fs::write(&legacy, b"unmarked").unwrap();
+        recover_stages(&engine);
+        assert!(!clean.exists());
+        assert!(unknown.join("unexpected").exists());
+        assert!(linked.join("snapshot.db-journal").exists());
+        assert!(mismatched.join(STAGE_MARKER).exists());
+        assert!(legacy.exists());
+        assert_eq!(fs::read(&core).unwrap(), before);
+    }
+
+    #[test]
+    fn startup_recovers_interrupted_stage() {
+        let home = std::env::temp_dir().join(format!(
+            "acom-compact-restart-test-{}",
+            crate::harness::new_uuid()
+        ));
+        fs::create_dir_all(home.join("source")).unwrap();
+        let workspace = Workspace::open(home.join("home"), "http://localhost:1".into()).unwrap();
+        let project = workspace
+            .add(home.join("source").to_str().unwrap(), "user")
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let engine = workspace.lookup(&project).unwrap();
+        let core = engine.home.join("acom.db");
+        let before = fs::symlink_metadata(&core).unwrap();
+        let id = crate::harness::new_uuid();
+        let (stage, _, _) = create_stage(&engine.home, &core, &id).unwrap();
+        let leftover = stage.0.clone();
+        std::mem::forget(stage);
+        drop(engine);
+        drop(workspace);
+
+        let workspace = Workspace::open(home.join("home"), "http://localhost:1".into()).unwrap();
+        assert!(!leftover.exists());
+        let engine = workspace.lookup(&project).unwrap();
+        let after = fs::symlink_metadata(engine.home.join("acom.db")).unwrap();
+        assert_eq!((after.dev(), after.ino()), (before.dev(), before.ino()));
+        drop(engine);
+        drop(workspace);
+        fs::remove_dir_all(home).unwrap();
     }
     impl Drop for Fixture {
         fn drop(&mut self) {

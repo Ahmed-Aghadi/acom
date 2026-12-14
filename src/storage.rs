@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, TryLockError};
 use std::time::{Duration, Instant};
 
-mod compact;
+pub(crate) mod compact;
 mod database;
 pub(crate) mod details;
 mod logs;

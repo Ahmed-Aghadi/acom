@@ -29,6 +29,12 @@ macro_rules! catalog {
 }
 
 catalog! {
+    COMPACTION_RECOVERED: "storage.compaction_recovered", "warning", "Interrupted compaction cleaned up",
+        "Startup verified the project database and removed temporary copies from interrupted compaction. The queue was not resumed.",
+        "Scan unused database pages again if you still want to compact this project.";
+    COMPACTION_REVIEW: "storage.compaction_review", "error", "Compaction files need review",
+        "Startup could not safely clean up all temporary compaction files. They may contain private data.",
+        "Preserve the project directory and check the live database before reviewing leftover files.";
     NATIVE_REWRITE: "native.rewrite", "error", "Earlier session content changed",
         "A verified snapshot differs from previously saved content. The prior revision was retained.",
         "Compare the revisions and recover either copy if needed.";

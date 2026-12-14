@@ -85,7 +85,8 @@
   const label = key => key.replaceAll('_', ' ').replace(/\b\w/g, character => character.toUpperCase());
   const safeDetails = ['revision', 'previous', 'before_revision', 'changes', 'first_difference', 'kind',
     'status','operation','phase','provider','cause','stage','expected_bytes','observed_bytes',
-    'identity_changed','skipped_bytes','previous_offset','streaming','last_success','io_kind','consecutive','resource'];
+    'identity_changed','skipped_bytes','previous_offset','streaming','last_success','io_kind','consecutive','resource',
+    'stage_directories','residual_entries','scan_limited'];
 
   function mount(host, { request, inspect, projects, current, onChange = () => {}, moreProjects, loadProjects }) {
     if (!(host instanceof Element)) throw new TypeError('Issues host is required');
