@@ -347,6 +347,38 @@ impl Store {
             Ok(())
         })
     }
+    // Acknowledgement only records that an operator saw the issue.
+    pub(crate) fn storage_evidence(
+        &self,
+        project: Option<&str>,
+        agent: Option<i64>,
+        metrics: bool,
+    ) -> R<bool> {
+        self.with(false, |journal| {
+            Ok(journal.db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM issues WHERE resolved_at IS NULL
+                 AND project=?1 AND (?2 IS NULL OR agent=?2) AND (?3=0 OR code=?4))",
+                params![project.unwrap_or(""), agent, metrics, METRICS.code],
+                |row| row.get(0),
+            )?)
+        })
+    }
+    pub(crate) fn captured_evidence(&self, project: &str, agents: &HashSet<i64>) -> R<bool> {
+        if agents.is_empty() {
+            return Ok(false);
+        }
+        self.with(false,|journal|{
+            let mut query=journal.db.prepare(
+                "SELECT DISTINCT agent FROM issues WHERE project=?1 AND resolved_at IS NULL AND agent>0"
+            )?;
+            let mut rows=query.query([project])?;
+            while let Some(row)=rows.next()? {
+                if agents.contains(&row.get::<_,i64>(0)?) {return Ok(true)}
+            }
+            Ok(false)
+        })
+    }
+
     pub(crate) fn counts(&self, filter: Filter<'_>) -> R<Value> {
         filter.validate()?;
         self.with(false, |journal| journal.counts(&filter))

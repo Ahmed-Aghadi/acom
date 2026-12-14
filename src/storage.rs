@@ -11,11 +11,43 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, TryLockError};
 use std::time::{Duration, Instant};
 
+mod compact;
+mod database;
+pub(crate) mod details;
+mod logs;
+mod ranking;
 mod retention;
+mod trash;
 
 const MAX_ENTRIES: usize = 100_000;
 const MAX_DURATION: Duration = Duration::from_secs(10);
-static SCAN: Mutex<()> = Mutex::new(());
+
+#[derive(Default)]
+pub(crate) struct State {
+    scan: Mutex<()>,
+    cache: Mutex<details::Cache>,
+}
+
+#[derive(Default)]
+struct Inventory {
+    rows: Vec<Value>,
+    skipped: usize,
+    limited: bool,
+    scanned: usize,
+}
+
+const EVIDENCE_REQUIRED: &str = "unresolved operational issues may need these files, including acknowledged issues. Keep the evidence for review";
+
+fn capture_agent(name: &OsStr) -> Option<i64> {
+    name.to_str()?.split_once('.')?.0.parse().ok()
+}
+
+fn require_evidence_clear(ws: &Workspace, project: Option<&str>, agent: Option<i64>) -> R<()> {
+    if ws.global.issues.storage_evidence(project, agent, false)? {
+        return Err(conflict(EVIDENCE_REQUIRED));
+    }
+    Ok(())
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Kind {
@@ -30,6 +62,32 @@ enum Kind {
 struct Class {
     kind: Kind,
     selected: bool,
+}
+
+fn directory(path: &Path) -> R<File> {
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(path)
+        .map_err(crate::archive::io)?;
+    if !file.metadata().map_err(crate::archive::io)?.is_dir() {
+        return Err(bad("captured path must be a directory"));
+    }
+    Ok(file)
+}
+
+fn child_directory(parent: &File, name: &std::ffi::CStr) -> std::io::Result<File> {
+    let fd = unsafe {
+        libc::openat(
+            parent.as_raw_fd(),
+            name.as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    if fd < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(unsafe { File::from_raw_fd(fd) })
 }
 
 struct Directory {
@@ -48,26 +106,22 @@ impl Directory {
     }
     fn child(&self, name: &OsStr) -> std::io::Result<Self> {
         let component = CString::new(name.as_bytes())?;
-        let fd = unsafe {
-            libc::openat(
-                self.file.as_raw_fd(),
-                component.as_ptr(),
-                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-            )
-        };
-        if fd < 0 {
-            return Err(std::io::Error::last_os_error());
-        }
-        Self::new(unsafe { File::from_raw_fd(fd) }, self.relative.join(name))
+        Self::new(
+            child_directory(&self.file, &component)?,
+            self.relative.join(name),
+        )
     }
 }
 
-fn captured_file(directory: &str, name: &str) -> bool {
-    let base = name
-        .strip_suffix("-journal")
+fn database_base(name: &str) -> &str {
+    name.strip_suffix("-journal")
         .or_else(|| name.strip_suffix("-wal"))
         .or_else(|| name.strip_suffix("-shm"))
-        .unwrap_or(name);
+        .unwrap_or(name)
+}
+
+fn captured_file(directory: &str, name: &str) -> bool {
+    let base = database_base(name);
     (base == name || base.ends_with(".activity") || base.ends_with(".db"))
         && crate::archive::allowed(&format!("{directory}/{base}"))
 }
@@ -92,12 +146,8 @@ fn classify(relative: &Path, projects: &HashSet<String>, selected: Option<&str>)
     {
         Kind::Trash
     } else if (project.is_some() || parts.first() == Some(&"global")) && local.len() == 1 {
-        let base = local[0]
-            .strip_suffix("-wal")
-            .or_else(|| local[0].strip_suffix("-shm"))
-            .or_else(|| local[0].strip_suffix("-journal"))
-            .unwrap_or(local[0]);
-        match base {
+        match database_base(local[0]) {
+            "issues.db" if project.is_none() => Kind::Core,
             "acom.db" | "shared.db" => Kind::Core,
             "issues.db" if project.is_none() => Kind::Core,
             "metrics.db" => Kind::Metrics,
@@ -118,10 +168,8 @@ fn classify(relative: &Path, projects: &HashSet<String>, selected: Option<&str>)
     }
 }
 
+#[derive(Default)]
 struct Scan {
-    entries: usize,
-    skipped: usize,
-    limited: bool,
     inodes: HashMap<(u64, u64), (u64, Class)>,
 }
 impl Scan {
@@ -138,7 +186,13 @@ impl Scan {
             true
         }
     }
-    fn report(&self, home: &Path, project: Option<&str>, started: i64) -> Value {
+    fn report(
+        &self,
+        home: &Path,
+        project: Option<&str>,
+        started: i64,
+        budget: &Inventory,
+    ) -> Value {
         let (mut all, mut chosen) = ([0_u64; 6], [0_u64; 6]);
         for (bytes, class) in self.inodes.values() {
             let index = class.kind as usize;
@@ -148,7 +202,7 @@ impl Scan {
             }
         }
         json!({"home":home.to_string_lossy(),"project":project,"started_at":started,"completed_at":now().max(started),
-            "complete":self.skipped==0 && !self.limited,"limited":self.limited,"entries":self.entries,"skipped":self.skipped,
+            "complete":budget.skipped==0 && !budget.limited,"limited":budget.limited,"entries":budget.scanned,"skipped":budget.skipped,
             "bytes":{"project":project.map(|_|chosen.iter().sum::<u64>()),"project_core":project.map(|_|chosen[5]),"project_metrics":project.map(|_|chosen[4]),"project_logs":project.map(|_|chosen[3]),"project_native":project.map(|_|chosen[2]),
                 "all_project_logs":all[3],"database":all[5],"metrics":all[4],"native":all[2],"trash":all[1],"other":all[0],"total":all.iter().sum::<u64>()}})
     }
@@ -168,42 +222,55 @@ fn scan(
         .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
         .open(home)
         .map_err(|e| Fail(500, format!("cannot inspect data directory: {e}")))?;
+    let mut scan = Scan::default();
+    let mut budget = Inventory::default();
+    walk(
+        root,
+        &mut budget,
+        started,
+        max_entries,
+        max_duration,
+        |relative, metadata| scan.insert(metadata, classify(relative, projects, project)),
+    )?;
+    Ok(scan.report(home, project, started_at, &budget))
+}
+
+// Keep both disk reports on the same no-follow walk. Returning false from
+// visit excludes an already attributed directory and its descendants.
+fn walk(
+    root: File,
+    budget: &mut Inventory,
+    started: Instant,
+    max_entries: usize,
+    max_duration: Duration,
+    mut visit: impl FnMut(&Path, &Metadata) -> bool,
+) -> R<()> {
     let metadata = root.metadata().map_err(crate::archive::io)?;
-    let mut scan = Scan {
-        entries: 1,
-        skipped: 0,
-        limited: false,
-        inodes: HashMap::new(),
-    };
-    scan.insert(
-        &metadata,
-        Class {
-            kind: Kind::Other,
-            selected: false,
-        },
-    );
+    budget.scanned += 1;
+    if !visit(Path::new(""), &metadata) {
+        return Ok(());
+    }
     let mut directories = vec![Directory::new(root, PathBuf::new()).map_err(crate::archive::io)?];
     while let Some(directory) = directories.last_mut() {
-        if scan.entries >= max_entries || started.elapsed() >= max_duration {
-            scan.limited = true;
+        if budget.scanned >= max_entries || started.elapsed() >= max_duration {
+            budget.limited = true;
             break;
         }
         let Some(entry) = directory.entries.next() else {
             directories.pop();
             continue;
         };
-        scan.entries += 1;
+        budget.scanned += 1;
         let Ok(entry) = entry else {
-            scan.skipped += 1;
+            budget.skipped += 1;
             continue;
         };
         let name = entry.file_name();
         let Ok(metadata) = fs::symlink_metadata(entry.path()) else {
-            scan.skipped += 1;
+            budget.skipped += 1;
             continue;
         };
-        let class = classify(&directory.relative.join(&name), projects, project);
-        let first = scan.insert(&metadata, class);
+        let first = visit(&directory.relative.join(&name), &metadata);
         if metadata.is_dir() && first {
             match directory.child(&name) {
                 Ok(child)
@@ -214,26 +281,37 @@ fn scan(
                 {
                     directories.push(child)
                 }
-                _ => scan.skipped += 1,
+                _ => budget.skipped += 1,
             }
         }
     }
-    Ok(scan.report(home, project, started_at))
+    Ok(())
 }
 
-fn begin_scan() -> R<std::sync::MutexGuard<'static, ()>> {
-    match SCAN.try_lock() {
-        Ok(guard) => Ok(guard),
-        Err(TryLockError::Poisoned(error)) => Ok(error.into_inner()),
-        Err(TryLockError::WouldBlock) => Err(conflict(
-            "a storage calculation is already running; try again later",
-        )),
+fn require_stopped(st: &crate::app::St) -> R<()> {
+    if st.shutting_down || !st.procs.is_empty() || !st.stopping_agents.is_empty() || !st.reaped.is_empty()
+        || st.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM agents WHERE state IN ('working','idle') OR pid IS NOT NULL)",
+            [], |r|r.get::<_,bool>(0))?
+    {
+        return Err(conflict("pause active agents and wait for cleanup before managing storage"));
     }
+    Ok(())
 }
 
 impl Workspace {
+    fn begin_scan(&self) -> R<std::sync::MutexGuard<'_, ()>> {
+        match self.storage.scan.try_lock() {
+            Ok(guard) => Ok(guard),
+            Err(TryLockError::Poisoned(error)) => Ok(error.into_inner()),
+            Err(TryLockError::WouldBlock) => Err(conflict(
+                "a storage calculation is already running; try again later",
+            )),
+        }
+    }
+
     pub fn storage_usage(&self, project: Option<&str>) -> R<Value> {
-        let _scan = begin_scan()?;
+        let _scan = self.begin_scan()?;
         if let Some(project) = project {
             self.lookup(project)?;
         }
@@ -268,12 +346,14 @@ impl Workspace {
                 "cleanup category must be logs or native; core state cannot be deleted",
             ));
         }
+        let _scan = confirm.then(|| self.begin_scan()).transpose()?;
         let engine = self.lookup(project)?;
         let st = engine.lock();
-        if st.shutting_down || !st.procs.is_empty() || !st.stopping_agents.is_empty()
-            || st.db.query_row("SELECT EXISTS(SELECT 1 FROM agents WHERE state IN ('working','idle') OR pid IS NOT NULL)",[],|r|r.get::<_,bool>(0))? {
-            return Err(conflict("pause active agents and wait for cleanup before removing captured files"));
-        }
+        require_stopped(&st)?;
+        let mut agents = HashSet::new();
+        let mut linked = false;
+        crate::workspace::require_directory(&self.home.join("projects"))?;
+        crate::workspace::require_directory(&engine.home)?;
         let directory = engine.home.join(category);
         let mut files = 0_u64;
         let mut bytes = 0_u64;
@@ -295,6 +375,8 @@ impl Workspace {
                         "captured directory has unexpected entries; nothing was removed",
                     ));
                 }
+                linked |= metadata.nlink() != 1;
+                agents.extend(capture_agent(&entry.file_name()));
                 files += 1;
                 if inodes.insert((metadata.dev(), metadata.ino())) {
                     bytes = bytes.saturating_add(metadata.blocks().saturating_mul(512));
@@ -304,10 +386,22 @@ impl Workspace {
                 }
             }
         }
+        let blocked = if linked {
+            Some("captured directory has hard-linked files. Keep these files for review")
+        } else if self.global.issues.captured_evidence(project, &agents)? {
+            Some(EVIDENCE_REQUIRED)
+        } else {
+            None
+        };
         if !confirm {
-            return Ok(
-                json!({"preview":true,"project":project,"category":category,"files":files,"bytes":bytes,"permanent":permanent}),
-            );
+            let mut preview = json!({"preview":true,"project":project,"category":category,"files":files,"bytes":bytes,"permanent":permanent});
+            if let Some(reason) = blocked {
+                preview["blocked"] = json!(reason);
+            }
+            return Ok(preview);
+        }
+        if let Some(reason) = blocked {
+            return Err(conflict(reason));
         }
         if files == 0 {
             return Ok(
@@ -318,7 +412,9 @@ impl Workspace {
             "{project}-{category}-{}",
             crate::harness::try_new_uuid().map_err(crate::archive::io)?
         ));
+        crate::workspace::require_directory(&self.home.join("trash"))?;
         fs::rename(&directory, &trash).map_err(crate::archive::io)?;
+        self.forget_storage_reports();
         let directory_warning=crate::app::private_directory(&directory).err().map(|error|format!("Captured files were moved, but recreating their empty directory failed: {error}. Restore the directory before resuming agents."));
         let mut result = json!({"removed":true,"project":project,"category":category,"files":files,"bytes":bytes,"recoverable_at":trash,
             "note":"Moved to acom trash; disk space is not reclaimed until the owner removes that trash. Core accounting, messages, history and delivery state are unchanged."});
@@ -363,9 +459,9 @@ mod tests {
     use std::sync::mpsc;
     const PROJECT: &str = "00000000-0000-4000-8000-000000000001";
     const PEER: &str = "00000000-0000-4000-8000-000000000002";
-    struct Fixture(PathBuf);
+    pub(super) struct Fixture(pub(super) PathBuf);
     impl Fixture {
-        fn new() -> Self {
+        pub(super) fn new() -> Self {
             let root = std::env::temp_dir()
                 .join(format!("acom-storage-test-{}", crate::harness::new_uuid()));
             fs::create_dir(&root).unwrap();
@@ -542,6 +638,13 @@ mod tests {
             .unwrap();
         assert_eq!(preview["files"], 2);
         assert_eq!(preview["bytes"], allocated(&first));
+        assert!(preview["blocked"].is_string());
+        assert!(
+            workspace
+                .clean_logs(&id, "logs", true, true, "user")
+                .is_err()
+        );
+        assert_eq!(fs::read(first).unwrap(), b"synthetic captured stderr");
         drop(workspace);
         fs::remove_dir_all(root).unwrap();
     }

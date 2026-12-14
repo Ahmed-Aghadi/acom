@@ -416,6 +416,7 @@ fn route_inner(ws: &Arc<Workspace>, method: &str, p: &[&str], q: &Query, b: &Val
             || matches!(
                 local,
                 ["configs", ..]
+                    | ["storage", ..]
                     | ["dashboard", ..]
                     | ["global-settings"]
                     | ["projects", ..]
@@ -568,6 +569,81 @@ fn route_inner(ws: &Arc<Workspace>, method: &str, p: &[&str], q: &Query, b: &Val
         ("GET", ["storage", "retention"]) => {
             allowed_query(q, "project")?;
             Ok(J(ws.storage_retention(q.get("project").as_deref())?))
+        }
+        ("GET", ["storage", "details"]) => {
+            allowed_query(
+                q,
+                "project view category older_than_days limit offset version",
+            )?;
+            let filter = crate::storage::details::Filter {
+                view: q.get("view").unwrap_or_else(|| "projects".into()),
+                project: q.get("project"),
+                category: q.get("category"),
+                older_than_days: q.int("older_than_days")?,
+            };
+            Ok(J(ws.storage_details(
+                filter,
+                q.int("limit")?.unwrap_or(25),
+                q.int("offset")?,
+                q.get("version"),
+            )?))
+        }
+        ("POST", ["storage", "manage"]) => {
+            use crate::storage::details::Action;
+            if b["via"].as_i64().is_some_and(|id| id > 0) {
+                return Err(Fail(403, "only the user can manage storage".into()));
+            }
+            let action = match text(b, "action")?.as_str() {
+                "logs" => {
+                    archive_body(
+                        q,
+                        b,
+                        &["action", "project", "agent", "confirm", "preview_token"],
+                    )?;
+                    Action::Logs {
+                        project: text(b, "project")?,
+                        agent: int(b, "agent")?,
+                    }
+                }
+                "trash" => {
+                    archive_body(
+                        q,
+                        b,
+                        &[
+                            "action",
+                            "project",
+                            "category",
+                            "batch",
+                            "confirm",
+                            "preview_token",
+                        ],
+                    )?;
+                    Action::Trash {
+                        project: b.get("project").map(|_| text(b, "project")).transpose()?,
+                        category: text(b, "category")?,
+                        batch: text(b, "batch")?,
+                    }
+                }
+                "compact" => {
+                    archive_body(q, b, &["action", "project", "confirm", "preview_token"])?;
+                    Action::Compact {
+                        project: text(b, "project")?,
+                    }
+                }
+                _ => return Err(bad("action must be logs, trash or compact")),
+            };
+            let token = match (archive_bool(b, "confirm", false)?, b.get("preview_token")) {
+                (false, None) => None,
+                (true, Some(Value::String(token))) if !token.trim().is_empty() => {
+                    Some(token.clone())
+                }
+                _ => {
+                    return Err(bad(
+                        "confirm=true and a nonempty preview_token must be supplied together",
+                    ));
+                }
+            };
+            Ok(J(ws.manage_storage(action, token, &user(b))?))
         }
         ("POST", ["projects", project, "cleanup"]) => {
             archive_body(

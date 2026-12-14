@@ -624,7 +624,7 @@ fn native(projects: &[Project], scope: &mut Scope, budget: &mut Budget, now: i64
 
 impl Workspace {
     pub fn storage_retention(&self, project: Option<&str>) -> R<Value> {
-        let _scan = begin_scan()?;
+        let _scan = self.begin_scan()?;
         let projects = match project {
             Some(id) => vec![self.lookup(id)?],
             None => self

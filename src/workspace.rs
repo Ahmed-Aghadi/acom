@@ -67,6 +67,7 @@ pub struct Workspace {
     pub instance_id: String,
     projects: Mutex<BTreeMap<String, Arc<App>>>,
     lifecycle: Mutex<()>,
+    pub(crate) storage: crate::storage::State,
     stopping: AtomicBool,
 }
 
@@ -140,6 +141,7 @@ impl Workspace {
             instance_id,
             projects: Mutex::new(BTreeMap::new()),
             lifecycle: Mutex::new(()),
+            storage: Default::default(),
             stopping: AtomicBool::new(false),
         });
         workspace
@@ -204,7 +206,7 @@ impl Workspace {
             .unwrap_or_else(|error| error.into_inner())
     }
 
-    fn lifecycle(&self) -> MutexGuard<'_, ()> {
+    pub(crate) fn lifecycle(&self) -> MutexGuard<'_, ()> {
         self.lifecycle
             .lock()
             .unwrap_or_else(|error| error.into_inner())
@@ -214,7 +216,7 @@ impl Workspace {
         self.stopping.load(Ordering::Acquire)
     }
 
-    fn require_running(&self) -> R<()> {
+    pub(crate) fn require_running(&self) -> R<()> {
         if self.is_stopping() {
             Err(Fail(503, "the server is stopping".into()))
         } else {
@@ -964,7 +966,7 @@ fn canonical_project(path: &str) -> R<PathBuf> {
     Ok(canonical)
 }
 
-fn require_directory(path: &Path) -> R<()> {
+pub(crate) fn require_directory(path: &Path) -> R<()> {
     let metadata = fs::symlink_metadata(path).map_err(io_error)?;
     if !metadata.is_dir() || metadata.file_type().is_symlink() {
         return Err(conflict(format!(
