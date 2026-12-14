@@ -9,43 +9,12 @@ const net = require('node:net');
 const { spawn, spawnSync } = require('node:child_process');
 const { DatabaseSync } = require('node:sqlite');
 const {scoped,projectHome}=require('./fixture-workspace.cjs');
-const {appendRecord,revision}=require('./provider-evidence.cjs');
+const {appendRecord,revision,evidence,since,resumeOffsets}=require('./provider-evidence.cjs');
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const TURN_MS = 120000;
 const sameModel = (a, b) => a === b || a?.replace(/-\d{8}$/, '') === b?.replace(/-\d{8}$/, '');
 const selected = (harness, model, filter) => !filter || filter.split(',').some(part => part.trim() && `${harness}:${model}`.includes(part.trim()));
-const lines = text => text.split('\n').flatMap(line => {
-  try { return [JSON.parse(line)]; } catch { return []; }
-});
-function resumeOffsets(first) {
-  // Both files must exist after a verified first turn. A zero fallback would
-  // let the first turn's completion and tool calls count again after reopening.
-  return {stdout:fs.statSync(first.output_log).size, native:fs.statSync(first.conversation_history).size};
-}
-function since(file, offset = 0) {
-  if (!file || !fs.existsSync(file)) return [];
-  return lines(fs.readFileSync(file).subarray(offset).toString('utf8'));
-}
-function evidence(harness, stdout, native) {
-  const completion = harness === 'claude'
-    ? stdout.some(e => e.type === 'result' && e.is_error === false && e.subtype === 'success')
-    : stdout.some(e => e.type === 'turn.completed');
-  const contexts = native.filter(e => e.type === 'turn_context').map(e => e.payload || {});
-  const models = harness === 'claude'
-    ? stdout.filter(e => e.type === 'assistant').map(e => e.message?.model).filter(Boolean)
-    : contexts.map(e => e.model).filter(Boolean);
-  const commands = harness === 'claude'
-    ? stdout.flatMap(e => e.type === 'assistant' ? (e.message?.content || []).filter(c => c.type === 'tool_use').map(c => c.input?.command).filter(Boolean) : [])
-    : stdout.filter(e => e.type === 'item.completed' && e.item?.type === 'command_execution' && e.item.exit_code === 0).map(e => e.item.command).filter(Boolean);
-  return {
-    completion,
-    models: [...new Set(models)],
-    model_source: harness === 'claude' ? 'stdout assistant.message.model' : 'native turn_context.payload.model',
-    native_efforts: [...new Set(contexts.map(e => e.reasoning_effort || e.effort).filter(Boolean))],
-    acom_commands: ['me', 'limits', 'done'].filter(command => commands.some(text => new RegExp(`\\bacom\\s+${command}\\b`).test(text))),
-  };
-}
 function errorStatus(reason, state) {
   if (state === 'paused' && /limit|usage|quota|window/i.test(reason)) return 'quota';
   if (/model.*(?:not supported|unsupported|not found|does not exist|unavailable|not available|no access)|(?:unknown|unsupported|invalid) model|not supported.*(?:account|model)|do not have access.*model/i.test(reason)) return 'unavailable';

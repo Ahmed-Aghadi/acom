@@ -92,7 +92,7 @@ cargo build && node --test tests/server.cjs tests/pagination.cjs tests/thread-ac
 node --test tests/backup-revisions.cjs
 node --test tests/storage.cjs tests/http-boundaries.cjs tests/process-cleanup.cjs
 node --test tests/failure-reporting.cjs
-node --test tests/token-usage.cjs
+node --test tests/token-usage.cjs tests/live-scope.cjs
 node --test tests/cli-context.cjs tests/controls.cjs tests/owner-cli.cjs tests/owner-watch.cjs
 node --test tests/search.cjs
 node --test tests/licenses.cjs
@@ -160,13 +160,13 @@ The [provider contract and evidence record](providers.md) covers required capabi
 
 These spend provider usage. Run only with explicit approval for the selected tests/models; never as part of routine checks.
 
-An opt-in real Codex check uses your installed login, spends subscription usage, and runs in a temporary project/data folder:
+The single-model Codex check uses your installed login and a temporary project and data folder. It runs only the selected model (default `gpt-6-sol`) at low effort. One agent writes a file, closes, receives a message and reopens in the same session to recall a random code. The runner checks both turns’ model and effort in the native history. It disables retries and extra agents. Each turn has two minutes, with shutdown requested after 270 seconds at the latest. A session can remain in your Codex profile.
 
 ```sh
 ACOM_LIVE_TEST=1 node --test tests/live.cjs
 ```
 
-Set `ACOM_LIVE_MODEL=gpt-6.1-sol` to test that model for the tool and same-session Reopen checks.
+Set `ACOM_LIVE_MODEL` to the approved model. To check the runner without spending usage, run `node --test tests/live-scope.cjs`. That test places a synthetic client and a copy of the test binary in a private directory and limits the search path to that directory.
 
 To test every known Claude and Codex model using the installed logins (also spends usage):
 

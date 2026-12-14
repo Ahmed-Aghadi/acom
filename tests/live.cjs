@@ -7,11 +7,17 @@ const os = require('node:os');
 const path = require('node:path');
 const net = require('node:net');
 const { spawn } = require('node:child_process');
+const { createHash, randomBytes } = require('node:crypto');
+const { evidence, since, providerRun } = require('./provider-evidence.cjs');
+const { once } = require('node:events');
 const { DatabaseSync } = require('node:sqlite');
 const {scoped,projectHome}=require('./fixture-workspace.cjs');
 
-test('real Codex model access, tools and same-conversation reopen', { skip: process.env.ACOM_LIVE_TEST !== '1' }, t => require('./provider-evidence.cjs').providerRun(t,__filename,'codex','live-service','tools-and-reopen',
-  {access_model:'gpt-6.1-sol',model:process.env.ACOM_LIVE_MODEL || 'gpt-6-sol',effort:'low'}, async record => {
+test('real Codex model access, tools and same-conversation reopen', { skip: process.env.ACOM_LIVE_TEST !== '1' }, t => providerRun(t,__filename,'codex','live-service','tools-and-reopen',
+  {model:process.env.ACOM_LIVE_MODEL ?? 'gpt-6-sol',effort:'low'}, async record => {
+  const { model, effort } = record.requested;
+  assert.ok(model.trim() && model === model.trim(), 'ACOM_LIVE_MODEL must name a model');
+  const binary = fs.realpathSync(process.env.ACOM_BINARY || path.resolve(__dirname, '../target/debug/acom'));
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'acom-live-'));
   const project = path.join(root, 'project'); fs.mkdirSync(project);
   const probe = net.createServer();
@@ -20,8 +26,13 @@ test('real Codex model access, tools and same-conversation reopen', { skip: proc
   await new Promise(resolve => probe.close(resolve));
   const env = { ...process.env, ACOM_HOME: path.join(root, 'state') };
   delete env.ACOM_ID; delete env.ACOM_URL;
-  const binary = process.env.ACOM_BINARY || path.resolve(__dirname, '../target/debug/acom');
-  const server = spawn(binary, ['serve', '--port', String(port)], { env, stdio: ['ignore', 'ignore', 'pipe'] });
+  const server = spawn(binary, ['serve', '--port', String(port)], { cwd:root, env, stdio: ['ignore', 'ignore', 'pipe'] });
+  const stop = () => {
+    if (server.exitCode === null && server.signalCode === null) server.kill('SIGTERM');
+  };
+  const deadline = AbortSignal.timeout(270000);
+  deadline.addEventListener('abort', stop, { once:true });
+  const exit = new Promise(resolve => server.once('close',resolve));
   let errors = ''; server.stderr.on('data', chunk => errors += chunk);
   const url = `http://127.0.0.1:${port}`;
   let selectedProject;
@@ -30,13 +41,13 @@ test('real Codex model access, tools and same-conversation reopen', { skip: proc
     const db=new DatabaseSync(path.join(projectHome(env.ACOM_HOME,selectedProject),'acom.db'),{readOnly:true,timeout:5000});
     try{return db.prepare('SELECT count(*) n FROM agents WHERE pid IS NOT NULL').get().n===0;}finally{db.close();}
   };
-  const api = async (route, body) => {
-    const res = await fetch(url + scoped(route,selectedProject,body), { method: body ? 'POST' : 'GET', headers: {'Content-Type':'application/json'}, ...(body ? { body: JSON.stringify(body) } : {}) });
+  const api = async (route, body, method = body ? 'POST' : 'GET') => {
+    const res = await fetch(url + scoped(route,selectedProject,body), { method, signal:AbortSignal.any([deadline,AbortSignal.timeout(10000)]), headers: {'Content-Type':'application/json'}, ...(body ? { body: JSON.stringify(body) } : {}) });
     const value = await res.json(); assert.equal(res.status, 200, JSON.stringify(value)); return value;
   };
   const until = async (check, label) => {
-    const deadline = Date.now()+120000;
-    while(Date.now()<deadline) {
+    const end = Date.now()+120000;
+    while(Date.now()<end && !deadline.aborted) {
       if(server.exitCode!==null || server.signalCode!==null) throw Error(errors || 'Test server stopped');
       const result = await check(); if(result) return result;
       await new Promise(resolve=>setTimeout(resolve,250));
@@ -48,55 +59,77 @@ test('real Codex model access, tools and same-conversation reopen', { skip: proc
     if(['paused','crashed'].includes(a.state)) throw Object.assign(
       Error(a.problem || a.pause_reason || a.state),
       {outcome:a.pause_reason==='limit' ? 'quota' : 'fail'});
-    return a.state==='closed' ? a : false;
+    if (['idle','done'].includes(a.state)) throw Error('Agent finished without closing');
+    return a.state==='closed' && stopped() ? a : false;
   },`agent ${id} finished`);
   try {
-    await until(async()=> {try{return (await fetch(url+'/overview')).ok;}catch{return false;}},'startup');
+    await once(server,'spawn');
+    await until(async()=> {try{return (await fetch(url+'/overview',{signal:AbortSignal.timeout(1000)})).ok;}catch{return false;}},'startup');
     const p=await api('/projects',{path:project});
     selectedProject=p.id;
-    const rejected=await api('/agents',{project:p.id,harness:'codex',model:'gpt-6.1-sol',task:'Only run acom done and then finish. Do not change any files.'});
-    const access=await until(async()=> {
-      const a=await api(`/agents/${rejected.id}`); return ['closed','crashed','paused'].includes(a.state) && stopped() ? a : false;
-    },'gpt-6.1-sol account access');
-    assert.equal(access.model,'gpt-6.1-sol');
-    if(access.pause_reason==='limit') throw Object.assign(Error(access.problem || 'Usage limit reached'),{outcome:'quota'});
-    if(access.state==='crashed') assert.match(access.problem,/not supported/);
-    else assert.equal(access.state,'closed',access.problem);
-    t.diagnostic(`gpt-6.1-sol: ${access.state}${access.problem ? ' — '+access.problem : ''}`);
-    const model=process.env.ACOM_LIVE_MODEL || 'gpt-6-sol';
-    const agent=await api('/agents',{project:p.id,harness:'codex',model,effort:'low',task:'Use a shell tool to write exactly first-turn\\n to proof.txt in this project. Run acom me and acom limits to check your identity and rules. Run acom done, then finish. Do not edit anything outside this project or launch helpers.'});
+    const settings = (await api('/configs/default?max_bytes=65536')).settings;
+    settings.auto_resume = false;
+    settings.allow_agent_model_change = false;
+    settings.allow_agent_effort_change = false;
+    settings.done_closes = true;
+    settings.crash_retries = {};
+    settings.limits.max_agents_created = 1;
+    await api(`/projects/${p.id}/config`, {custom:settings}, 'PUT');
+    const code = randomBytes(6).toString('hex');
+    const task = `This is a small integration test. Remember the code ${code} in this conversation only. Do not write or repeat the code on this turn. Use a shell tool to write exactly first-turn and a newline to proof.txt here. Run acom me and acom limits. Run acom done, then finish immediately. Do not launch helpers or work on anything else.`;
+    const message = 'Append the code you remember from the first turn and a newline to proof.txt using a shell tool. Do not look it up. Run acom done, then finish immediately. Do not launch helpers or work on anything else.';
+    record.prompt_sha256 = [task,message].map(s => createHash('sha256').update(s).digest('hex'));
+    record.attempts = 1;
+    const agent=await api('/agents',{project:p.id,harness:'codex',model,effort,task});
+    let offset = 0;
+    record.observed = [];
+    function inspect(state,turn) {
+      assert.equal(state.turns,turn);
+      assert.equal(state.model,model);
+      assert.equal(state.effort,effort);
+      const native = state.conversation_history;
+      assert.ok(native && fs.existsSync(native));
+      const observed = evidence('codex', [], since(native,offset));
+      offset = fs.statSync(native).size;
+      record.observed.push({turn, models:observed.models, efforts:observed.native_efforts, total_tokens:state.total_tokens ?? null});
+      assert.deepEqual(observed.models,[model]);
+      assert.deepEqual(observed.native_efforts,[effort]);
+    }
     const first=await ended(agent.id);
     assert.equal(fs.readFileSync(path.join(project,'proof.txt'),'utf8'),'first-turn\n');
     assert.ok(first.session);
-    assert.ok(fs.existsSync(first.conversation_history));
+    inspect(first,1);
     const active=await api('/threads',{project:p.id,title:'Live active audience',watch:['active']});
     assert.deepEqual((await api(`/threads/${active.id}`)).members,[0],'closed agents are outside live active filters');
     const thread=await api('/threads',{project:p.id,title:'Live wake',members:[String(agent.id)]});
-    await api('/messages',{thread:thread.id,text:'Read your inbox. Append exactly second-turn\\n to proof.txt with a shell tool, run acom done, then finish. Do not edit anything outside this project or launch helpers.'});
+    await api('/messages',{thread:thread.id,text:message});
     await new Promise(resolve=>setTimeout(resolve,1500));
-    assert.equal((await api(`/agents/${agent.id}`)).state,'closed');
+    const waiting=await api(`/agents/${agent.id}`);
+    assert.equal(waiting.state,'closed');
+    assert.equal(waiting.turns,1);
     assert.equal(fs.readFileSync(path.join(project,'proof.txt'),'utf8'),'first-turn\n');
     await api(`/agents/${agent.id}/reopen`,{});
     assert.ok((await api(`/threads/${active.id}`)).members.includes(agent.id),'reopening reconciles live membership before the turn');
     await until(async()=> (await api(`/agents/${agent.id}`)).turns>=2,'wake started');
     const second=await ended(agent.id);
     assert.equal(second.session,first.session);
-    assert.equal(second.model,model);
-    record.observed={model:second.seen_model ?? null,effort:null};
-    assert.equal(fs.readFileSync(path.join(project,'proof.txt'),'utf8'),'first-turn\nsecond-turn\n');
+    inspect(second,2);
+    record.same_session = true;
+    assert.ok(fs.readFileSync(path.join(project,'proof.txt'),'utf8') === `first-turn\n${code}\n`, 'missing or incorrect recalled code');
+    record.recalled = true;
     assert.deepEqual((await api(`/threads/${active.id}`)).members,[0]);
     const history=await api(`/history?agent=${agent.id}&thread=${active.id}&limit=200&max_bytes=65536`);
-    assert.ok(history.items.some(e=>e.kind==='thread.joined'));
-    assert.ok(history.items.some(e=>e.kind==='thread.left'));
-    t.diagnostic(`${model}: tools, identity/limits, done, no closed wake, live membership and same-session reopen passed`);
-    const limits=await api('/limits');
-    t.diagnostic(JSON.stringify({usage:limits.usage.map(w=>({provider:w.provider,window:w.win,used:w.used_pct,reset:w.resets_at})),checks:limits.checks.map(c=>({provider:c.provider,checked:!!c.checked_at,error:c.error}))}));
+    assert.ok(history.events.some(e=>e.kind==='thread.joined'));
+    assert.ok(history.events.some(e=>e.kind==='thread.left'));
+    t.diagnostic(`${model} tool use, closed message, live membership, same-session reopen and recall passed`);
+  } catch (error) {
+    if (deadline.aborted || error.name === 'TimeoutError') error.outcome = 'timeout';
+    throw error;
   } finally {
-    try {
-      await api('/pause-all',{});
-      await until(stopped,'test harnesses stopped');
-    } catch {}
-    if(server.exitCode===null && server.signalCode===null) { const exited=new Promise(resolve=>server.once('exit',resolve)); server.kill('SIGTERM'); await exited; }
+    deadline.removeEventListener('abort',stop);
+    stop();
+    await exit;
+    assert.ok(stopped(),'isolated workers must stop before cleanup');
     fs.rmSync(root,{recursive:true,force:true});
   }
 }));
