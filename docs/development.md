@@ -106,7 +106,7 @@ Additional opt-in fixtures measure different costs. Use a disposable disk-backed
 
 | Fixture | Workload |
 | --- | --- |
-| `benchmark_native_boundary_io` (Linux) | Captures a synthetic transcript through an append, early insertion, rewrite and truncation, verifies recovery and reports CPU, allocation and process I/O. The alternative chunk boundaries are a payload model. Cached reads can produce zero charged read bytes. |
+| `benchmark_native_boundary_io` (Linux) | Captures a synthetic transcript through an append, early insertion, rewrite and truncation, verifies recovery and reports CPU, allocation and process I/O. The alternative chunk boundaries are a payload model. Set `ACOM_BENCH_COLD=1` to sync and request eviction of just the disposable source and backup files before each capture. This is advisory. Compare `io.read_bytes` (charged reads, possibly zero) with `io.rchar` (logical reads). |
 | `bench_counter_origin_totals` | Reads five counters over 16 projects, changes counters, reopens a project and measures the first total. |
 | `bench_subscription_ticks` | Compares catch-up, quiet, unrelated-event and delivery ticks over 500 subscriptions. |
 | `ACOM_PERMISSION_BENCH=1 node --test --test-name-pattern='bulk permission preview benchmark' tests/thread-access.cjs` | Exercises cold starts, repeated permission previews, churn, stale checks and application to large synthetic groups. |

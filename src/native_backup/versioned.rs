@@ -57,6 +57,14 @@ pub(super) struct Plan {
     rewrite: bool,
 }
 
+impl Plan {
+    pub(super) fn content_changed(&self, path: &str) -> bool {
+        self.deltas
+            .binary_search_by(|delta| delta.path.as_str().cmp(path))
+            .is_ok()
+    }
+}
+
 fn current_revision(db: &Connection, session: i64) -> io::Result<Option<i64>> {
     sql(db.query_row(
         "SELECT max(id) FROM revisions WHERE session=?",
@@ -140,11 +148,15 @@ fn inspect_file(
         if chunk_size != (old - pos).min(CHUNK as u64) as usize {
             return Err(invalid("native backup has invalid chunk bounds"));
         }
+        // Keep checking the old chunk layout after the first difference. The
+        // capture pass reads and hashes the whole new file before publication.
+        if offset.is_some() {
+            pos += required as u64;
+            continue;
+        }
         file.read_exact(&mut buf[..required])
             .map_err(|e| changed_if_short(e, &file, "compare-read", expected.0))?;
-        if offset.is_none()
-            && (required != chunk_size || digest(&SHA256, &buf[..required]).as_ref() != hash)
-        {
+        if required != chunk_size || digest(&SHA256, &buf[..required]).as_ref() != hash {
             let (plain, _) = old_chunk(db, session, path, seq)?;
             offset = plain[..required]
                 .iter()

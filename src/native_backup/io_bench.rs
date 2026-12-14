@@ -165,9 +165,19 @@ fn fixture_bytes() -> Vec<u8> {
     bytes
 }
 
+// Only ask the kernel to discard clean pages belonging to this disposable fixture.
+// The advice is best effort. ProcIo reports the reads actually charged to this process.
+fn advise_cold(path: &Path) {
+    let file = File::open(path).unwrap();
+    file.sync_all().unwrap();
+    let result = unsafe { libc::posix_fadvise(file.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED) };
+    assert_eq!(result, 0, "{}", io::Error::from_raw_os_error(result));
+}
+
 #[test]
 #[ignore = "disk-backed synthetic native insertion and I/O measurement"]
 fn benchmark_native_boundary_io() {
+    let cold = std::env::var("ACOM_BENCH_COLD").as_deref() == Ok("1");
     for repeat in 0..3 {
         let tmp = Stage::new(&std::env::temp_dir()).unwrap();
         let home = tmp.0.join("project");
@@ -221,6 +231,12 @@ fn benchmark_native_boundary_io() {
                 main,
                 project: "/synthetic",
             };
+            if cold {
+                advise_cold(&source_path);
+                if store.exists() {
+                    advise_cold(&store);
+                }
+            }
             let before = ProcIo::now();
             let cpu_before = cpu_us();
             let started = Instant::now();
@@ -253,7 +269,7 @@ fn benchmark_native_boundary_io() {
             eprintln!(
                 "native-boundary {}",
                 json!({
-                    "repeat":repeat,"stage":stage,"source_bytes":data.len(),"capture_wall_us":wall_us,
+                    "repeat":repeat,"stage":stage,"cold_advice":cold,"source_bytes":data.len(),"capture_wall_us":wall_us,
                     "capture_cpu_us":cpu,"io":io,"db_file_bytes":meta.len(),"db_allocated_bytes":allocation,
                     "db_allocated_delta_bytes":allocation-previous_allocation,
                     "current_payload_bytes":current,"history_payload_bytes":history,

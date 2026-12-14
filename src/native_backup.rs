@@ -276,6 +276,7 @@ fn capture_file(
     source: &Source<'_>,
     name: &str,
     expected: Stamp,
+    content_changed: bool,
 ) -> io::Result<bool> {
     let mut f = below(&source.root, Path::new(name), false)
         .map_err(|e| changed_if_missing(e, "open", expected.0))?;
@@ -308,10 +309,9 @@ fn capture_file(
     if before != expected {
         return Err(session_changed_stamp("open-stamp", expected, before));
     }
-    // Growth alone cannot distinguish an append from a rewritten prefix plus
-    // an append. Verify changed source files before publishing, but only write
-    // chunks whose bytes changed.
-    if prior == Some(before) {
+    // A same-size rewrite can share the previous filesystem timestamps.
+    // Never discard a byte difference already observed by the comparison.
+    if !content_changed && prior == Some(before) {
         return Ok(false);
     }
     sql(tx.execute(
@@ -406,7 +406,7 @@ fn capture(
     let plan = versioned::prepare(&tx, id, source, &files, prior.as_ref().map(|r| (r.4, r.1)))?;
     let mut changed = false;
     for (name, expected) in &files {
-        changed |= capture_file(&tx, id, source, name, *expected)?;
+        changed |= capture_file(&tx, id, source, name, *expected, plan.content_changed(name))?;
     }
     // A disappeared sidecar may have been replaced by a directory of the
     // same name. Publish one coherent file set, including removals.
@@ -1240,6 +1240,57 @@ mod tests {
     }
 
     #[test]
+    fn content_change_overrides_equal_filesystem_stamps() {
+        let f = Fixture::new("codex");
+        let main = f.provider_home.join(&f.main);
+        fs::write(&main, b"keep A").unwrap();
+        f.capture(true).unwrap();
+        fs::write(&main, b"keep B").unwrap();
+        // Model a same-size rewrite within one timestamp tick on a coarse filesystem.
+        let s = stamp(&fs::metadata(&main).unwrap());
+        let store = path(&f.home, 1);
+        db_at(&store, true)
+            .unwrap()
+            .execute(
+                "UPDATE files SET modified=?,nanos=?,changed=?,changed_nanos=?",
+                params![s.3, s.4, s.5, s.6],
+            )
+            .unwrap();
+        let change = f.capture_notice(true).unwrap().expect("record the rewrite");
+        assert_eq!(change.first_difference, 5);
+        assert_eq!(fs::read(f.extract("new").join(&f.main)).unwrap(), b"keep B");
+        let old = f.tmp.0.join("old");
+        recover_revision(&f.home, 1, "test-session", change.previous, &old).unwrap();
+        assert_eq!(fs::read(old.join(&f.main)).unwrap(), b"keep A");
+        f.capture(true).unwrap();
+        validate_snapshot(&store).unwrap();
+    }
+
+    #[test]
+    fn early_rewrite_still_checks_later_chunk_metadata() {
+        let f = Fixture::new("codex");
+        let main = f.provider_home.join(&f.main);
+        let mut bytes = vec![b'a'; CHUNK + 37];
+        fs::write(&main, &bytes).unwrap();
+        f.capture(true).unwrap();
+        let db = db_at(&path(&f.home, 1), true).unwrap();
+        assert_eq!(
+            db.execute("UPDATE chunks SET size=36 WHERE seq=1", [])
+                .unwrap(),
+            1
+        );
+        bytes[0] = b'b';
+        fs::write(&main, &bytes).unwrap();
+        let err = f.capture(true).unwrap_err();
+        assert!(err.to_string().contains("invalid chunk bounds"));
+        assert_eq!(
+            db.query_row("SELECT count(*) FROM revisions", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            1
+        );
+    }
+
+    #[test]
     fn versioned_chunks_preserve_rewrite_growth_partial_tail_and_same_size_edit() {
         let f = Fixture::new("codex");
         let main = f.provider_home.join(&f.main);
@@ -1322,7 +1373,7 @@ mod tests {
                 let mut db = db_at(&store, true)?;
                 let tx = sql(db.transaction())?;
                 let sid: i64 = sql(tx.query_row("SELECT id FROM sessions", [], |r| r.get(0)))?;
-                let error = capture_file(&tx, sid, &source, &f.main, expected).unwrap_err();
+                let error = capture_file(&tx, sid, &source, &f.main, expected, false).unwrap_err();
                 drop(tx);
                 assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
                 assert_eq!(
@@ -1373,13 +1424,21 @@ mod tests {
                 let mut db = db_at(&store, true)?;
                 let tx = sql(db.transaction())?;
                 let sid: i64 = sql(tx.query_row("SELECT id FROM sessions", [], |r| r.get(0)))?;
-                assert!(capture_file(&tx, sid, &source, &f.main, expected[&f.main])?);
+                assert!(capture_file(
+                    &tx,
+                    sid,
+                    &source,
+                    &f.main,
+                    expected[&f.main],
+                    true
+                )?);
                 let error = capture_file(
                     &tx,
                     sid,
                     &source,
                     sidecar.to_str().unwrap(),
                     expected[sidecar.to_str().unwrap()],
+                    true,
                 )
                 .unwrap_err();
                 assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
@@ -1451,7 +1510,8 @@ mod tests {
                         let sid: i64 =
                             sql(tx.query_row("SELECT id FROM sessions", [], |r| r.get(0)))?;
                         let error =
-                            capture_file(&tx, sid, &source, &changing.main, expected).unwrap_err();
+                            capture_file(&tx, sid, &source, &changing.main, expected, false)
+                                .unwrap_err();
                         drop(tx);
                         Err(error)
                     } else {
@@ -1653,7 +1713,7 @@ mod tests {
         let sid: i64 = tx
             .query_row("SELECT id FROM sessions", [], |r| r.get(0))
             .unwrap();
-        let error = capture_file(&tx, sid, &source, &f.main, expected).unwrap_err();
+        let error = capture_file(&tx, sid, &source, &f.main, expected, false).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
         assert_eq!(change_evidence(&error).unwrap()["stage"], "open");
         assert_eq!(change_evidence(&error).unwrap()["expected_bytes"], 17);
