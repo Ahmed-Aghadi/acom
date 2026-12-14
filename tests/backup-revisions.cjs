@@ -145,7 +145,7 @@ async function reviewCapturedChange(base, project, issue) {
     await capture('issues-desktop');
     await page.setViewportSize({width:390,height:844});
     await capture('issues-phone');
-    await detail.getByRole('button',{name:'Inspect context'}).click();
+    await detail.getByRole('button',{name:`Inspect revision #${issue.details.revision}`}).click();
     const panel = page.locator('#agent-backups');
     const compare = panel.getByRole('button',{name:/Compare revision/});
     await compare.waitFor();

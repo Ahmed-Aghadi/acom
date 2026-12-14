@@ -9851,7 +9851,7 @@ test('installation Issues opens the exact project, agent and retained backup eve
   await page.locator('[data-issue-id="7"]').click();
   assert.equal(await page.locator('#mobile-all-projects-link').getAttribute('aria-current'),null);
   assert.equal(calls.length,0,'comparison data stays private until explicit inspection');
-  await page.getByRole('button',{name:'Inspect context'}).click();
+  await page.getByRole('button',{name:'Inspect revision #9'}).click();
   const panel=page.locator('#agent-backups');
   await panel.getByRole('button',{name:/Compare revision 9/}).waitFor();
   assert.equal(new URL(page.url()).searchParams.get('project'),project);

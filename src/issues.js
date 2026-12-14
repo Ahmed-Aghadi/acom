@@ -253,8 +253,13 @@
         }
       }
       const actions = el('div', 'is-detail-actions');
-      if (typeof inspect === 'function' && (row.agent != null || row.session)) {
-        const jump = el('button', '', 'Inspect context'); jump.type = 'button'; jump.addEventListener('click', () => inspect(row)); actions.append(jump);
+      if (typeof inspect === 'function' && row.project && Number.isSafeInteger(row.agent) && row.agent > 0) {
+        const revision = row.session && row.code.startsWith('native.') && row.details?.revision;
+        const target = Number.isSafeInteger(revision) && revision > 0 ? `Inspect revision #${revision}` : 'Inspect context';
+        const jump = el('button', '', target);
+        jump.type = 'button';
+        jump.addEventListener('click', () => inspect(row));
+        actions.append(jump);
       }
       if (stateOf(row) !== 'resolved') {
         const action = stateOf(row) === 'open' ? 'acknowledge' : 'reopen';

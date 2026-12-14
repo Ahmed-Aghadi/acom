@@ -50,7 +50,7 @@ Agent **Details** opens on its task and current status. **Recent activity**, **S
 
 ![Agent details with separate sections for activity, usage, coordination and configuration](docs/images/agent.png)
 
-Open **Issues** to review failures across the installation. For example, if a session's saved prefix changed, choose **Inspect context** to compare the retained copies and recover either version. Acknowledging the issue keeps the evidence. See [issue review and recovery](docs/usage.md#review-operational-issues) for the CLI and retention policy.
+Open **Issues** to review failures across the installation. For example, if a session's saved prefix changed, choose **Inspect revision** to open the linked version. **Compare revision** fetches an excerpt on request, and either retained copy can be recovered. Acknowledging the issue keeps the evidence. See [issue review and recovery](docs/usage.md#review-operational-issues) for the CLI and retention policy.
 
 For an exclusive resource used by several projects, open **Overview → Global locks → Create shared lock** and choose who can use it. The default includes all current and future projects. **Edit project access** changes that selection later. Use `acom lock read "Test device" --global` to see who holds a named lock. Agents can subscribe to availability while doing other work. Use **Disable** before maintenance to block new claims and renewals while the current holder finishes. **Enable** returns the resource to service. [Lock commands and TTLs](docs/usage.md#share-a-resource-across-projects)
 

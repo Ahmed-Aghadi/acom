@@ -65,7 +65,7 @@ test('filters, details, safe text and accessible controls survive refresh', asyn
   await page.getByRole('button', { name: /<img src=x onerror=alert\(1\)>/i }).click();
   assert.match(await page.locator('#host').innerText(), /First Difference/);
   assert.equal(await page.locator('#host img').count(), 0);
-  await page.getByRole('button', { name: /inspect context/i }).click();
+  await page.getByRole('button', { name: 'Inspect revision #3' }).click();
   assert.deepEqual(await page.evaluate(() => window.fixture.inspections), [3]);
   const agent = page.getByRole('textbox', { name: /agent/i });
   await agent.fill('7');

@@ -158,7 +158,7 @@ acom metrics --global samples --entity account:claude:five_hour --metric usage_p
 
 Open **Issues** in the sidebar or under **More** on a phone. The badge counts open issues across the installation. Use **Agent Details → Review issues** to start with the project and agent selected. Agent numbers are local to a project. Use **Clear** to see the installation again.
 
-Select an issue for its impact, first and last observation, repeat count and latest evidence. **Inspect context** opens the affected agent when available. A skipped stretch of native output can make usage incomplete. A verified change to saved content is a separate error with [backup evidence](#recover-a-provider-conversation). A change tells you which bytes differed, without identifying who changed them or why.
+Select an issue for its impact, first and last observation, repeat count and latest evidence. **Inspect context** opens the affected agent when available. For a changed native session, **Inspect revision** opens the linked version. Only **Compare revision** requests an excerpt. A skipped stretch of native output can make usage incomplete. A verified change to saved content is a separate error with [backup evidence](#recover-a-provider-conversation). A change tells you which bytes differed, without identifying who changed them or why.
 
 ```sh
 acom issues list
