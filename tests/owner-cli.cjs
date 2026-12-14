@@ -236,6 +236,48 @@ test('new owner workflows reject invalid inputs without changing state, maintena
   assert.notEqual(unauthorized.code,0);
 }));
 
+test('offline topics match the Markdown sections and find text outside the titles', t => {
+  const {spawnSync} = require('node:child_process');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(),'acom-manual-'));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const env = {HOME:root, ACOM_HOME:path.join(root,'absent'), ACOM_URL:'http://127.0.0.1:1', PATH:''};
+  const cli = (...args) => spawnSync(binary,['usage',...args],{env,cwd:root,encoding:'utf8',timeout:5000});
+  const read = (...args) => {
+    const result=cli(...args);
+    assert.equal(result.status,0,result.stderr);
+    return result.stdout;
+  };
+  const source=fs.readFileSync(path.join(__dirname,'../docs/usage.md'),'utf8');
+  const tokens=require('../src/vendor/markdown-it-15.0.3.min.js')().parse(source,{});
+  const sections=tokens.flatMap((token,i)=>{
+    if(token.type!=='heading_open' || !['h2','h3'].includes(token.tag))return [];
+    const title=tokens[i+1].content;
+    return [{title,id:title.toLowerCase().replaceAll(',','').replaceAll(' ','-'),line:token.map[0]}];
+  });
+  const {topics}=JSON.parse(read('--list','--json'));
+  assert.deepEqual(topics,sections.map(({title,id})=>({title,id})));
+  const lines=source.split('\n');
+  for(const [i,{id,line}] of sections.entries()) {
+    const expected=lines.slice(line,sections[i+1]?.line).join('\n').trimEnd()+'\n';
+    assert.equal(read(id),expected,id);
+  }
+  assert.match(read('--list'),/start-here/);
+  assert.match(read('start'),/^## Start here\n/);
+  assert.equal(JSON.parse(read('--json','THREADS')).usage,read('threads-and-messages'));
+  assert.match(read('--list','restore-registry'),/check-an-installation-after-a-crash/);
+  assert.doesNotMatch(read('--list','restore-registry'),/finding-agents/);
+  assert.deepEqual(JSON.parse(read('--list','zzunmatchedtopic','--json')),{topics:[]});
+  for (const input of ['','  ','zzunmatchedtopic','recovery']) {
+    const result=cli('--json',input);
+    assert.notEqual(result.status,0);
+    assert.equal(result.stdout,'');
+    const {error}=JSON.parse(result.stderr);
+    assert.match(error,/usage --list/);
+    if(input==='recovery')assert.match(error,/crash-recovery/);
+  }
+  assert.deepEqual(fs.readdirSync(root),[]);
+});
+
 test('user guide, API reference and command help work offline without creating state',()=>{
   const {spawnSync}=require('node:child_process');
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'acom-owner-offline-'));

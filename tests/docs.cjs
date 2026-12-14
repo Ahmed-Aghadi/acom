@@ -49,6 +49,22 @@ test('documentation checks understand reference links, code headings and duplica
   assert.deepEqual(links(tokens), ['docs/usage.md#threads-and-messages', 'docs/images/overview.png']);
 });
 
+test('the first conversation uses the same two messages in the README, user guide and CLI examples', () => {
+  function example(file, title) {
+    const tokens = parsed.get(path.join(root, file));
+    const start = tokens.findIndex((token, i) => token.tag === 'h2' && tokens[i + 1]?.content === title);
+    assert.ok(start >= 0, title);
+    const section = tokens.slice(start + 1, tokens.findIndex((token, i) => i > start && token.type === 'heading_open'));
+    return section.flatMap((token, i) => token.type === 'blockquote_open' ? [section[i + 2].content] : []);
+  }
+  const messages = example('README.md', 'First conversation');
+  assert.equal(messages.length, 2);
+  assert.deepEqual(example('docs/usage.md', 'Start here'), messages);
+  const shell = parsed.get(path.join(root, 'docs/usage.md')).filter(t => t.type === 'fence' && t.info === 'sh').flatMap(t => t.content.split('\n'));
+  assert.ok(shell.includes(`acom launch --harness claude --model claude-haiku-4-5 --task "${messages[0]}"`));
+  assert.ok(shell.includes(`acom send --thread 1 "${messages[1]}"`));
+});
+
 test('local Markdown links and heading anchors stay within the repository and resolve', () => {
   let checked = 0;
   for (const [source, tokens] of parsed) {

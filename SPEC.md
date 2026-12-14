@@ -311,9 +311,11 @@ Agent commands use positive `ACOM_ID` caller identity and act on the agent's pro
 | `acom metrics [--global] samples\|series\|latest\|summary\|maintain\|reset` | Bounded metric reads and explicit preview/confirmation for maintenance |
 | `acom watch [--after ID] [--agents IDs --states STATES] [--messages --thread TID]` | Bounded owner event observation, independent of agent notifications |
 | `acom api` | Print this build's user/developer HTTP API reference offline |
-| `acom usage` | Print this build's user guide offline; `--json` returns `{usage: text}` |
+| `acom usage [TOPIC]` / `acom usage --list [TEXT]` | Read the embedded manual or one section. List topics or find sections containing text. |
 
 `usage` embeds `docs/usage.md` directly, without a separate documentation copy, server access or state creation. `usage` and `api` are user/developer references, not part of launch prompts. Their output is not access-restricted, but reading it grants no authority. `guide` remains the launched-agent instructions, and plain `limits` reports subscription usage with available per-window estimated reset times in UTC.
+
+`acom usage` prints the complete Markdown file unchanged. Each level 2 or 3 heading begins a topic ending before the next such heading. Topic IDs match the manual’s heading anchors. Match the ID first, then a unique whole word from a title, ignoring case. Empty, unknown and ambiguous selections fail. For ambiguous words show the matching IDs. `--list` preserves document order and optionally filters by a case-insensitive literal substring in the section Markdown, including its heading. No matches produce an empty list. JSON returns `{usage: text}` for full and individual reads or `{topics: [{id, title}]}` for listings.
 
 There's no authentication: the split is a convention, not a security boundary. Launched agents must use agent CLI commands only, never direct HTTP calls or user commands. They must preserve their supplied identity/project and report missing agent operations rather than bypassing the CLI. New owner setup/permission/maintenance commands reject agent identity; this does not authenticate local processes.
 

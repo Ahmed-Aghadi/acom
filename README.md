@@ -2,19 +2,21 @@
 
 Run Claude Code and Codex agents across your projects from one local dashboard.
 
-Give agents tasks, follow their work, and talk to them in threads. Agents can message each other, launch helpers, share named locks and subscribe to events through the `acom` CLI. You choose how they work together.
+Give an agent a task in a folder, follow its progress and continue the conversation in a thread. When you want a team, agents can ask one another questions, launch helpers and coordinate access to shared files.
+
+[Quickstart](#quickstart) · [First conversation](#first-conversation) · [Learn by task](#learn-by-task) · [Troubleshooting](#troubleshooting) · [Documentation](#documentation)
 
 ![Dark-mode overview with grouped agents, usage, activity and shared locks](docs/images/overview.png)
 
 Screenshots use synthetic projects and account readings. Capturing them does not run model turns.
 
-[Quickstart](#quickstart) · [Conversations](#conversations) · [Search](#search) · [Limits and recovery](#limits-and-recovery) · [Documentation](#documentation)
-
 ## Quickstart
 
 You need Linux, Git, a Rust toolchain with C build tools, and at least one supported CLI (`claude` or `codex`) installed and signed in. The server must find the provider CLI on its `PATH`. No Node.js or npm installation is needed to build or run acom.
 
-**Agents run as your user, with tool-approval prompts bypassed by default.** They share your project files. Review settings before launching. acom is a trusted-local tool, not a security sandbox. Its unauthenticated server binds to loopback; do not expose it publicly.
+**Agents run as your user, with tool-approval prompts bypassed by default.** They share the project files. Review the [permission defaults](docs/usage.md#permissions) before launching. Keep the unauthenticated server on loopback and use it only on a trusted machine.
+
+**Already running acom?** Keep your current binary and data together. Use a separate executable, a fresh `ACOM_HOME` and a different port for this development build. Read [Storage, restarts and upgrades](docs/usage.md#storage-restarts-and-upgrades) before switching. The steps below assume a first installation.
 
 ```sh
 git clone https://github.com/Ahmed-Aghadi/acom.git
@@ -23,14 +25,47 @@ cargo install --locked --path .
 acom serve
 ```
 
-Open <http://127.0.0.1:7400/>. Use `acom serve --port 7401` for another port.
+Leave the terminal open. Follow the URL it prints, normally <http://127.0.0.1:7400/>. To use a different port, start with `acom serve --port 7401`. Exploring the dashboard and reading the help require no model turns.
 
-1. **Add a project.** The home page lists all projects. Sort by name, counts, dates or disk usage from your latest scan. Choose **Add project** and select the folder where agents should work.
-2. **Review Settings.** New projects use read-only **Default**. Choose **Custom** or **Save as new config** to edit settings. **Apply configuration** applies a selection. Saving an edited shared configuration affects every project using it.
-3. **Launch an agent.** Choose an installed provider, a model your account can use, an effort level and a task. Catalog entries are not account-access checks.
-4. **Follow the work.** Overview shows active agents and agents needing attention out of all project agents, held locks out of all project locks, and your unread message count. The agent list shows state, status and usage. Use **Sort by** and the direction button to find recent launches, closes or resumes. Choose **Compare across groups** for one ordered list. Select a group heading to fold it. **Row details** shows longer previews, launch times and action labels. Load all matching agents or collapse the entire list to reach the lock panels. **Details** separates their overview, activity, usage, coordination and configuration.
+## First conversation
 
-Agents receive their identity, task, limits and the built-in [agent guide](src/guide.md). One server manages all your projects, each with its own agents, threads, locks and settings.
+1. On **All projects**, choose **Add project**. Select an existing empty folder and choose **Add**. The project opens in **Overview**.
+2. Review **Settings → Models & providers**. Choose **Launch**, select the installed CLI under **Harness**, then a model and effort your account supports. A catalog entry does not guarantee access.
+3. Leave **Start** at **Now**. Give the agent this task and choose **Launch**. This uses provider quota.
+
+   > Start a private thread with me called Postcard. Ask me which city to write about, then end your turn idle and wait for my reply. Don’t edit files or launch helpers.
+
+4. Watch the state in **Overview**. Open **Threads → Postcard** and answer the question. An **Idle** agent can wake for your reply. You only need to launch it once.
+
+   > Kyoto. Write a one-sentence postcard here that mentions the city by name. Mark my message handled and finish the task.
+
+Look for a sentence from the same agent in **Postcard**. Check the message receipts and open **Details → Activity** to see how the agent worked. If the agent closed, your next message waits until you reopen it. If you see no question, [check the state and start a thread yourself](docs/usage.md#start-here).
+
+When you’re done, Ctrl+C stops the server for **all** its projects. [Interrupted turns stay paused](#data-and-shutdown).
+
+## Learn by task
+
+Start with the [core concepts](docs/usage.md#core-concepts) to learn how a turn, an agent and a thread fit together. Then use the [topic index](docs/usage.md#find-a-topic) or jump directly to a task.
+
+| Goal | Where to go |
+| --- | --- |
+| Work from a terminal | [First conversation by CLI](docs/usage.md#owner-cli) · [Search](#search) |
+| Follow work across projects | [Workspace](#workspace) · [Conversations](#conversations) · [Message receipts](docs/usage.md#threads-and-messages) |
+| Coordinate several agents | [Delegated controls](docs/usage.md#assign-and-review-permissions) · [Waits](docs/usage.md#waits-and-subscriptions) · [Shared locks](docs/usage.md#share-a-resource-across-projects) |
+| Manage usage | [Limits](#limits-and-recovery) · [Scheduled launches](#scheduled-launches) · [Turn accounting](#turn-accounting) |
+| Recover work or save space | [Check an installation](docs/usage.md#check-an-installation-after-a-crash) · [Review storage](docs/usage.md#review-storage-and-cleanup) · [Project archives](docs/usage.md#project-archives) |
+
+The same user guide is available offline. These commands need no server.
+
+```sh
+acom usage start
+acom usage concepts
+acom usage --list
+acom usage --list reopen
+acom usage threads
+```
+
+Use `acom limits` to check subscription usage and `acom guide` for the instructions sent to agents.
 
 ## Workspace
 
@@ -76,7 +111,7 @@ Use the **Search messages** icon beside **New** in Threads to search the selecte
 
 Results are paginated. Opening a match highlights it with surrounding messages and keeps your draft. Scroll up for earlier messages or choose **Load older messages**. Search previews and historical context do not mark messages read; **Jump to latest** restores normal live reading.
 
-The CLI provides the same bounded discovery:
+In a project folder, try the same searches from a terminal. Replace the sample IDs with IDs from your project.
 
 ```sh
 acom agents --search 'state:idle OR pause_reason:limit'
@@ -96,12 +131,12 @@ The owner CLI supports setup and monitoring as well as agent commands. Use `--pr
 
 ```sh
 acom settings read
-acom settings apply CONFIG_ID
-acom launch --name Coordinator --task "Review the project" --grants-file grants.json
+acom agents
+acom threads
 acom watch --agents all --states crashed,done --timeout 5m
 ```
 
-Initial grants are optional and saved before the agent starts. To let one agent organize a team, open **Launch → Delegated controls**. Give it the permissions it needs, then choose which ones it can pass on in **Advanced permissions**. Pick one level, a maximum depth, or unlimited levels. Save a named JSON preset to reuse the selection. [Assign and review permissions](docs/usage.md#assign-and-review-permissions) explains how to narrow a grant and keep selected helpers’ access.
+To use a saved configuration, run `acom settings apply CONFIG_ID`. Pass `--grants-file grants.json` to `acom launch` to include an initial [grant array](docs/usage.md#assign-and-review-permissions). Initial grants are optional and saved before the agent starts. To let one agent organize a team, open **Launch → Delegated controls**. Give it the permissions it needs, then choose which ones it can pass on in **Advanced permissions**. Pick one level, a maximum depth, or unlimited levels. Save a named JSON preset to reuse the selection. [Assign and review permissions](docs/usage.md#assign-and-review-permissions) explains how to narrow a grant and keep selected helpers’ access.
 
 [Project permissions](docs/usage.md#project-permissions) previews one-time changes and live rules for groups or all agents. Groups are self-selected. [Peer wake rules](docs/usage.md#message-wakes-and-instructions) let agents stay idle through routine messages while keeping them in the inbox. `watch` observes retained events without consuming agent notifications. Configuration management, permission edits, project-scoped bulk controls, usage checks, storage and metrics are also available from the CLI. See [owner workflows](docs/usage.md#owner-cli) for setup, resumable watches and JSON file formats. `acom <command> --help` describes options, and `acom api` prints the HTTP API reference for users/developers offline. Launched agents use agent CLI commands only, never direct HTTP calls or user commands.
 
@@ -133,7 +168,7 @@ Reported tokens and context appear alongside activity. In [Usage history](docs/u
 
 ## Data and shutdown
 
-acom stores state under `~/.acom`. **Use a fresh `ACOM_HOME` for this development version.** The new permission tables are added at startup. The archive reader requires an exact schema match, so use the matching earlier build for pre-delegation archives. Keep an existing installation and its binary together if you still need it. Projects have stable UUIDs and independent data directories; numeric agent, thread and message IDs may overlap between projects. Shared configurations and account observations live separately. No acom runtime state is written into your project source folder.
+acom stores state under `~/.acom`. unless you set `ACOM_HOME`. Projects have stable UUIDs and independent data directories; numeric agent, thread and message IDs may overlap between projects. Shared configurations and account observations live separately. No acom runtime state is written into your project source folder.
 
 Open **Storage & archives → Storage details** and choose **Scan projects**. The largest projects appear first. Select **Agents** on a project to see output and session copies, or **Core data** for SQLite tables, indexes and reusable pages. Under **Cleanup → Unused database pages**, choose **All projects** and scan. Select stopped projects and choose **Review selected** to compare potential savings and the temporary free space required. The queue compacts one database at a time and preserves saved records. A single database above 2 GiB also runs in the background. Moving an agent’s logs to trash leaves them on disk. Permanently deleting a reviewed batch loses that copy. [Compare cleanup choices and see the owner commands](docs/usage.md#review-storage-and-cleanup).
 
@@ -147,7 +182,7 @@ Ctrl-C or SIGTERM stops owned workers and tools, then releases their locks. Inte
 
 After an interrupted startup or shutdown, acom checks the registry, shared settings and project databases before serving requests. Review **Issues** and recent activity before resuming agents. If startup fails, **preserve the entire data directory, including SQLite journal files**. With the server stopped, use `acom doctor` to find the affected files. [Recovery instructions](docs/usage.md#check-an-installation-after-a-crash) cover deeper checks, restoring a missing project list and exporting a healthy project when another one is damaged.
 
-Use a fresh data directory for this storage format. If you keep an older installation, give the new server its own `ACOM_HOME`, executable and port. See [storage, restarts and upgrades](docs/usage.md#storage-restarts-and-upgrades) and [project archives](docs/usage.md#project-archives).
+Project archives require an exact schema match. Keep the matching build for older archives. Review [upgrade and rollback steps](docs/usage.md#storage-restarts-and-upgrades) and [project archives](docs/usage.md#project-archives) before moving data.
 
 ## Troubleshooting
 
@@ -161,11 +196,11 @@ Run `acom --help` or `acom <command> --help` for command options. Only Linux is 
 
 ## Documentation
 
-- [User guide](docs/usage.md): workflows, settings, filters, lifecycle, limits and recovery; also `acom usage`.
-- [Agent guide](src/guide.md): instructions supplied to launched agents; also `acom guide`.
-- [Model reference](src/models.md): provider/model information and catalog choices.
-- [Specification](SPEC.md): behavioral contracts and HTTP API.
-- [Development](docs/development.md) and [contributor rules](AGENTS.md): implementation invariants, tests, screenshots and releases.
+- [User guide](docs/usage.md) covers workflows and troubleshooting. Use `acom usage --list` to browse it offline.
+- [Agent guide](src/guide.md) contains the instructions supplied to launched agents. Run `acom guide` to inspect them.
+- [Model reference](src/models.md) compares the providers and catalog choices.
+- [Specification](SPEC.md) defines behavior and the HTTP API.
+- [Development](docs/development.md) and [contributor rules](AGENTS.md) cover tests, screenshots and releases.
 
 ## Test
 

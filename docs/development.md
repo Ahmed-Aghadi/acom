@@ -155,7 +155,7 @@ The browser shell is [ui.html](../src/ui.html). Its stylesheet and numbered Java
 
 Use the shared tab component in `src/ui-navigation.js` for section navigation; preserve panel DOM and drafts, reveal invalid hidden fields and scope asynchronous reads to the visible subject. Keep UI surfaces, text and controls on the shared theme tokens in `src/ui.html`, including the chart and archive modules. Check both themes, empty/populated views and narrow layouts; metadata must stay readable and live updates must preserve selection and reading position. Design review follows [Unslop](https://github.com/heydamir/unslop/blob/main/skills/unslop/SKILL.md) by Damir Sokolovsky, licensed under CC BY 4.0; no external UI code, fonts or assets are bundled from it.
 
-`tests/docs.cjs` checks local Markdown links, heading anchors and README images offline using the existing bundled parser. It requires neither a built binary nor Playwright; external URLs are not fetched.
+`tests/docs.cjs` checks local Markdown links, heading anchors, README images and the first-conversation examples using the bundled parser. It needs neither the executable nor Playwright. `tests/owner-cli.cjs` compares every offline topic with its actual Markdown section. Keep level 2 and 3 titles plain, unique and descriptive, with letters, digits, spaces, hyphens and commas. Use triple backticks for code blocks. Rebuild when the manual changes.
 
 ## Real-provider tests
 

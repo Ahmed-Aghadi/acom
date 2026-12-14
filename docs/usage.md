@@ -2,7 +2,81 @@
 
 [README](../README.md) · [Agent guide](../src/guide.md) · [Specification](../SPEC.md)
 
-`acom usage` prints this user guide offline, embedded at build time. `acom guide` prints the instructions supplied to launched agents. Use `acom --help` for the command index, `acom <command> --help` for options, and `acom api` for the user/developer HTTP reference. Help and the API reference include both agent and user operations. Launched agents use agent CLI commands only, never direct HTTP calls or user commands; granted peer actions use `acom control`. Missing agent operations should be reported rather than bypassing the CLI. Subscription usage is shown by `acom limits`.
+New to acom? [Start here](#start-here), then learn the [core concepts](#core-concepts). If you already have a question, [find a topic](#find-a-topic) or [troubleshoot a problem](#troubleshooting).
+
+## Start here
+
+Run one agent through a question and a follow-up. You can explore the dashboard without launching anything. Launches and follow-up turns use your provider account.
+
+1. **Start the server.** After [installing acom](../README.md#quickstart), run `acom serve` and leave that terminal open. Open the URL it prints, normally <http://127.0.0.1:7400/>. If you already run an older version, read [Storage, restarts and upgrades](#storage-restarts-and-upgrades) first.
+2. **Choose a folder.** From **All projects**, choose **Add project**, select an existing empty folder and choose **Add**. The project opens in **Overview**. An empty folder makes it easy to follow the example. It does not isolate the agent.
+3. **Review access.** Agents run as your operating-system user. The default provider flags bypass tool approval prompts. Keep the local server private. Check **Settings → Models & providers** and [Permissions](#permissions) before using real files.
+4. **Launch once.** Click **Launch**, pick the installed and signed-in **Harness** (`claude` or `codex`), a **Model** you can use and a supported **Effort**. Leave **Start** at **Now** and delegated controls empty. Paste this task, then choose **Launch**.
+
+   > Start a private thread with me called Postcard. Ask me which city to write about, then end your turn idle and wait for my reply. Don’t edit files or launch helpers.
+
+5. **Follow the turn.** In **Overview**, look for **Working** and open **Details → Activity** to see progress. Once the agent asks its question, open **Threads → Postcard**. **Idle** means it can receive your answer without another launch.
+6. **Answer in the same thread.** Choose **Send** or press Ctrl+Enter (⌘+Enter on Mac). For example, send this message.
+
+   > Kyoto. Write a one-sentence postcard here that mentions the city by name. Mark my message handled and finish the task.
+
+Look for a reply from the same agent in **Postcard**. Open your message’s receipts to see whether the agent fetched it and marked it handled. If it finishes with `acom done`, the default state is **Closed**. Its conversation remains available.
+
+**If there is no question**, check the agent’s state and Activity first. Normal agent output appears there. A thread post is a separate action. You can start the conversation yourself in **Threads → New**. Enter a title, select **Fixed members**, include the agent and yourself, choose **Create**, then send a message. Creating the thread alone does not wake anyone. For an already closed agent, send once and choose **Reopen agent** from its Details. [Troubleshooting](#troubleshooting) covers other states.
+
+**When finished**, stop a server you started with Ctrl+C. This affects every project it serves. If you interrupt a running turn, [review the work before resuming](#check-an-installation-after-a-crash). Next, try [a small project task](#core-concepts) or [the owner CLI](#owner-cli).
+
+## Core concepts
+
+**A project is a folder.** Agents in one project share the same files. Each project has its own settings, threads and numeric IDs. Agent 2 in one project can be unrelated to agent 2 in another. The project UUID identifies the folder’s registration. One server can manage several projects.
+
+**An agent works in turns.** A launch creates an agent. Sending it a message can start another turn in its existing provider conversation. The harness is the program that runs the turn. Model and effort are choices for that program. A status line describes the task. The state badge tells you what can happen next.
+
+| State | What it means for your next message |
+| --- | --- |
+| Working | The agent can receive an update while it works. It runs one turn at a time. |
+| Idle | A message in a shared thread can start a turn. Idle agents still count toward active limits. |
+| Done | A message can wake the agent if it is still a member and has capacity. A pending handoff can delay this. |
+| Closed | Your message waits for a reopen. |
+| Paused | Check the reason. A manual or restart pause needs an explicit resume. A usage pause can recover automatically. |
+| Crashed | Inspect the failure. Use the recovery controls or the configured retry policy. |
+| Replaced | Follow the successor. The original agent keeps its history and cannot run again. |
+
+**A thread is a shared conversation.** Adding someone chooses an audience. Sending a message gives them something to act on. A notification announces the message, a fetch delivers its contents, and the work mark is the agent’s report of progress. Check the result itself before relying on it.
+
+**Try a small project task.** In a disposable copy of a project, ask one agent to explain how a test runs and cite the relevant files. Ask a follow-up in the same thread so it can use its earlier work. Later, try a second agent with a separate responsibility. Use a [lock](#limits-and-locks) if both need exclusive access to a resource. It works only when both agents cooperate.
+
+**Know which limit you’re seeing.** Active limits count workers. Context is how much of a conversation the provider currently holds. Turn accounting tracks reported tokens. Subscription meters show account consumption, including other projects and work outside acom. A provider compacting conversation context is separate from [database compaction](#review-storage-and-cleanup), which reclaims disk space.
+
+## Find a topic
+
+In a terminal, `acom usage start` prints the first walkthrough. `acom usage --list` lists section IDs and `acom usage --list reopen` finds sections containing “reopen”. Read one by ID or a unique word from its title, for example `acom usage threads`. These commands work offline. Plain `acom usage` prints the full guide.
+
+| I want to… | Read |
+| --- | --- |
+| Find an agent or a message | [Dashboard](#dashboard-and-controls) · [Agent search](#finding-agents) · [Threads, drafts and receipts](#threads-and-messages) |
+| Use the terminal | [Owner CLI](#owner-cli) · [Watch events](#observe-events-without-agent-turns) · [Logs and paging](#activity-logs-and-bounded-reads) |
+| Choose defaults for my team | [Projects and settings](#projects-and-settings) · [Models](#models-and-self-configuration) · [Schedule a launch](#scheduling-and-attribution) |
+| Let an agent manage helpers | [Permissions](#assign-and-review-permissions) · [Project rules](#project-permissions) · [Handoffs](#replacement-handoffs) |
+| Coordinate work | [Messages and wake rules](#message-wakes-and-instructions) · [Waits and subscriptions](#waits-and-subscriptions) · [Shared locks](#share-a-resource-across-projects) |
+| Understand a pause or token count | [Lifecycle](#agents-and-lifecycle) · [Limits](#limits-and-locks) · [Usage recovery](#usage-recovery-and-prompts) · [Token history](#historical-metrics) |
+| Investigate a failure | [Issues](#review-operational-issues) · [Agent crashes](#crash-recovery) · [Server interruptions](#check-an-installation-after-a-crash) |
+| Free disk space | [Cleanup choices](#review-storage-and-cleanup) · [Retention by age](#retention-by-age) · [Metric maintenance](#captured-files-and-metric-maintenance) |
+| Move or restore work | [Upgrades](#storage-restarts-and-upgrades) · [Saved provider sessions](#recover-a-provider-conversation) · [Project archives](#project-archives) |
+
+Use `acom --help` for the command index and `acom <command> --help` for options. `acom api` prints the developer HTTP reference. `acom guide` prints the agent instructions. Launched agents use agent CLI commands only and report missing operations. Granted peer actions use `acom control`. For account usage run `acom limits`.
+
+## Troubleshooting
+
+| Symptom | First check |
+| --- | --- |
+| I can’t open the dashboard | Keep the server terminal open and use the URL it prints. If the data directory is already in use, find the existing server before starting another. |
+| Launch failed or the wrong client ran | Look in **Details → Activity** and **Issues**. Check the server’s `PATH`, the chosen harness and account access. Check for an existing agent before launching again. |
+| My message was saved but nothing happened | Check current membership, receipts, the agent’s state, limits and any startup hold. If delivery is uncertain, look for the message before resending it. |
+| My agent is closed, paused or crashed | Select the sender in the thread or open **Details** in Overview. Review work first. Choose **Reopen agent**, **Resume agent** or **Retry same model** as appropriate. [Recovery rules](#crash-recovery) can also schedule retries. |
+| A usage meter is unknown or a reset passed | Open the meter and choose **Check now**. A scheduled check is asynchronous. [Usage recovery](#usage-recovery-and-prompts) needs fresh evidence. |
+| My command sees the wrong project | Run `acom projects`. Check the server address and project path. Use `--server` and `--project` in the owner shell if needed. |
+| Startup fails after an interruption | Preserve the stopped data directory, including journals. Follow [the offline checks](#check-an-installation-after-a-crash) before attempting repair. |
 
 ## Projects and settings
 
@@ -13,6 +87,34 @@ Add a project in the UI, with `acom project add [path]`, or run `acom launch --h
 ## Owner CLI
 
 Owner commands run without `ACOM_ID`. They resolve the project containing the current directory, or use `--project UUID`. `--server http://127.0.0.1:7400` overrides the configured server address. Launched agents keep their supplied server/project identity and cannot use these overrides. Shared configurations, application settings and provider checks remain installation-wide.
+
+To inspect the project in a second terminal, change to its folder. If the server uses a custom `ACOM_HOME`, use the same value in this terminal. The following commands don’t start an agent.
+
+```sh
+acom projects
+acom agents
+acom threads
+acom limits
+```
+
+To try the [first conversation](#start-here) from a terminal, use a fresh project folder. Skip this launch if you already used the browser. This example uses Claude. For Codex, substitute `--harness codex` and your chosen model. Check the catalog and your account before launching.
+
+```sh
+acom project add
+acom models --catalog
+acom launch --harness claude --model claude-haiku-4-5 --task "Start a private thread with me called Postcard. Ask me which city to write about, then end your turn idle and wait for my reply. Don’t edit files or launch helpers."
+acom threads
+```
+
+Wait for the question. If your Postcard thread is number 1, read it and send your reply as follows. Substitute the actual **thread** ID, which can differ from the agent ID. Run the last command again once the agent has finished.
+
+```sh
+acom thread read 1
+acom send --thread 1 "Kyoto. Write a one-sentence postcard here that mentions the city by name. Mark my message handled and finish the task."
+acom thread read 1
+```
+
+To create your own thread with agent 2, use `acom thread new --title "Test plan" --members 2 --private`. This includes you. Use the returned thread ID when sending. A thread ID, agent ID and message ID each identify a different kind of record.
 
 `--json` emits one JSON response for automation, including page cursors, warnings and truncated-result receipts. New owner workflows already return JSON without the flag. Errors have nonzero exit status and go to stderr (JSON with `--json`); help stays readable text. Commands do not automatically drain pages or retry writes. JSON formatting preserves message-read and wait acknowledgement behavior. Multi-ID resume reports each outcome in one response, with a nonzero exit on partial failure. `serve`, the internal hook, `lock run` and `export-output` reject `--json`. The last two stream raw output.
 

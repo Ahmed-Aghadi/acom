@@ -5,6 +5,7 @@ mod compression;
 mod harness;
 mod issues;
 mod lock_run;
+mod manual;
 mod metrics;
 mod native_backup;
 mod owner_cli;
@@ -114,7 +115,8 @@ Global options: --json (one response with cursors), --server http://host:port,
   --project UUID (owner project override). Each command also accepts --help.
 
 Offline documentation (no server or project needed):
-  usage                                   Print the user guide; subscription usage is in limits
+  usage [TOPIC]                           Print the full user guide or a section. Try usage start
+  usage --list [TEXT]                     List topics or find sections containing a phrase
   api                                     Print the HTTP API reference for users/developers
   licenses                                Print the project and third-party license notices
 
@@ -1652,8 +1654,14 @@ fn percentage(value: &str) -> Result<f64, String> {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Print the user guide offline. For subscription usage, use limits.
-    Usage,
+    /// Read the user guide offline. Try "acom usage start". For subscription usage, use limits.
+    Usage {
+        /// Section ID or a unique word in its title. With --list, search section text instead.
+        topic: Option<String>,
+        /// List available topics, optionally filtered by a case-insensitive phrase.
+        #[arg(long)]
+        list: bool,
+    },
     /// Check parser coverage in stored activity databases (offline, contents are never printed).
     CheckActivity {
         /// Project log directory, installation home, or one .activity file.
@@ -3246,12 +3254,7 @@ fn main() {
         }
     }
     match cli.cmd {
-        Cmd::Usage => {
-            let usage = include_str!("../docs/usage.md");
-            if !output_json(&json!({"usage":usage})) {
-                print!("{usage}");
-            }
-        }
+        Cmd::Usage { topic, list } => manual::show(topic.as_deref(), list),
         Cmd::ExportOutput { path } => {
             owner_cli::require_owner();
             if cli_options().json {
