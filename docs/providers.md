@@ -34,6 +34,10 @@ Record the UTC start and finish, acom commit and dirty state, scenario or script
 
 ### Recorded checks
 
+On 14 December 2026 UTC, one live Codex CLI 0.177.3 run of [the single-model check](../tests/live.cjs) passed at clean commit `45ee296` (15:34:54.041–15:35:35.224). Both native turn records showed `gpt-6-sol` at low effort as requested. A message waited while the agent was closed. Reopening restored membership in the active thread, and the same session wrote the random first-turn code. The cumulative counts were 38,886 tokens after the first turn and 101,462 after the second. There was one attempt. This exercise used the original client session.
+
+Separately, eight loopback checks passed at clean commit `8f7e428` (15:29:33.564–15:29:54.883 UTC). Codex CLI 0.177.3 and Claude Code 2.1.346 each resumed from a recovered transcript and sent the earlier response on the second request. Both clients passed the manual and automatic compaction checks. Claude also passed the direct and acom background-input checks. These results use local replies. The recovery test did not contact a live model.
+
 Live service, 13 December 2026 UTC. Each row is one attempt on a clean build. Claude Code 2.1.346 resolved Haiku 4.5 to `claude-haiku-4-5-20251001` (fixed effort, configured as medium). Codex CLI 0.177.3 recorded the requested `gpt-6-luna` at low effort. The [clarification check](development.md#manual-behavior-checks) used the same task each time. Tokens include cache reads and writes. Totals matched the clients' reports for acom turns and exclude standalone compaction commands.
 
 | Commit | UTC | Check | Tokens | Result |
