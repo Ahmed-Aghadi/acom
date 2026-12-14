@@ -253,6 +253,40 @@ test('initial unread paging drains a fixed high-water before acknowledging, and 
   assert.equal(data.reads[1],10);
 }));
 
+for (const change of ['confirming a send','hiding the unread button']) {
+  test(`${change} at the latest message does not load an earlier page`, async () => fixture(async (page,data) => {
+    const send=change==='confirming a send';
+    if (send) data.pageLimit=2;
+    data.reads[1]=send?4:2;
+    data.threads=[conversation(Array.from({length:send?4:6},(_,i)=>incoming(i+1)))];
+    await page.setViewportSize({width:1280,height:720});
+    await manualPolling(page); await reloadPage(page);
+    const pending=await holdRequest(page,send?'**/messages':/\/threads\/1\/read$/);
+    const older=[];
+    page.on('request',req=>{if(req.url().includes('/threads/1/messages?before='))older.push(req.url());});
+    const box=page.locator('#messages');
+    const settle=()=>page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))));
+    let top;
+    try {
+      await page.locator('[data-page=threads]').click(); await page.locator('[data-thread="1"]').click();
+      if (send) {
+        await page.locator('#message-form textarea').fill('A line of text\n'.repeat(11));
+        await page.locator('#message-form button').click();
+      }
+      await pending.started; await settle();
+      assert.deepEqual(await messageIds(page),send?[3,4]:[3,4,5,6]);
+      top=await box.evaluate(el=>el.scrollTop);
+      assert.ok(top>0 && top<=220,`expected a short scroll range, got ${top}`);
+    } finally {pending.release();await pending.remove();}
+    if (send) await page.waitForFunction(()=>state.thread.messages.some(m=>m.id===5));
+    else await page.locator('#thread-unread').waitFor({state:'hidden'});
+    await settle();
+    assert.deepEqual(older,[]);
+    assert.deepEqual(await messageIds(page),send?[3,4,5]:[3,4,5,6]);
+    assert.ok(await box.evaluate((el,before)=>el.scrollTop<before && el.scrollHeight-el.scrollTop-el.clientHeight<2,top));
+  }));
+}
+
 test('scrolling near older messages shares one request with the button and preserves the reading position', async () => fixture(async (page,data) => {
   data.pageLimit=2; data.threads=[conversation(Array.from({length:6},(_,i)=>incoming(i+1,`Message ${i+1}\n${'Long history line\n'.repeat(35)}`)))]; data.reads[1]=6;
   await manualPolling(page); await reloadPage(page); await page.locator('[data-page=threads]').click(); await page.locator('[data-thread="1"]').click();

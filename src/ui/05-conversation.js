@@ -536,9 +536,12 @@
           messages.addEventListener('scroll', () => {
             if (!messages.getClientRects().length) return;
             const top = Math.max(0, messages.scrollTop);
-            const movingUp = top < messages._lastScrollTop;
+            const bottomGap = messages.scrollHeight - messages.clientHeight - top;
+            // Removing the unread button or “Sending…” can lower scrollTop
+            // while the reader is still at the bottom, within rounding error.
+            const movingUp = top < messages._lastScrollTop && bottomGap > 1;
             messages._lastScrollTop = top;
-            messages._followLatest = messages.scrollHeight - messages.scrollTop - messages.clientHeight < 36;
+            messages._followLatest = bottomGap < 36;
             if (top > Math.min(320, messages.clientHeight / 2)) {
               delete messages._olderAttempt;
             } else if (movingUp && !document.hidden && !document.querySelector('dialog[open]') &&

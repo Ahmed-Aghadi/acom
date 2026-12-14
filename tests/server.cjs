@@ -2615,6 +2615,8 @@ async function browserMessageChecks(url, api, project, agent, thread, home) {
     assert.equal(await page.locator('#message-form textarea').inputValue(), 'Preserve this draft');
     await browserMarkdownSendCheck(page,api);
     await page.locator('#message-form textarea').fill('Preserve this draft');
+    assert.ok(await page.locator('#messages').evaluate(box => box.scrollHeight-box.clientHeight-box.scrollTop<2),
+      'confirming the send must preserve the latest reading position');
     await page.locator('#close-thread').click();
     await page.waitForFunction(()=>document.querySelector('#thread-main .empty strong')?.textContent==='Select a thread' && !document.querySelector('#message-form'));
     assert.equal(await page.locator('.thread-row.active').count(),0,'closing clears the selected thread');
