@@ -108,6 +108,14 @@ test('backup revision routes reject malformed parameters before storage access',
 
 test('owner CLI exposes bounded revision and guarded prune syntax', () => fixture(async ({ cli, project }) => {
   const base = ['--project', project.id, 'storage'];
+  const all = await cli(['storage','retention','--all-projects']);
+  assert.equal(all.code,0,all.err);
+  const inventory = JSON.parse(all.out);
+  assert.equal(inventory.project,null);
+  assert.equal(inventory.scopes.find(group=>group.scope==='global_receipts').status,'complete');
+  const ambiguous = await cli([...base,'retention','--all-projects']);
+  assert.notEqual(ambiguous.code,0);
+  assert.match(ambiguous.err,/conflicts with --project/);
   for (const command of [
     ['revisions', '1', 'example', '--limit', '1'],
     ['changes', '1', 'example', '--limit', '1'],

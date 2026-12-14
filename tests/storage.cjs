@@ -93,13 +93,54 @@ test('storage reports are explicit fixed-shape reads and leave business state un
   assert.deepEqual(snapshot(), before, 'measuring does not create history, acknowledge messages, change config or start agents');
 }));
 
+test('retention separates projects, counts UTF-8 bytes and preserves receipt and trash evidence', async () => fixture(async ({ home, projects, api, snapshot, cores, shared }) => {
+  const event = JSON.stringify({ response: 'saved résumé' });
+  const reply = JSON.stringify({ value: 'global receipt' });
+  const now = Math.floor(Date.now()/1000);
+  for (const [index, age] of [8,91].entries()) {
+    cores[index].prepare("INSERT INTO events(project,at,kind,actor,details) VALUES(1,?,'command.receipt','user',?)").run(now-age*86400,event);
+  }
+  shared.prepare('INSERT INTO command_receipts(at,response) VALUES(?,?)').run(now,reply);
+  const discarded = path.join(home,'trash',`${projects[1].id}-logs-${projects[0].id}`);
+  fs.mkdirSync(discarded);
+  const capture = path.join(discarded,'11.err');
+  fs.writeFileSync(capture,'example failure');
+  fs.utimesSync(capture, now, now-42*86400);
+  const before = snapshot();
+  const one = await api(`/storage/retention?project=${projects[0].id}`);
+  assert.equal(one.complete,true);
+  const byName = report => Object.fromEntries(report.scopes.map(group=>[group.scope,group]));
+  const local = byName(one);
+  assert.equal(local.project_receipts.count,1);
+  assert.equal(local.project_receipts.buckets.d7_30.logical_bytes,Buffer.byteLength(event));
+  assert.equal(local.global_receipts.status,'out_of_scope');
+  assert.equal(local.trash.count,0);
+  const all = await api('/storage/retention');
+  assert.equal(all.project,null);
+  assert.equal(all.complete,true);
+  const global = byName(all);
+  assert.equal(global.project_receipts.count,2);
+  assert.equal(global.project_receipts.buckets.gte_90d.count,1);
+  assert.equal(global.global_receipts.logical_bytes,Buffer.byteLength(reply));
+  assert.equal(global.trash.types.captured_logs.total.count,2);
+  assert.equal(global.trash.types.captured_logs.buckets.d30_90.allocated_bytes,allocated(capture));
+  assert.doesNotMatch(JSON.stringify(all),/résumé|global receipt|example failure|11\.err/);
+  assert.deepEqual(snapshot(),before);
+  assert.equal(fs.readFileSync(capture,'utf8'),'example failure');
+  assert.equal(shared.prepare('SELECT count(*) n FROM command_receipts WHERE response=?').get(reply).n,1);
+}));
+
 test('storage query validation rejects unknown, repeated and unavailable scope without mutations', async () => fixture(async ({ projects, api, snapshot }) => {
   const before = snapshot();
   for (const query of ['project=', 'project=0', 'project=-1', 'project=1.5', 'project=null', 'project=abc', 'project=9223372036854775808', `project=${projects[0].id}&project=${projects[0].id}`, 'limit=1', 'max_bytes=4096', 'offset=0', 'version=x', 'before=1', 'after=0', 'agent=11', 'project=%ZZ']) {
-    const error = await api('/storage?' + query, 400);
-    assert.match(error.error, /project|query|parameter|encoding|unknown|invalid/i, query);
+    for (const route of ['/storage', '/storage/retention']) {
+      const error = await api(route + '?' + query, 400);
+      assert.match(error.error, /project|query|parameter|encoding|unknown|invalid/i, query);
+    }
   }
-  await api('/storage?project=99999999-9999-4999-8999-999999999999', 404);
+  for (const route of ['/storage', '/storage/retention']) {
+    await api(route + '?project=99999999-9999-4999-8999-999999999999', 404);
+  }
   assert.deepEqual(snapshot(), before);
 }));
 
