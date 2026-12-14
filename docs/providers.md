@@ -19,7 +19,10 @@ Fixtures test acom deterministically. A CLI with a loopback model tests the inst
 cargo build
 ACOM_COMPACTION_PROTOCOL_TEST=1 node --test tests/compaction.cjs
 ACOM_CLAUDE_PROTOCOL_TEST=1 node --test tests/claude-streaming.cjs
+ACOM_BINARY=/absolute/path/to/isolated/acom ACOM_SESSION_PROTOCOL_TEST=1 node --test tests/provider-session.cjs
 ```
+
+The [session recovery check](../tests/provider-session.cjs) runs the installed Codex and Claude clients against synthetic responses on loopback. Each client starts in a new home. After closing the first turn, the test recovers the transcript to a new folder, compares every byte and sets aside the original. It copies the recovered file into the temporary client home, queues a message and reopens the agent. The second turn must use the same session ID and include the first reply in the model request. This checks local transcript recovery with the rest of the client profile intact. It does not verify a live account or full profile restoration.
 
 The four compaction probes run in temporary homes using synthetic responses. The server examines outgoing model requests, and the hook process runs the built acom binary. Both automatic tests continue after a harmless tool call. Manual Claude uses headless stream input. Manual Codex uses app-server's compact operation because exec has no manual compact command. The [Codex hook reference](https://learn.chatgpt.com/docs/hooks#sessionstart) and [Claude hook reference](https://code.claude.com/docs/en/hooks#sessionstart) describe this event.
 

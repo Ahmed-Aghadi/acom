@@ -1,63 +1,14 @@
 // Opt in with a separately built c02dacd and a candidate. No existing home is input.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { spawn } = require('node:child_process');
 const { createHash } = require('node:crypto');
-const { once } = require('node:events');
 const fs = require('node:fs');
-const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
-const { setTimeout: delay } = require('node:timers/promises');
 const { client, session } = require('./fixture-capture.cjs');
 const { projectHome } = require('./fixture-workspace.cjs');
-
-async function until(label, check) {
-  const deadline = Date.now() + 20000;
-  do {
-    if (await check()) return;
-    await delay(40);
-  } while (Date.now() < deadline);
-  assert.fail('Timed out waiting for ' + label);
-}
-
-async function serve(root, home, binary, hold, run) {
-  const probe = net.createServer();
-  probe.listen(0, '127.0.0.1');
-  await once(probe, 'listening');
-  const { port } = probe.address();
-  await new Promise(resolve => probe.close(resolve));
-  const base = `http://127.0.0.1:${port}`;
-  const child = spawn(binary, ['serve', '--port', String(port), ...(hold ? ['--hold'] : [])], {
-    cwd: root, stdio: ['ignore', 'ignore', 'pipe'],
-    env: { ACOM_HOME: home, HOME: path.join(root, 'home'), TMPDIR: root, PATH: path.join(root, 'bin'),
-      CODEX_HOME: path.join(root, 'codex'), CLAUDE_CONFIG_DIR: path.join(root, 'claude') }
-  });
-  let errors = '';
-  child.stderr.on('data', data => errors += data);
-  await once(child, 'spawn');
-  const exit = once(child, 'exit');
-  const api = async (route, body, expected = 200, method = body === undefined ? 'GET' : 'POST') => {
-    const response = await fetch(base + route, { method, signal: AbortSignal.timeout(15000),
-      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-    const value = await response.json();
-    assert.equal(response.status, expected, `${method} ${route} got ${response.status} ${JSON.stringify(value)}`);
-    return value;
-  };
-  try {
-    await until('isolated startup', async () => {
-      if (child.exitCode !== null || child.signalCode !== null) assert.fail(errors);
-      try { return (await fetch(base + '/catalog', { signal: AbortSignal.timeout(1000) })).ok; }
-      catch { return false; }
-    });
-    await run(api);
-  } finally {
-    if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
-    const [code, signal] = await exit;
-    assert.ok(code === 0 || signal === 'SIGTERM', errors || `Unexpected server exit ${code} ${signal}`);
-  }
-}
+const { serve, until } = require('./fixture-installation.cjs');
 
 function fingerprint(home) {
   return fs.readdirSync(home, { recursive: true }).sort().map(name => {
