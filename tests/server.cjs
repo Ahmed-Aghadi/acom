@@ -641,6 +641,7 @@ process.stdin.on('end', async () => {
   delete env.ACOM_ID; delete env.ACOM_URL; delete env.CLAUDE_CODE_OAUTH_TOKEN;
   let server, stderr = '', compiledGuide='';
   const start = async (nextPort=port) => {
+    const interrupted = server?.signalCode === 'SIGKILL';
     port=nextPort; url=`http://127.0.0.1:${port}`;
     const guide=spawnSync(binary,['guide'],{env,encoding:'utf8'});
     assert.equal(guide.status,0,guide.stderr);compiledGuide=guide.stdout;
@@ -650,6 +651,18 @@ process.stdin.on('end', async () => {
       if (server.exitCode !== null) throw new Error(`Server exited: ${stderr}`);
       try { return (await fetch(url + '/overview')).ok; } catch { return false; }
     }, 'server startup');
+    if (interrupted) {
+      const projects = await fixtureRead(url, 'GET', '/projects');
+      const expected = `Previous startup or shutdown was interrupted. SQLite checks passed for the registry, shared settings and ${projects.length} project databases. Review Issues before resuming interrupted agents.\n`;
+      await until(() => stderr.includes(expected), 'startup checked every project after the deliberate kill');
+      // Consume exactly one expected line. Clean restarts and any additional
+      // output still go through the strict end-of-run stderr assertion.
+      stderr = stderr.replace(expected, '');
+      const issues = await fixtureRead(url,'GET','/issues');
+      const incident = issues.find(row => row.code==='server.unclean');
+      assert.equal(incident?.occurrences,1);
+      assert.equal(incident.details.databases_checked,projects.length + 2);
+    }
     assert.ok(storedConfigs().every(c=>c.id!==1 && c.name!=='Default'),'startup must not persist the virtual Default');
   };
   const stop = async (signal='SIGTERM') => {

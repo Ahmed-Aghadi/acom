@@ -365,3 +365,32 @@ test('registry recovery tracks removal and failed registration without resurrect
   assert.deepEqual(db(registry,d=>d.prepare('SELECT id FROM workspace_projects').all().map(r=>r.id)),[kept]);
   assert.equal(doctor().ok,true);
 });
+
+test('startup catches internal page damage after an interruption even when the registry and schema still read',async t=>{
+  const {start,file,doctor,add}=fixture(t);
+  let id;
+  await start(async api=>{id=await add(api,'one')},{simulateCrash:true});
+  const core=file('projects',id,'acom.db');
+  const healthy=fs.readFileSync(core);
+  assert.equal(doctor().unclean_shutdown,true);
+  // Simulate an unreadable data page separately from killing the process.
+  // Leave the header and schema intact to exercise SQLite's actual quick check.
+  const {page,size}=db(core,d=>({
+    page:d.prepare("SELECT rootpage FROM sqlite_schema WHERE type='table' AND name='messages'").get().rootpage,
+    size:d.prepare('PRAGMA page_size').get().page_size,
+  }));
+  assert.ok(page>1 && page*size<=healthy.length);
+  const damaged=Buffer.from(healthy);
+  damaged.fill(0,(page-1)*size,page*size);
+  fs.writeFileSync(core,damaged);
+  assert.ok(db(core,d=>d.prepare('SELECT count(*) AS n FROM sqlite_schema').get().n)>0);
+  await assert.rejects(start(async()=>assert.fail('served a project with internal damage')),new RegExp(id+'.*doctor','s'));
+  assert.ok(doctor(['--deep'],1).issues.some(i=>i.kind==='integrity_failed'&&i.path==='projects/'+id+'/acom.db'));
+  assert.deepEqual(fs.readFileSync(core),damaged);
+  fs.writeFileSync(core,healthy);
+  await start(async api=>{
+    assert.equal((await api('/dashboard')).total,1);
+    assert.equal(db(core,d=>d.prepare('SELECT text FROM messages').get().text),'saved-one');
+  });
+  assert.equal(doctor().unclean_shutdown,false);
+});
