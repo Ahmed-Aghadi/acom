@@ -92,6 +92,15 @@ cargo audit
 
 Use `benchmark_warm_overview` to time 100 unchanged polls against two synthetic projects containing 1,000 agents and 2,000 messages together. The timer excludes setup and the first load. `benchmark_native_revision_space` compares logical bytes, compressed payloads and the SQLite allocation after append, rewrite and truncation. Use the same profile, storage and fixture sizes when comparing revisions.
 
+Additional opt-in fixtures measure different costs. Use a disposable disk-backed test directory for I/O comparisons. Keep the profile and load comparable.
+
+| Fixture | Workload |
+| --- | --- |
+| `benchmark_native_boundary_io` (Linux) | Captures a synthetic transcript through an append, early insertion, rewrite and truncation, verifies recovery and reports CPU, allocation and process I/O. The alternative chunk boundaries are a payload model. Cached reads can produce zero charged read bytes. |
+| `bench_counter_origin_totals` | Reads five counters over 16 projects, changes counters, reopens a project and measures the first total. |
+| `bench_subscription_ticks` | Compares catch-up, quiet, unrelated-event and delivery ticks over 500 subscriptions. |
+| `ACOM_PERMISSION_BENCH=1 node --test --test-name-pattern='bulk permission preview benchmark' tests/thread-access.cjs` | Exercises cold starts, repeated permission previews, churn, stale checks and application to large synthetic groups. |
+
 Run the synthetic benchmarks separately with `cargo test --locked --offline -- --ignored --test-threads=1 --nocapture` in an isolated build. `benchmark_permissions_shared_ancestry` reads a helper's 256 issued grants 50 times and verifies the reported owner source. `benchmark_bounded_page_size_accounting` compares how many bytes the two sizing methods serialize for the same metrics page. Timings depend on the build profile and machine.
 
 Browser tests for the UI (optional; no model turns or provider login):
@@ -122,6 +131,8 @@ ACOM_BROWSER_TEST=1 ACOM_BROWSER_TEST_ONLY=1 node --test --test-name-pattern='si
 ```
 
 Set `ACOM_SCREENSHOT_DIR` on that command to capture empty and populated dashboard views at desktop and phone widths.
+
+Run the whole workspace suite with `node --test tests/ui.cjs` or a focused file such as `node --test tests/ui/disk.cjs`. The runner imports the feature files explicitly. Register a new file there as well as checking it individually. [The shared helpers](../tests/ui/helpers.cjs) provide page actions and the [synthetic API fixture](../tests/ui-fixture.cjs). Keep each case independent of registration order and data from prior cases.
 
 The browser shell is [ui.html](../src/ui.html). Its stylesheet and numbered JavaScript sections are in [src/ui](../src/ui/). [The asset registry](../src/server/assets.rs) compiles those sections into a single classic script in source order. They share one lexical scope. Keep independently mounted features in their own scripts. No runtime files or JavaScript build tools are needed. The HTTP fixture checks the served bytes against the browser test sources, including section order.
 

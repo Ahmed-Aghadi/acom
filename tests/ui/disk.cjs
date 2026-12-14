@@ -1,5 +1,5 @@
-// Disk usage browser regressions, registered by tests/ui.cjs.
-module.exports = ({test,assert,fixture,projectId,configId,manualPolling,reloadPage,visibleControl,holdRequest,selectText}) => {
+const {test,assert,fixture,projectId,configId,manualPolling,reloadPage,visibleControl,holdRequest,selectText} = require('./helpers.cjs');
+
 test('disk usage is calculated only on demand and stays independent of project settings', async () => fixture(async (page,data) => {
   data.projects[0].config=configId(1);
   await manualPolling(page); await reloadPage(page);
@@ -247,4 +247,3 @@ test('retention check distinguishes incomplete data from zero and retains result
   assert.match(await page.locator('#retention-status').innerText(),/Previous result retained/);
   assert.match(await output.innerText(),/Older events omitted/);
 }));
-};
