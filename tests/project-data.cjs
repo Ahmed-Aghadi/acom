@@ -2,12 +2,12 @@
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const path=require('node:path');
-const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
+const { launchBrowser } = require('./browser.cjs');
 const A='00000000-0000-4000-8000-000000000001',B='00000000-0000-4000-8000-000000000002',IMPORTED='00000000-0000-4000-8000-000000000003';
 const asset=path.join(__dirname,'../src/project-data.js');
 const review={project:IMPORTED,version:'pinned-file-version',files:3,already_exists:false,default_changed:false,configuration:{kind:'snapshot',name:'Test',settings:{allow_agent_model_change:false,prompt_guidance:{launch:'Synthetic guidance'}}},warnings:[]};
 async function fixture(run){
-  const browser=await chromium.launch({headless:true,executablePath:process.env.PLAYWRIGHT_CHROMIUM});
+  const browser=await launchBrowser();
   try{
     const page=await browser.newPage({viewport:{width:1000,height:900}});
     await page.setContent('<div id="host"></div>');await page.addScriptTag({path:asset});

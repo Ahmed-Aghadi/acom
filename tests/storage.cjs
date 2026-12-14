@@ -1,6 +1,7 @@
 // On-demand storage regressions. Uses disposable data and an empty provider PATH.
 // ACOM_BINARY=/path/to/acom node --test tests/storage.cjs
 const { test } = require('node:test');
+const { launchBrowser } = require('./browser.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -396,8 +397,7 @@ test('reviewing one removed project names its contents and leaves the source dir
 test('real storage UI previews current log and trash targets and displays the actual compaction savings', {
   skip:process.env.ACOM_BROWSER_TEST!=='1'
 },async()=>fixture(async({base,logs,home,projects,cores})=>{
-  const {chromium}=require(process.env.PLAYWRIGHT_MODULE || 'playwright');
-  const browser=await chromium.launch({headless:true,executablePath:process.env.PLAYWRIGHT_CHROMIUM || undefined});
+  const browser = await launchBrowser();
   try {
     const log=path.join(logs[0],'11.err'), old=Math.floor(Date.now()/1000)-45*86400;
     fs.writeFileSync(log,'fixture error output\n'.repeat(1300));fs.utimesSync(log,old,old);

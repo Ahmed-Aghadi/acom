@@ -1,6 +1,7 @@
 // Event subscriptions and idle waits. All clients, credentials, data, and servers
 // are temporary fixtures; this suite never launches a real provider.
 const { test } = require('node:test');
+const { launchBrowser } = require('./browser.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -781,7 +782,7 @@ test('CLI lock watches, independent work, and cross-project handoff', async () =
 }));
 
 test('shared lock form, project selection and scoped list', {skip:process.env.ACOM_BROWSER_TEST!=='1'}, async () => fixture(async ({url,project,other,api,root}) => {
-  const browser=await require(process.env.PLAYWRIGHT_MODULE||'playwright').chromium.launch({headless:true,...(process.env.PLAYWRIGHT_CHROMIUM?{executablePath:process.env.PLAYWRIGHT_CHROMIUM}:{})});
+  const browser = await launchBrowser();
   try {
     const page=await browser.newPage({viewport:{width:1280,height:900}});
     await page.goto(url+'/?project='+project.id);

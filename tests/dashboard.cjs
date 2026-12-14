@@ -3,10 +3,10 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
+const { launchBrowser } = require('./browser.cjs');
 
 test('dashboard keeps a stable visible page as counts, queries and layouts change', async t => {
-  const browser = await chromium.launch(process.env.PLAYWRIGHT_CHROMIUM ? {executablePath: process.env.PLAYWRIGHT_CHROMIUM} : {});
+  const browser = await launchBrowser();
   t.after(() => browser.close());
   const page = await browser.newPage({viewport: {width: 1200, height: 800}});
   const html = fs.readFileSync(path.join(__dirname, '../src/ui.html'), 'utf8');

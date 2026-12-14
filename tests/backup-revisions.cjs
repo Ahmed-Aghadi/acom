@@ -1,5 +1,6 @@
 // Revision API and owner CLI checks with disposable storage and no provider process.
 const { test } = require('node:test');
+const { launchBrowser } = require('./browser.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -110,8 +111,7 @@ test('owner CLI exposes bounded revision and guarded prune syntax', () => fixtur
 }));
 
 async function reviewCapturedChange(base, project, issue) {
-  const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
-  const browser = await chromium.launch({ headless: true, executablePath: process.env.PLAYWRIGHT_CHROMIUM || undefined });
+  const browser = await launchBrowser();
   try {
     const page = await browser.newPage({viewport:{width:1400,height:950}, colorScheme:'light'});
     page.setDefaultTimeout(10000);

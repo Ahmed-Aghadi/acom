@@ -1,7 +1,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('node:path');
-const playwright = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
+const { launchBrowser } = require('./browser.cjs');
 
 const project = n => `10000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const issue = (id, extra = {}) => ({
@@ -15,7 +15,7 @@ const issue = (id, extra = {}) => ({
 });
 
 async function pageFixture(t, items = [issue(3), issue(2), issue(1)]) {
-  const browser = await playwright.chromium.launch({ headless: true, executablePath: process.env.PLAYWRIGHT_CHROMIUM || undefined });
+  const browser = await launchBrowser();
   t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 1200, height: 800 } });
   await page.setContent('<!doctype html><html data-theme="light"><head><style>:root{--bg:#f7f8f8;--panel:#fff;--surface:#eff2f2;--ink:#172328;--secondary:#3f5055;--muted:#55666c;--line:#dce3e4;--accent:#00675e;--accent-soft:#dcf3ed;--primary:#006e61;--on-primary:#fff;--warn:#89500b;--danger:#b32c41;--success:#126b4a;--info:#3c56a4;--shadow:0 1px 2px #122c3010;--overlay-shadow:0 12px 48px #07181f26} :root[data-theme=dark]{--bg:#101213;--panel:#191c1e;--surface:#23282b;--ink:#f0f5f6;--secondary:#c5cfd1;--muted:#a1afb4;--line:#30383b;--accent:#76dfc8;--accent-soft:#183b35;--primary:#73dfc1;--on-primary:#062f29;--warn:#f1be74;--danger:#ff959c;--success:#78dfaa;--info:#abbdff;--shadow:none;--overlay-shadow:0 16px 56px #0006}body{margin:0;background:var(--bg);color:var(--ink);font:14px system-ui}*{box-sizing:border-box}button,input,select{font:inherit}#host{padding:24px;max-width:1300px;margin:auto}</style></head><body><main id="host"></main></body></html>');

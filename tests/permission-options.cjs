@@ -41,8 +41,8 @@ async function fixture(run, {
   width = 960, height = 1000, theme = 'light', grants = [],
   plain = [initialGuidance, selectedLock], bulk = false, readOnly = false,
 } = {}) {
-  const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
-  const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM || undefined, headless: true });
+  const { launchBrowser } = require('./browser.cjs');
+  const browser = await launchBrowser();
   try {
     const page = await browser.newPage({ viewport: { width, height }, deviceScaleFactor: 1, colorScheme: theme });
     const errors = [];

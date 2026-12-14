@@ -109,7 +109,7 @@ function agentQueryMatches(expression,agent) {
   return clause.values.includes(String(clause.field==='provider'?agent.harness:clause.field==='group'?agent.group||'':agent[clause.field]));
 }
 
-function createFixture({playwright,browserName}) {
+function createFixture(launchBrowser) {
 return async function fixture(run) {
   const data = { settings: settings(), globalSettings:{usage_poll_secs:120,metrics_sample_secs:5}, agents: [], threads: [], subscriptions: [], reads: {}, agentLogs: {}, detailRequests: [], getRequests: [], projects: [{ id:projectId(1), name: 'example', path: '/projects/example', config:configId(2) }, { id:projectId(2), name: 'other', path: '/projects/other', config:configId(2) }], requests: [], hardLimit: false };
   data.configs = [{ id:configId(1), name: 'Default', settings: settings() }, { id:configId(2), name: 'Mine', settings: data.settings }];
@@ -677,7 +677,7 @@ return async function fixture(run) {
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   let browser;
   try {
-    browser = await playwright[browserName].launch({headless:true, executablePath:process.env['PLAYWRIGHT_'+browserName.toUpperCase()] || undefined});
+    browser = await launchBrowser();
     const context = await browser.newContext();
     const page = await context.newPage();
     if(process.env.ACOM_UI_TIMEOUT)page.setDefaultTimeout(Number(process.env.ACOM_UI_TIMEOUT));

@@ -2,8 +2,7 @@
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const path=require('node:path');
-const engine=process.env.ACOM_UI_BROWSER||'chromium';
-const playwright=require(process.env.PLAYWRIGHT_MODULE||'playwright');
+const { browserName: engine, launchBrowser } = require('./browser.cjs');
 const asset=path.join(__dirname,'../src/charts.js');
 
 function sample(id,at,value,extra={}) {
@@ -11,7 +10,7 @@ function sample(id,at,value,extra={}) {
   return {id,series:{entity:'agent:1',metric:'total_tokens',kind:'counter'},origin:{id:'origin-a',source_instance:'installation-a',imported_at:null},envelope:{first:point,last:point,minimum:value===null?null:point,maximum:value===null?null:point,observations:1,qualities:[point.quality],has_gap:value===null,has_correction:false,checkpoint:false,resolution_secs:0,sampled_at:at},crosses_range:false,...extra};
 }
 async function browserTest(run,options={}) {
-  const browser=await playwright[engine].launch({headless:true,executablePath:process.env['PLAYWRIGHT_'+engine.toUpperCase()]});
+  const browser=await launchBrowser();
   try {const page=await browser.newPage({viewport:{width:1100,height:800},...options});if(process.env.ACOM_UI_TIMEOUT)page.setDefaultTimeout(Number(process.env.ACOM_UI_TIMEOUT));await page.setContent('<meta name="viewport" content="width=device-width, initial-scale=1"><div id="chart" style="width:900px"></div>');await page.addScriptTag({path:asset});await run(page);}
   finally {await browser.close();}
 }

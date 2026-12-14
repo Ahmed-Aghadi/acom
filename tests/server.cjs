@@ -5,6 +5,7 @@
 // ACOM_WAIT_RESTART_TEST_ONLY=1 runs foreground wait/graceful restart coverage.
 // ACOM_CORE_TEST_ONLY=1 skips the separately runnable lifecycle subsets.
 const { test } = require('node:test');
+const { launchBrowser, clipboardPermissions } = require('./browser.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -2500,7 +2501,7 @@ async function browserMarkdownSendCheck(page,api) {
   assert.equal(await page.locator(`[data-message="${sent.id}"] .message-text code`).textContent(),'code');
   assert.equal(await page.locator('.message.sending').count(),0);
   assert.equal((await api('GET',`/messages/${sent.id}?agent=0`)).text,source);
-  await page.context().grantPermissions(['clipboard-read','clipboard-write']); await page.locator(`[data-copy-message="${sent.id}"]`).click();
+  await page.context().grantPermissions(clipboardPermissions); await page.locator(`[data-copy-message="${sent.id}"]`).click();
   await page.waitForFunction(()=>document.querySelector('#toast').textContent==='Message copied');
   assert.equal(await page.evaluate(()=>navigator.clipboard.readText()),source);
   await page.evaluate(async()=>{await refreshThread();await refreshThread();});
@@ -2570,8 +2571,7 @@ async function browserBooleanQueryChecks(page,api,project) {
 }
 
 async function browserMessageChecks(url, api, project, agent, thread, home) {
-  const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
-  const browser = await chromium.launch({ headless: true, ...(process.env.PLAYWRIGHT_CHROMIUM ? { executablePath: process.env.PLAYWRIGHT_CHROMIUM } : {}) });
+  const browser = await launchBrowser();
   const page = await browser.newPage();
   const errors = []; page.on('pageerror', e => errors.push(e.message));
   try {
@@ -2660,8 +2660,7 @@ async function browserMessageChecks(url, api, project, agent, thread, home) {
 }
 
 async function browserReopenSender(url,project,agent,thread,message) {
-  const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
-  const browser = await chromium.launch({ headless:true, ...(process.env.PLAYWRIGHT_CHROMIUM ? {executablePath:process.env.PLAYWRIGHT_CHROMIUM} : {}) });
+  const browser = await launchBrowser();
   try {
     const page=await browser.newPage();
     await page.goto(`${url}/?project=${project}`);
@@ -2744,6 +2743,9 @@ async function dashboardLayouts(page, state) {
 async function browserDashboardChecks(browser, url, home, first, second) {
   const page = await browser.newPage();
   const errors = [];
+  // Thread lists can render before the first workspace configuration read
+  // settles. Finish the navigation before going back or closing the page.
+  const workspaceReady = () => page.waitForFunction(() => document.querySelector('#live-text')?.textContent === 'live');
   page.on('pageerror', error => errors.push(error.message));
   const db = new DatabaseSync(path.join(projectHome(home, first), 'acom.db'), {timeout:5000});
   const other = new DatabaseSync(path.join(projectHome(home, second), 'acom.db'), {timeout:5000});
@@ -2752,6 +2754,7 @@ async function browserDashboardChecks(browser, url, home, first, second) {
     const emptyAgents = page.locator(`a[href="/?project=${first}#agents-all"]`);
     assert.equal(await emptyAgents.locator('span').first().textContent(),'0');
     await emptyAgents.click();
+    await workspaceReady();
     await page.locator('#agents').getByText('No agents yet',{exact:true}).waitFor();
 
     const insertAgent = "INSERT INTO agents(id,project,name,task,harness,model,effort,state,launched_by,launched_at) VALUES(?,1,?,'Sample task','codex','test','medium',?,0,0)";
@@ -2778,6 +2781,7 @@ async function browserDashboardChecks(browser, url, home, first, second) {
     const projectRow = rows.filter({has:page.locator(`.dashboard-name[href="/?project=${first}"]`)});
     for (const [category,count] of [['all',3],['working',0],['idle',1],['paused',0],['crashed',1]]) {
       await projectRow.locator(`a:not(.dashboard-next-action)[href$="#agents-${category}"]`).click();
+      await workspaceReady();
       await page.locator(`[data-agent-filter="${category}"][aria-pressed="true"]`).first().waitFor({state:'attached'});
       await page.locator('#agent-count').filter({hasText:category==='all'?/^3$/:`Showing ${count} of ${count} matches · 3 total`}).waitFor();
       assert.equal(new URL(page.url()).searchParams.get('project'),first);
@@ -2786,15 +2790,18 @@ async function browserDashboardChecks(browser, url, home, first, second) {
       await page.goBack();
     }
     await projectRow.locator('a[href$="#threads-unread"]').click();
+    await workspaceReady();
     await page.locator('#thread-list [data-thread="1"]').waitFor();
     assert.equal(await page.locator('[data-thread-filter="unread"]').getAttribute('aria-pressed'), 'true');
     await page.goBack();
     await rows.locator(`a[href="/?project=${second}#threads-unread"]`).click();
+    await workspaceReady();
     await page.locator('#thread-list').getByText('No unread messages in this project',{exact:true}).waitFor();
     assert.equal(await page.locator('[data-thread-filter="unread"]').getAttribute('aria-pressed'),'true');
     await page.goBack();
     await rows.locator('.dashboard-name[href$="' + second + '"]').click();
     await page.locator('#page-overview').waitFor();
+    await workspaceReady();
     assert.equal(new URL(page.url()).searchParams.get('project'), second);
   } finally {
     await page.close();
@@ -2814,8 +2821,7 @@ async function browserDashboardChecks(browser, url, home, first, second) {
 }
 
 async function browserChecks(url, api, first, second, defaults, mineId, home) {
-  const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
-  const browser = await chromium.launch({ headless: true, ...(process.env.PLAYWRIGHT_CHROMIUM ? { executablePath: process.env.PLAYWRIGHT_CHROMIUM } : {}) });
+  const browser = await launchBrowser();
   const page = await browser.newPage();
   const errors = []; page.on('pageerror', e => errors.push(e.message));
   const storageRequests = []; page.on('request', request => {

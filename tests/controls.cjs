@@ -1,5 +1,6 @@
 // Real CLI/server controls regressions, using disposable data and no provider turns.
 const { test } = require('node:test');
+const { browserName, launchBrowser } = require('./browser.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -176,8 +177,7 @@ test('control requires grants and a current working caller', async () => fixture
 
 test('bulk grants saved in Details authorize only the chosen scope', {skip: !process.env.ACOM_BROWSER_TEST}, async () => fixture(async ({execute, db, projectUrl, state}) => {
   db.exec('DELETE FROM control_grants');
-  const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
-  const browser = await chromium.launch({executablePath: process.env.PLAYWRIGHT_CHROMIUM || undefined});
+  const browser = await launchBrowser();
   try {
     const page = await browser.newPage();
     const url = new URL(projectUrl);
@@ -206,8 +206,7 @@ test('bulk grants saved in Details authorize only the chosen scope', {skip: !pro
 }));
 
 test('project lock grants in Launch and Details handle empty, paged and saved selections', {skip: !process.env.ACOM_BROWSER_TEST}, async () => fixture(async ({projectUrl}) => {
-  const {chromium}=require(process.env.PLAYWRIGHT_MODULE || 'playwright');
-  const browser=await chromium.launch({executablePath:process.env.PLAYWRIGHT_CHROMIUM || undefined});
+  const browser = await launchBrowser();
   try {
     const page=await browser.newPage({viewport:{width:1280,height:850}});
     const project=new URL(projectUrl), special='Bench "A" <test>';
@@ -362,8 +361,7 @@ test('safeguards apply at the CLI and server even with concurrent creation or a 
 
 test('the owner can reuse a grant file, review a stale cascade and preserve one grant', {skip: !process.env.ACOM_BROWSER_TEST}, async()=>fixture(async({projectUrl,db})=>{
   db.exec('DELETE FROM control_grants');
-  const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
-  const browser=await chromium.launch({executablePath:process.env.PLAYWRIGHT_CHROMIUM||undefined});
+  const browser = await launchBrowser();
   try {
     const page=await browser.newPage({viewport:{width:1250,height:840}});
     const url=new URL(projectUrl),errors=[];
@@ -400,7 +398,8 @@ test('the owner can reuse a grant file, review a stale cascade and preserve one 
     const downloading=page.waitForEvent('download');
     await panel.getByRole('button',{name:'Download preset'}).click();
     const download=await downloading;
-    assert.equal(download.suggestedFilename(),'Review helpers.json');
+    // WebKit normalizes spaces in the suggested filename on Linux.
+    assert.equal(download.suggestedFilename(),browserName==='webkit' ? 'Review_helpers.json' : 'Review helpers.json');
     const file=await download.path();
     assert.deepEqual(JSON.parse(fs.readFileSync(file,'utf8')),expected);
     const keep=await issue(2);

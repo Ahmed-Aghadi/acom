@@ -71,7 +71,7 @@ Deterministic regression tests use fake clients and require Node with `node:sqli
 
 When developing beside a running instance, use a separate `CARGO_TARGET_DIR` and point `ACOM_BINARY` at that build; do not replace binaries used by live agents. Test fixtures use isolated data directories. Direct SQLite fixture connections sharing a running server need a busy timeout. For delivery receipts recorded after a response flush, wait for the receipt with a bounded deadline.
 
-Build historical revisions in separate source and target directories. Two trees with the same package and version can reuse a stale binary if they share a Cargo target. Check each executable before comparing results.
+Build historical revisions in separate source and target directories. Two trees with the same package and version can reuse a stale binary if they share a Cargo target. Check each executable before comparing results. Rebuild after editing the embedded user guide (`docs/usage.md`) or UI before testing the CLI or server.
 
 To rehearse an upgrade from `c02dacd`, build that revision and the candidate separately. The test creates both installations from synthetic data. It never needs a path to an existing installation.
 
@@ -124,17 +124,18 @@ npx playwright install chromium
 node --test tests/ui.cjs tests/dashboard.cjs
 node --test tests/charts.cjs tests/project-data.cjs tests/permission-options.cjs
 node --test tests/backup-history.cjs tests/issues-ui.cjs
-ACOM_BROWSER_TEST=1 node --test tests/backup-revisions.cjs
+ACOM_BROWSER_TEST=1 node --test tests/backup-revisions.cjs tests/storage.cjs
 ACOM_BROWSER_TEST=1 node --test tests/controls.cjs tests/subscriptions.cjs
 ACOM_BROWSER_TEST=1 node --test tests/server.cjs
 ACOM_BROWSER_TEST=1 node --test tests/search.cjs
 ```
 
-With Playwright WebKit available, use `ACOM_UI_BROWSER=webkit` to exercise the same responsive views in a second browser engine. For example:
+The [browser launcher](../tests/browser.cjs) defaults to Chromium. Set `ACOM_UI_BROWSER=webkit` for the UI suites and the optional browser paths on a disposable server. The chart drag simulation uses the Chromium DevTools Protocol. Both engines run touch and keyboard checks.
 
 ```sh
-ACOM_UI_BROWSER=webkit node --test tests/charts.cjs
-ACOM_UI_BROWSER=webkit node --test --test-name-pattern='installation Issues|agent details prioritize task|workspace design has readable|phone navigation|phone agent view|opening Usage before|usage range drafts' tests/ui.cjs
+npx playwright install webkit
+ACOM_UI_BROWSER=webkit node --test tests/ui.cjs tests/dashboard.cjs tests/charts.cjs tests/project-data.cjs tests/permission-options.cjs tests/backup-history.cjs tests/issues-ui.cjs
+ACOM_UI_BROWSER=webkit ACOM_BROWSER_TEST=1 node --test tests/server.cjs tests/backup-revisions.cjs tests/controls.cjs tests/storage.cjs tests/search.cjs tests/subscriptions.cjs
 ```
 
 For the real-server browser dashboard, project setup, settings and filter flows:

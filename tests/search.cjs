@@ -1,5 +1,6 @@
 // Real-server search/navigation regression. Disposable state, no native clients or model turns.
 const {test}=require('node:test');
+const { launchBrowser } = require('./browser.cjs');
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const os=require('node:os');
@@ -53,8 +54,7 @@ test('real server search, membership discovery and deep links preserve project s
     assert.equal(all.length,80);assert.equal(new Set(all).size,80);
     assert.match((await request(`/p/${projects[1].id}/messages/13`)).text,/Other project/);
     if(process.env.ACOM_BROWSER_TEST==='1'){
-      const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
-      browser=await chromium.launch({headless:true,executablePath:process.env.PLAYWRIGHT_CHROMIUM||undefined});
+      browser = await launchBrowser();
       const browserPage=await browser.newPage({viewport:{width:1300,height:1000}}),pageErrors=[];
       browserPage.on('pageerror',error=>pageErrors.push(error.message));
       await browserPage.goto(`${base}/?project=${projects[0].id}&thread=1&message=13`);

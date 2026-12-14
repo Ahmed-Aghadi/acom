@@ -3,12 +3,10 @@ const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const path=require('node:path');
-const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
+const { launchBrowser } = require('./browser.cjs');
 
 async function browser(run) {
-  const launch={headless:true};
-  if(process.env.PLAYWRIGHT_CHROMIUM)launch.executablePath=process.env.PLAYWRIGHT_CHROMIUM;
-  const instance=await chromium.launch(launch);
+  const instance=await launchBrowser();
   try {
     const page=await instance.newPage({viewport:{width:960,height:800}});
     const css=require('./fixture-ui.cjs').styles;

@@ -4,13 +4,9 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { createHash } = require('node:crypto');
-const playwright = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
-const browserName = process.env.ACOM_UI_BROWSER || 'chromium';
-if (!['chromium','webkit'].includes(browserName)) throw new Error('ACOM_UI_BROWSER must be chromium or webkit');
-// WebKit permits writes from a click and only exposes the read grant.
-const clipboardPermissions = browserName === 'webkit' ? ['clipboard-read'] : ['clipboard-read', 'clipboard-write'];
+const { browserName, launchBrowser, clipboardPermissions } = require('../browser.cjs');
 const {createFixture,projectId,configId,catalog,settings,agentQueryFixture} = require('../ui-fixture.cjs');
-const fixture = createFixture({playwright,browserName});
+const fixture = createFixture(launchBrowser);
 const markdownAsset = '/assets/markdown-it-15.0.3.min.js';
 const tokenFieldReport=(tokens,awaiting_update=false,at=1720000000)=>({last_known:tokens==null?null:{tokens,at},observed_at:tokens==null?null:at,state_at:at,awaiting_update});
 
@@ -235,7 +231,7 @@ async function addLaunchGrant(page,scope='launched') {
 }
 
 module.exports = {
-  test, assert, fs, path, createHash, playwright, browserName, clipboardPermissions, projectId,
+  test, assert, fs, path, createHash, browserName, clipboardPermissions, projectId,
   configId, catalog, settings, agentQueryFixture, fixture, markdownAsset, tokenFieldReport,
   reloadPage, visibleControl, openLaunch, openSidebar, openProjectManagement, openProjectBulk,
   openGlobalActions, openThreadDetails, saveSettings, grantScope, openGrantScope, grantState,
