@@ -29,13 +29,15 @@ function assertResumeWarning(prompt,guidance) {
 
 // These lifecycle tests inspect complete fixture state. Follow the bounded API
 // explicitly; raw envelope and byte-budget assertions live in pagination.cjs.
-async function fixtureRead(base, method, route, body, status=200, project) {
+async function fixtureRead(base, method, route, body, status=200, project, retries=3) {
   const requested = new URL(project ? scoped(route,project,body) : route, base);
   const localPath=requested.pathname.replace(/^\/p\/[^/]+/,'');
   const localProject=/^\/p\/([^/]+)/.exec(requested.pathname)?.[1] ?? project;
   const read = async (url, method='GET', body, status=200) => {
     const response = await fetch(url, {method, headers:{'Content-Type':'application/json'}, ...(body === undefined || body === null ? {} : {body:JSON.stringify(body)})});
     const value = await response.json();
+    if (retries && method==='GET' && status===200 && url!==requested && url.searchParams.has('revision')
+        && response.status===409 && value.error==='collection changed; restart paging without a cursor') return null;
     assert.equal(response.status, status, `${method} ${url}: ${JSON.stringify(value)}`);
     return value;
   };
@@ -72,6 +74,9 @@ async function fixtureRead(base, method, route, body, status=200, project) {
       }
       next.searchParams.set('revision', value.revision);
       page = await read(next);
+      // Activity or a tick can invalidate a directory between two reads.
+      // Discard the entire partial snapshot, including its high-water mark.
+      if (page===null) return fixtureRead(base,method,route,body,status,project,retries-1);
       assert.ok(page.items.length > 0, 'collection pages must advance');
       items.push(...page.items);
     }
@@ -136,6 +141,29 @@ async function freePort() {
   await new Promise(resolve=>probe.close(resolve));
   return port;
 }
+
+test('fixture collection reads discard stale pages and bound retries to the documented conflict',async t=>{
+  let calls=0;
+  const expired=()=>Response.json({error:'collection changed; restart paging without a cursor'},{status:409});
+  const first=()=>Response.json({items:[{id:++calls}],revision:String(calls),through:calls,next_before:calls,has_more:true});
+  const fetchMock=t.mock.method(globalThis,'fetch',async url=>{
+    if(!url.searchParams.has('revision'))return first();
+    if(calls===1)return expired();
+    assert.equal(url.searchParams.get('through'),'2');
+    assert.equal(url.searchParams.get('revision'),'2');
+    return Response.json({items:[{id:1}],has_more:false});
+  });
+  const read=()=>fixtureRead('http://fixture.invalid','GET','/agents');
+  assert.deepEqual(await read(),[{id:1},{id:2}]);
+  calls=0;
+  fetchMock.mock.mockImplementation(async url=>url.searchParams.has('revision')?expired():first());
+  await assert.rejects(read,/collection changed/);
+  assert.equal(calls,4);
+  calls=0;
+  fetchMock.mock.mockImplementation(async url=>url.searchParams.has('revision')?Response.json({error:'different conflict'},{status:409}):first());
+  await assert.rejects(read,/different conflict/);
+  assert.equal(calls,1);
+});
 
 test('CLI rejects port zero before creating server state', () => {
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'acom-invalid-port-'));
