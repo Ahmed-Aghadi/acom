@@ -1112,6 +1112,89 @@ test('permission previews bind recipients, scopes and notification mode, live so
   });
 });
 
+test('bulk permission preview benchmark', {skip: process.env.ACOM_PERMISSION_BENCH !== '1'}, async()=>{
+  await isolated(async({api,denied,db,start,stop})=>{
+    const sizes=[100,1000,3000];
+    const grant={action:'reopen',scope:'project',states:['closed']};
+    const change={operation:'add',rule:{recipients:{type:'group',name:'bench'},grants:[grant]}};
+    const measure=async(label,work)=>{
+      const start=process.hrtime.bigint();
+      const value=await work();
+      console.log(JSON.stringify({benchmark:'bulk-permission',label,ms:Number(process.hrtime.bigint()-start)/1e6}));
+      return value;
+    };
+    let previous=4;
+    for(const size of sizes){
+      db(c=>{
+        c.exec('BEGIN');
+        try{
+          const insert=c.prepare("INSERT INTO agents(id,project,name,grp,task,harness,model,effort,state,launched_by,launched_at) VALUES(?,1,?,'bench','synthetic fixture','codex','gpt-6-sol','medium','closed',0,0)");
+          for(let id=previous+1;id<=size;id++)insert.run(id,`fixture ${id}`);
+          c.exec('COMMIT');
+        }catch(error){c.exec('ROLLBACK');throw error;}
+      });
+      previous=size;
+      const preview=()=>api('POST','/permission-rules/preview',{change,limit:20});
+      const first=await measure(`${size} first preview`,preview);
+      assert.equal(first.recipients,size-4);
+      for(let i=0;i<3;i++){
+        const repeat=await measure(`${size} repeat ${i+1}`,preview);
+        assert.equal(repeat.version,first.version);
+      }
+      if(size===1000){
+        db(c=>c.exec("UPDATE agents SET grp='other' WHERE id=500"));
+        const changed=await measure(`${size} group churn`,preview);
+        assert.notEqual(changed.version,first.version);
+        await denied('POST','/permission-rules',{change,version:first.version});
+        db(c=>c.exec("UPDATE agents SET grp='bench' WHERE id=500"));
+        await stop();
+        await measure(`${size} restart`,start);
+        const restarted=await measure(`${size} post restart preview`,preview);
+        assert.equal(restarted.version,first.version);
+      }
+    }
+    const selected={operation:'add',rule:{recipients:{type:'selected',ids:Array.from({length:100},(_,index)=>2901+index)},grants:[grant]}};
+    for(let i=0;i<3;i++){
+      const result=await measure(`3000 selected 100 repeat ${i+1}`,()=>api('POST','/permission-rules/preview',{change:selected}));
+      assert.equal(result.recipients,100);
+    }
+    const before=await api('POST','/permission-rules/preview',{change});
+    const applied=await measure('3000 apply',()=>api('POST','/permission-rules',{change,version:before.version}));
+    assert.equal(applied.changed,2996);
+  });
+});
+
+test('bulk permission preview is read only, excludes replacement descendants and rejects stale grants',async()=>{
+  await isolated(async({api,denied,db})=>{
+    db(c=>c.exec("INSERT INTO agents(id,project,name,grp,task,harness,model,effort,state,launched_by,launched_at) VALUES(5,1,'descendant','team','synthetic','codex','gpt-6-sol','medium','closed',0,0); INSERT INTO control_lineage(agent,ancestor) VALUES(5,2)"));
+    const grant={action:'reopen',scope:'project',states:['closed']};
+    const change={operation:'add',rule:{recipients:{type:'all'},exclude:[2],grants:[grant]}};
+    const counts=()=>db(c=>Object.fromEntries(['events','notices','control_grants','permission_rules'].map(table=>[table,c.prepare(`SELECT count(*) n FROM ${table}`).get().n])));
+    const before=counts();
+    const first=await api('POST','/permission-rules/preview',{change,limit:1});
+    assert.deepEqual(first.items.map(row=>row.id),[1]);
+    assert.equal(first.next_after,1);
+    const page=await api('POST','/permission-rules/preview',{change,after:1,limit:20});
+    assert.deepEqual(page.items.map(row=>row.id),[3,4]);
+    assert.equal(page.version,first.version);
+    assert.equal(page.recipients,3);
+    assert.deepEqual(counts(),before);
+    const other={action:'close',scope:'project',states:['working']};
+    db(c=>c.prepare('INSERT INTO control_grants(agent,grants) VALUES(3,?)').run(JSON.stringify([other])));
+    const changed=counts();
+    await denied('POST','/permission-rules',{change,version:first.version});
+    assert.deepEqual(counts(),changed);
+    assert.deepEqual((await api('GET','/agents/3/permissions')).grants,[other]);
+    const fresh=await api('POST','/permission-rules/preview',{change});
+    assert.notEqual(fresh.version,first.version);
+    const selected=await api('POST','/permission-rules/preview',{change:{operation:'add',rule:{recipients:{type:'selected',ids:[3]},grants:[grant]}}});
+    assert.deepEqual(selected.items.map(row=>row.id),[3]);
+    assert.deepEqual(selected.items[0].direct,[other]);
+    assert.deepEqual(selected.items[0].after,[other,grant]);
+    assert.deepEqual(counts(),changed);
+  });
+});
+
 test('cost reporting filters by turn identity and dated notes never change measured usage',async()=>{
   await isolated(async({db,api,denied,cli})=>{
     db(c=>c.exec("INSERT INTO turn_costs(agent,turn,launcher,started,ended,grp,provider,model,effort,cause,quality,total_tokens) VALUES(1,1,0,1,2,'Group A','codex','test','medium','launch','final',500000),(1,2,0,10,20,'Group B','codex','test','high','wake','unknown',NULL)"));

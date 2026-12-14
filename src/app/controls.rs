@@ -304,6 +304,10 @@ fn grants(st: &St, agent: i64) -> R<Vec<PermissionGrant>> {
             |row| row.get(0),
         )
         .optional()?;
+    parse_grants(stored)
+}
+
+fn parse_grants(stored: Option<String>) -> R<Vec<PermissionGrant>> {
     stored
         .map(|stored| {
             serde_json::from_str(&stored)

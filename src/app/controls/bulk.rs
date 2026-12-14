@@ -71,14 +71,16 @@ impl Rule {
     }
 
     pub(super) fn matches(&self, st: &St, a: &Agent) -> R<bool> {
+        self.matches_parts(st, a.id, a.grp.as_ref(), a.state == "replaced")
+    }
+
+    fn matches_parts(&self, st: &St, id: i64, grp: Option<&String>, replaced: bool) -> R<bool> {
         let included = match &self.recipients {
             Audience::All => true,
-            Audience::Group { name } => a.grp.as_ref() == Some(name),
-            Audience::Selected { ids } => ids.contains(&a.id),
+            Audience::Group { name } => grp == Some(name),
+            Audience::Selected { ids } => ids.contains(&id),
         };
-        Ok(included
-            && a.state != "replaced"
-            && (self.exclude.is_empty() || !selected(st, &self.exclude, a.id)?))
+        Ok(included && !replaced && (self.exclude.is_empty() || !selected(st, &self.exclude, id)?))
     }
 }
 
@@ -306,18 +308,37 @@ impl App {
                 self.home.display(),
                 json!(live)
             ))];
+            let (all, group) = match &rule.recipients {
+                Audience::All => (true, None),
+                Audience::Group { name } => (false, Some(name.as_str())),
+                Audience::Selected { .. } => (false, None),
+            };
             let mut cursor = st
                 .db
-                .prepare("SELECT id FROM agents WHERE project=1 AND state<>'replaced' ORDER BY id")?;
-            for row in cursor.query_map([], |r| r.get::<_, i64>(0))? {
-                let id = row?;
-                let a = st.agent(id)?;
-                fingerprint_parts.push(fingerprint((id, &a.grp, a.launched_by)));
-                if !rule.matches(st, &a)? {
+                .prepare("SELECT a.id,a.name,a.grp,a.launched_by,g.grants FROM agents a
+                          LEFT JOIN control_grants g ON g.agent=a.id AND (?1 OR a.grp=?2)
+                          WHERE a.project=1 AND a.state<>'replaced' ORDER BY a.id")?;
+            let candidates = cursor.query_map(params![all, group], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                    row.get::<_, i64>(3)?,
+                    row.get::<_, Option<String>>(4)?,
+                ))
+            })?;
+            for row in candidates {
+                let (id, name, grp, launched_by, stored) = row?;
+                fingerprint_parts.push(fingerprint((id, &grp, launched_by)));
+                if !rule.matches_parts(st, id, grp.as_ref(), false)? {
                     continue;
                 }
                 count += 1;
-                let before = grants(st, id)?;
+                let before = if matches!(rule.recipients, Audience::Selected { .. }) {
+                    grants(st, id)?
+                } else {
+                    parse_grants(stored)?
+                };
                 fingerprint_parts.push(fingerprint(json!(before).to_string()));
                 let supplied = for_recipient(&rule.grants, id);
                 if supplied.is_empty() && !persistent {
@@ -357,13 +378,13 @@ impl App {
                     if preview.len() < limit {
                         let mut remaining = vec![];
                         for (key, existing) in &live {
-                            if existing.matches(st, &a)?
+                            if existing.matches_parts(st, id, grp.as_ref(), false)?
                                 && !matches!(&change,Change::Remove{id:old} if key==old)
                             {
                                 remaining.push(*key);
                             }
                         }
-                        preview.push(json!({"id":id,"name":a.name,"changed":different,"direct":before,"after":updated,"remaining_rules":remaining,"applicable":supplied}));
+                        preview.push(json!({"id":id,"name":name,"changed":different,"direct":before,"after":updated,"remaining_rules":remaining,"applicable":supplied}));
                     } else {
                         next = preview.last().and_then(|r| r["id"].as_i64());
                     }
