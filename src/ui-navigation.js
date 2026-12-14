@@ -121,5 +121,22 @@
       show();
     });
   }
-  window.acomNavigation=Object.freeze({tabs,revealInvalid,jumpMenu});
+  // During navigation WebKit can still report a visible document after it
+  // stops accepting fetches. Wait for a frame and recheck the active view.
+  function pollVisible(delay, ready, read) {
+    let frame = null;
+    const eligible = () => document.visibilityState === 'visible' && ready();
+    const timer = setInterval(() => {
+      if (frame !== null || !eligible()) return;
+      frame = requestAnimationFrame(() => {
+        frame = null;
+        if (eligible()) read();
+      });
+    }, delay);
+    return () => {
+      clearInterval(timer);
+      if (frame !== null) cancelAnimationFrame(frame);
+    };
+  }
+  window.acomNavigation=Object.freeze({tabs,revealInvalid,jumpMenu,pollVisible});
 })();

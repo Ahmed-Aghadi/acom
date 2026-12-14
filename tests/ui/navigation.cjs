@@ -146,6 +146,38 @@ test('phone navigation overlays the workspace and restores keyboard focus withou
   assert.equal(await page.locator('#settings-jump-limits').getAttribute('aria-selected'),'true');
 }));
 
+test('a timer racing navigation skips the overview read if the page hides before the next frame', async () => fixture(async page => {
+  await page.addInitScript(()=>{
+    const interval=window.setInterval;
+    window.setInterval=(run,ms,...args)=>{
+      if(ms!==2000)return interval(run,ms,...args);
+      window.tickOverview=run;
+      return 0;
+    };
+  });
+  await reloadPage(page);
+  await page.waitForFunction(()=>refreshPending===0);
+  const counts=await page.evaluate(async()=>{
+    const request=window.fetch;
+    let reads=0;
+    window.fetch=(path,...args)=>{
+      if(String(path).startsWith('/overview?'))reads++;
+      return request(path,...args);
+    };
+    tickOverview();
+    Object.defineProperty(document,'visibilityState',{configurable:true,value:'hidden'});
+    await new Promise(requestAnimationFrame);
+    const hidden=reads;
+    delete document.visibilityState;
+    tickOverview();tickOverview();
+    await new Promise(requestAnimationFrame);
+    window.fetch=request;
+    return {hidden,total:reads};
+  });
+  assert.deepEqual(counts,{hidden:0,total:1});
+  await page.waitForFunction(()=>refreshPending===0);
+}));
+
 test('slow overview requests commit without overlapping polls discarding every response', async () => fixture(async (page, data) => {
   data.delays = {[projectId(1)]:2400};
   await reloadPage(page);

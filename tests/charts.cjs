@@ -11,7 +11,14 @@ function sample(id,at,value,extra={}) {
 }
 async function browserTest(run,options={}) {
   const browser=await launchBrowser();
-  try {const page=await browser.newPage({viewport:{width:1100,height:800},...options});if(process.env.ACOM_UI_TIMEOUT)page.setDefaultTimeout(Number(process.env.ACOM_UI_TIMEOUT));await page.setContent('<meta name="viewport" content="width=device-width, initial-scale=1"><div id="chart" style="width:900px"></div>');await page.addScriptTag({path:asset});await run(page);}
+  try {
+    const page=await browser.newPage({viewport:{width:1100,height:800},...options});
+    if(process.env.ACOM_UI_TIMEOUT)page.setDefaultTimeout(Number(process.env.ACOM_UI_TIMEOUT));
+    await page.setContent('<meta name="viewport" content="width=device-width, initial-scale=1"><div id="chart" style="width:900px"></div>');
+    await page.addScriptTag({path:path.join(__dirname,'../src/ui-navigation.js')});
+    await page.addScriptTag({path:asset});
+    await run(page);
+  }
   finally {await browser.close();}
 }
 
@@ -104,6 +111,36 @@ test('panel is lazy and bounded, merges explicit pages once, and does not poll w
   const request=await page.evaluate(()=>requests[1]);const params=new URL(request.path,'http://fixture').searchParams;
   assert.equal(params.get('order'),'desc');assert.equal(params.get('limit'),'100');assert.equal(params.get('max_bytes'),'16000');assert.equal(params.get('projects'),'project-a');assert.deepEqual(JSON.parse(params.get('cursor')),{page:1});
   await page.evaluate(()=>panel.destroy());
+}));
+
+test('follow polling rechecks the active chart at the frame and stops on teardown',async()=>browserTest(async page=>{
+  await page.evaluate(row=>{
+    window.reads=0;window.visible=true;
+    window.setInterval=(run,ms)=>{if(ms===5000)window.tickChart=run;return 1;};
+    window.panel=acomCharts.createPanel(document.querySelector('#chart'),{
+      project:'a',projects:[{id:'a',name:'A'}],current:()=>window.visible,
+      request:async()=>{window.reads++;return {items:[row]};},
+    });
+  },sample(1,Math.floor(Date.now()/1000)-20,'10'));
+  await page.locator('#chart > details > summary').click();
+  await page.getByRole('button',{name:'Follow latest'}).click();
+  await page.waitForFunction(()=>reads===2);
+  const counts=await page.evaluate(async()=>{
+    let now=Date.now();
+    Date.now=()=>now;
+    now+=6000;
+    tickChart();window.visible=false;
+    await new Promise(requestAnimationFrame);
+    const hidden=reads;
+    window.visible=true;tickChart();
+    await new Promise(requestAnimationFrame);
+    const active=reads;
+    now+=6000;
+    tickChart();panel.destroy();
+    await new Promise(requestAnimationFrame);
+    return {hidden,active,destroyed:reads};
+  });
+  assert.deepEqual(counts,{hidden:2,active:3,destroyed:3});
 }));
 
 test('changing a chart range during a read honors the new range and a failed metric change clears old values',async()=>browserTest(async page=>{

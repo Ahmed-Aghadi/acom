@@ -500,7 +500,7 @@
       }
       invalidateRequest();syncControls();load(false,true);
     }
-    const timer=setInterval(()=>{if(details.open&&following&&!document.hidden)load(false,false);},5000);
+    const stopPolling=window.acomNavigation.pollVisible(5000,()=>details.open&&following&&active(),()=>load(false,false));
 
     function active(version=generation){return !destroyed&&generation===version&&context.current?.()!==false;}
     function setFollow(enabled){following=enabled;chart.update({follow:enabled});}
@@ -646,7 +646,7 @@
     });
     details.addEventListener('toggle',()=>{if(details.open)load(false,true);else{invalidateRequest();}});
     updateContext(options);
-    return {updateContext,refresh:()=>!lastQuery||following?load(false,false).catch(()=>{}):Promise.resolve(),destroy(){if(destroyed)return;destroyed=true;generation++;abort?.abort();catalogAbort?.abort();clearInterval(timer);chart.destroy();details.remove();}};
+    return {updateContext,refresh:()=>!lastQuery||following?load(false,false).catch(()=>{}):Promise.resolve(),destroy(){if(destroyed)return;destroyed=true;generation++;abort?.abort();catalogAbort?.abort();stopPolling();chart.destroy();details.remove();}};
   }
   window.acomCharts=Object.freeze({mount,createPanel});
 })();

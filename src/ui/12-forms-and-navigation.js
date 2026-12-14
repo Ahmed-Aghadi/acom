@@ -549,5 +549,5 @@
         if(reference.thread)await openThreadReference(reference.thread,{message:reference.message});
       }catch(error){toast(error.message,true);}
     }).catch(e => toast(e.message, true));
-    setInterval(() => { if (!refreshPending && document.visibilityState === 'visible') refresh(false); }, 2000);
+    window.acomNavigation.pollVisible(2000, () => !refreshPending, () => refresh(false));
     setInterval(updateWaitTimers, 1000);
