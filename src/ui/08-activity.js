@@ -229,6 +229,7 @@
 
     $('#agent-dialog').addEventListener('close', () => {
       if ($('#agent-dialog').open) return;
+      setAgentStart(null);
       const entry=permissionDrafts.get(localKey(selectedAgent));
       if(entry){
         entry.lockGrants={...entry.lockGrants,open:false,items:[],page:null,loading:false,error:''};

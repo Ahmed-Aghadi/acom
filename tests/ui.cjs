@@ -4574,6 +4574,118 @@ test('agent details expose native history and the activity command; closed behav
   assert.match(await page.locator('[name=done_closes]').locator('..').locator('..').textContent(), /require explicit Reopen/);
 }));
 
+test('thread sender details reopen an off-page agent once without losing the conversation or draft', async () => fixture(async (page,data) => {
+  await manualPolling(page);
+  data.pageLimit=1;
+  data.agents=[1,2,3].map(id=>({id,project:projectId(1),name:`Reviewer ${id}`,state:id===2?'closed':'idle'}));
+  data.agents.push({id:2,project:projectId(2),name:'Other project',state:'closed'});
+  data.threads=[conversation([{...incoming(1),sender:2}],{members:[0,2]})];
+  await reloadPage(page);
+  await page.locator('[data-page=threads]').click();
+  await page.locator('[data-thread="1"]').click();
+  const draft=page.locator('#message-form textarea');
+  await draft.fill('A follow-up for the reviewer');
+  assert.equal(await page.evaluate(()=>!!findAgent(2)),false);
+  await page.locator('[data-message="1"] .message-author .agent-reference').click();
+  const dialog=page.locator('#agent-dialog'),reopen=dialog.getByRole('button',{name:'Reopen agent',exact:true});
+  await dialog.locator('#agent-field-state').waitFor();
+  assert.equal(await reopen.isVisible(),true,'a thread sender can be reopened from Agent Details');
+  const prompts=[];
+  page.on('dialog',async d=>{prompts.push(d.message());if(prompts.length===1)await d.dismiss();else await d.accept();});
+  const posts=()=>data.wireRequests.filter(r=>r.method==='POST' && r.url.endsWith('/reopen'));
+  await reopen.click();
+  assert.match(prompts[0],/Reopen .*Reviewer 2.*#2.*quota/);
+  assert.equal(posts().length,0);
+  const pending=await holdRequest(page,'**/agents/2/reopen');
+  try {
+    await reopen.press('Enter'); await pending.started;
+    await page.evaluate(()=>refresh());
+    assert.equal(await reopen.isDisabled(),true);
+    await reopen.dispatchEvent('click');
+  } finally {pending.release();await pending.remove();}
+  await page.waitForFunction(()=>!agentTransitions.size && document.querySelector('#agent-field-state')?.textContent==='idle');
+  assert.equal(prompts.length,2);
+  assert.deepEqual(posts().map(r=>r.url),[`/p/${projectId(1)}/agents/2/reopen`]);
+  assert.equal(data.agents.at(-1).state,'closed');
+  assert.equal(await reopen.isVisible(),false);
+  assert.equal(await dialog.isVisible(),true);
+  await dialog.locator('.dialog-close').click();
+  assert.equal(await page.locator('#page-threads.active [data-message="1"]').isVisible(),true);
+  assert.equal(await draft.inputValue(),'A follow-up for the reviewer');
+}));
+
+test('a restart-paused sender can resume from a conversation even if the roster still says working', async () => fixture(async (page,data) => {
+  await manualPolling(page);
+  const agent={id:1,project:projectId(1),name:'Session reviewer',state:'working'};
+  data.agents=[agent];
+  data.threads=[conversation([incoming(1)])];
+  await reloadPage(page);
+  await page.locator('[data-page=threads]').click();
+  await page.locator('[data-thread="1"]').click();
+  const sender=page.locator('[data-message="1"] .message-author .agent-reference');
+  await sender.waitFor();
+  Object.assign(agent,{state:'paused',pause_reason:'restart'});
+  await sender.click();
+  const dialog=page.locator('#agent-dialog'), resume=dialog.getByRole('button',{name:'Resume agent',exact:true});
+  await dialog.locator('#agent-field-state').waitFor();
+  assert.equal(await resume.isVisible(),true);
+  assert.match(await dialog.locator('#agent-identity').innerText(),/Paused after restart/);
+  assert.match(await dialog.innerText(),/restart interrupted this turn/i);
+  const prompts=[];
+  page.on('dialog',async d=>{prompts.push(d.message());await d.accept();});
+  await resume.click();
+  await page.waitForFunction(()=>!agentTransitions.size && document.querySelector('#agent-field-state')?.textContent==='working');
+  assert.equal(prompts.length,1);
+  assert.match(prompts[0],/Resume .*Session reviewer.*#1.*quota/);
+  assert.equal(data.requests.filter(r=>r.url==='/agents/1/resume').length,1);
+  assert.equal(await resume.isVisible(),false);
+  Object.assign(agent,{state:'crashed',problem:'Synthetic failure'});
+  await page.evaluate(()=>refresh());
+  await dialog.getByRole('button',{name:'Retry same model'}).click();
+  await page.waitForFunction(()=>!agentTransitions.size && document.querySelector('#agent-field-state')?.textContent==='working');
+  assert.equal(prompts.length,2);
+  assert.match(prompts[1],/Retry .*Session reviewer.*#1.*same model/);
+  await dialog.locator('.dialog-close').click();
+  assert.equal(await sender.isVisible(),true);
+}));
+
+test('agent details block reopen during cleanup, startup holds and failed reads, then follow live state', async () => fixture(async (page,data) => {
+  await manualPolling(page);
+  const agent={id:1,project:projectId(1),name:'Reviewer',state:'closed',stopping:true};
+  data.agents=[agent,{id:2,project:projectId(1),name:'Replacement',state:'idle'}];
+  await reloadPage(page);
+  await page.locator('[data-agent="1"] [data-action=details]').click();
+  const dialog=page.locator('#agent-dialog'),reopen=dialog.getByRole('button',{name:'Reopen agent',exact:true});
+  await dialog.locator('#agent-field-state').waitFor();
+  assert.equal(await reopen.isVisible(),true);
+  assert.equal(await reopen.isDisabled(),true);
+  agent.stopping=false;data.holdExceptions=[];
+  await page.evaluate(()=>refresh());
+  assert.equal(await reopen.isDisabled(),true);
+  assert.match(await dialog.innerText(),/Allow starts/);
+  await reopen.dispatchEvent('click');
+  delete data.holdExceptions;
+  await page.evaluate(()=>refresh());
+  assert.equal(await reopen.isEnabled(),true);
+  data.detailFailure=true;
+  await page.evaluate(()=>refresh());
+  assert.equal(await dialog.locator('[data-action=reopen]:visible:enabled').count(),0);
+  data.detailFailure=false;
+  await page.evaluate(()=>refresh());
+  data.agentTransitionError='Reopen unavailable';
+  await page.evaluate(()=>{state.confirmAgentActions=false;});
+  await reopen.click();
+  await page.waitForFunction(()=>document.querySelector('#toast').textContent==='Reopen unavailable' && !agentTransitions.size);
+  assert.equal(await reopen.isEnabled(),true);
+  assert.equal(data.requests.filter(r=>r.url==='/agents/1/reopen').length,1);
+  agent.state='replaced';agent.replacement=2;
+  await page.evaluate(()=>refresh());
+  assert.equal(await reopen.isVisible(),false);
+  await dialog.locator('[data-action=details][data-id="2"]').click();
+  await page.waitForFunction(()=>document.querySelector('#agent-field-state')?.textContent==='idle');
+  assert.equal(await reopen.isVisible(),false);
+}));
+
 test('agent details prioritize task and attention with direct investigation destinations', async () => fixture(async (page, data) => {
   data.agents = [{id:1,project:projectId(1),name:'Review worker',state:'crashed',task:'Inspect the synthetic failure',status:'Awaiting review',problem:'Synthetic crash',failure_kind:'process_exit',launched_at:1720000000,conversation_history:'/sessions/review.jsonl'}];
   await reloadPage(page); await page.locator('[data-action=details]').click();
@@ -4601,11 +4713,22 @@ for(const theme of ['light','dark'])for(const width of [1440,390,320])test(`agen
   await manualPolling(page);await page.setViewportSize({width,height:900});await page.emulateMedia({colorScheme:theme});
   data.agents=[{id:1,project:projectId(1),name:'Review worker',state:'crashed',task:'Inspect the synthetic failure and summarize what changed.',status:'Awaiting review',problem:'Synthetic crash',failure_kind:'process_exit',launched_at:1720000000}];
   await reloadPage(page);await page.locator('[data-action=details]').click();await page.locator('#agent-field-problem').waitFor();
-  for(const scenario of ['populated','empty']){
+  for(const scenario of ['populated','closed','restart','empty']){
+    if(scenario==='closed'||scenario==='restart'){
+      Object.assign(data.agents[0],{state:scenario==='closed'?'closed':'paused',pause_reason:scenario==='restart'?'restart':null,problem:null,failure_kind:null});
+      await page.evaluate(()=>refresh());
+      const start=page.locator('#agent-start button');
+      assert.equal(await start.isEnabled(),true);
+      assert.equal(await start.evaluate(button=>{
+        const bounds=button.getBoundingClientRect(),pane=button.closest('.agent-sections').getBoundingClientRect();
+        return bounds.left>=pane.left && bounds.right<=pane.right && bounds.top>=pane.top && bounds.bottom<=pane.bottom;
+      }),true,'the start action is visible without scrolling');
+    }
     if(scenario==='empty'){
       await page.locator('#agent-dialog .dialog-close').click();
       data.agents=[{id:1,project:projectId(1),name:'New worker',state:'idle'}];
       await page.evaluate(()=>refresh());await page.locator('[data-action=details]').click();await page.locator('#agent-field-state').waitFor();
+      assert.equal(await page.locator('#agent-start').isVisible(),false);
     }
     const geometry=await page.locator('#agent-dialog').evaluate(dialog=>({dialog:dialog.getBoundingClientRect().toJSON(),scroll:dialog.querySelector('.agent-sections').scrollWidth,client:dialog.querySelector('.agent-sections').clientWidth,actions:[...dialog.querySelectorAll('.agent-investigate button')].map(button=>button.getBoundingClientRect().toJSON())}));
     assert.ok(geometry.dialog.left>=0&&geometry.dialog.right<=width,`dialog fits the ${width}px viewport`);
@@ -5583,8 +5706,9 @@ test('Pause retains leases only while verified process cleanup is still stopping
   Object.assign(data.locks[0],{holder:null,expires_at:null});
   await page.evaluate(()=>refresh());
   assert.equal(await page.locator('#agent-details dt[data-key=stopping]').count(),0);
+  assert.equal(await page.locator('#agent-dialog [data-action=resume]').isEnabled(),true);
   await page.locator('#agent-dialog [data-close=agent-dialog]').click();
-  assert.equal(await page.locator('[data-action=resume]').isEnabled(),true);
+  assert.equal(await page.locator('#agents [data-action=resume]').isEnabled(),true);
   assert.equal(await page.locator('[data-action=close]').isEnabled(),true);
   assert.doesNotMatch(await page.locator('[data-agent="1"]').textContent(),/Stopping/);
 }));
@@ -5711,7 +5835,8 @@ test('bounded stopping previews keep cleanup visible and Details available witho
   assert.match(await page.locator('[data-agent="1"]').textContent(),/Stopping.*before releasing locks/s);
   await page.locator('[data-action=details]').click();
   await page.locator('#agent-details dt[data-key=stopping]').waitFor();
-  assert.equal(await page.locator('[data-action=resume]').isDisabled(),true);
+  assert.equal(await page.locator('#agents [data-action=resume]').isDisabled(),true);
+  assert.equal(await page.locator('#agent-dialog [data-action=resume]').isDisabled(),true);
   assert.equal(await page.locator('[data-action=close]').isDisabled(),true);
 }));
 

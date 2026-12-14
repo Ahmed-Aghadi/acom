@@ -1,5 +1,44 @@
+    // Thread senders need not be in either loaded roster. Keep only the fields
+    // needed for the current action, not the task or the full detail record.
+    let detailStart = null;
+    function setAgentStart(agent) {
+      const action = agent && agentStartAction(agent);
+      detailStart = action ? {
+        id:agent.id, project:agent.project, name:agent.name, stopping:agent.stopping,
+        action, replacement:!!agent.replacement_start, reason:agent.pause_reason,
+      } : null;
+      renderAgentStart();
+    }
+    function renderAgentStart() {
+      const panel = $('#agent-start'), button = $('button',panel), agent = detailStart;
+      panel.hidden = !agent || agent.id !== selectedAgent || agent.project !== state.selectedProject || !$('#agent-dialog').open;
+      if (panel.hidden) {
+        button.disabled = true;
+        delete button.dataset.id;
+        delete button.dataset.action;
+        clearContent($('#agent-start-note'));
+        return;
+      }
+      const pending = agentTransitions.has(localKey(agent.id)), held = state.startupHold?.project_held;
+      const reopen = agent.action === 'reopen', retry = agent.action === 'retry';
+      button.dataset.id = agent.id;
+      button.dataset.action = reopen ? 'reopen' : 'resume';
+      button.disabled = !!(pending || agent.stopping || held);
+      setText(button, retry ? 'Retry same model' : (reopen ? 'Reopen ' : 'Resume ') + (agent.replacement ? 'replacement' : 'agent'));
+      setText($('#agent-start-note'), pending ? 'Updating agent…'
+        : agent.stopping ? 'Waiting for this agent’s processes to stop.'
+        : held ? 'Allow starts in this project first.'
+        : agent.replacement ? 'Replacement startup is waiting for you to continue.'
+        : reopen ? 'Messages wait until you reopen this agent.'
+        : retry ? 'Retrying starts a new turn with the same model.'
+        : agent.reason === 'restart' ? 'A server shutdown or restart interrupted this turn. Resume to continue.'
+        : agent.reason === 'limit' ? 'This agent reached a limit. Resuming depends on available capacity.'
+        : 'Messages wait until you resume this agent.');
+    }
+
     async function showAgentDetails(id,issue=null) {
       selectedAgent = id; agentRequest++; $('#view-agent-launches').hidden=true;
+      setAgentStart(null);
       agentThreads=null;$('#agent-threads').open=false;clearContent($('#agent-threads-items'));$('#agent-threads-count').textContent='';$('#agent-threads-more').hidden=true;$('#agent-threads-error').hidden=true;
       resetAgentLog();
       resetBackups();
@@ -51,12 +90,13 @@
         for (const summary of [state.agents.find(item => item.id === id), state.agentBrowser.find(item => item.id === id)]) if (summary?.truncated && a.project === state.selectedProject) {
           Object.assign(summary, {initial_start:null,initial_start_pending:false}, a, {replacement_pending:!!a.replacement_request, replacement_start_pending:!!a.replacement_start,
             task_preview:a.task?.slice(0,400), problem_preview:a.problem?.slice(0,400), has_problem:!!a.problem,
-            model_unavailable:/model.*(not supported|not available|not found)|not supported.*account/i.test(a.problem || '')});
+            model_unavailable:modelUnavailable(a)});
           delete summary.truncated; renderAgents();
         }
         setText($('#agent-title'), `${a.name || 'Agent'} · #${a.id}`);
         $('#agent-dialog').dataset.agentState=a.state;
         setText($('#agent-identity'),[agentStateLabel(a),a.harness,a.running_configuration?.model||a.model].filter(Boolean).join(' · '));
+        setAgentStart(a);
         const display = (key, value) => {
           if(key==='activity_command'&&value)return `acom log ${a.id} ${projectCommandArgs(project)}`;
           return key === 'paused_by' ? pauseActor(value) : key === 'pause_reason' && manualPause(a) ? 'manual' : key === 'launched_by' ? who(value) : key.endsWith('_at') ? when(value) : value ?? '—';
@@ -125,7 +165,10 @@
         $('#agent-detail-status').title=`Last refreshed ${new Date().toLocaleTimeString()}`;
         await Promise.all([agentPanelOpen('lifecycle') ? loadAgentLifecycle(id, request) : null, agentPanelOpen('diagnostics') ? loadAgentDiagnostics(id, request) : null, agentPanelOpen('subscriptions') ? loadAgentSubscriptions(id, request) : null, agentPanelOpen('permissions') ? loadPermissions(id,request) : null,agentPanelOpen('threads')?loadAgentThreads():null]);
       } catch (error) {
-        if (request === agentRequest && $('#agent-dialog').open) setText($('#agent-detail-status'), `Updates unavailable: ${error.message}. Retrying automatically.`);
+        if (request === agentRequest && $('#agent-dialog').open) {
+          setAgentStart(null);
+          setText($('#agent-detail-status'), `Updates unavailable: ${error.message}. Retrying automatically.`);
+        }
       }
     }
 

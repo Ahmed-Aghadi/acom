@@ -329,10 +329,20 @@
     }
     function agentStateLabel(a) {
       if (a.state !== 'paused' || !a.pause_reason) return a.state;
+      if (a.pause_reason === 'restart') return 'Paused after restart';
       if (!manualPause(a)) return `paused · ${a.pause_reason}`;
       const actor = pauseActor(a.paused_by);
       if (actor.startsWith('you (via ')) return 'Paused on your behalf';
       return actor ? `Paused by ${actor}` : 'Paused manually';
+    }
+    function modelUnavailable(a) {
+      return !!a.model_unavailable || /model.*(not supported|not available|not found)|not supported.*account/i.test(a.problem_preview ?? a.problem ?? '');
+    }
+    function agentStartAction(a) {
+      if (a.state === 'closed') return 'reopen';
+      if (!['paused','crashed'].includes(a.state)) return null;
+      if (a.replacement_start || a.replacement_start_pending) return 'resume';
+      return a.state === 'crashed' || modelUnavailable(a) ? 'retry' : 'resume';
     }
     function agentRow(a) {
       const replacement = replacementSummary(a), starting = a.replacement_start || a.replacement_start_pending;
@@ -347,7 +357,7 @@
       const task = a.task_preview ?? a.task, problemText = a.problem_preview ?? a.problem;
       const summary = a.status || task;
       const taskMarkup = summary ? `<div data-part="task" class="meta agent-task" title="${esc(`${a.status ? 'Status' : 'Task'}: ${summary}`)}"><span class="agent-task-label">${a.status ? 'Status' : 'Task'}: </span>${esc(summary)}</div>` : '';
-      const unavailable = a.model_unavailable || /model.*(not supported|not available|not found)|not supported.*account/i.test(problemText || '');
+      const unavailable = modelUnavailable(a), start = agentStartAction(a);
       const action = (kind, title, label) => {
         const full = starting ? `${label} replacement` : label;
         const blocked = held && (kind === 'resume' || kind === 'reopen');
@@ -356,10 +366,9 @@
       };
       const buttons = ['working', 'idle', 'done'].includes(a.state)
         ? action('pause','Stop processes, then release every held lock','Pause')
-        : ['paused','crashed'].includes(a.state) ? !starting && (a.state === 'crashed' || unavailable)
-          ? `<button class="small" data-action="resume" data-id="${a.id}"${startDisabled}>Retry same model</button><button class="small" data-action="another-model" data-id="${a.id}"${startDisabled}>Launch another model…</button>`
-          : action('resume','Allow work to continue','Resume')
-        : a.state === 'closed' ? action('reopen','Allow new turns','Reopen') : '';
+        : start === 'retry' ? `<button class="small" data-action="resume" data-id="${a.id}"${startDisabled}>Retry same model</button><button class="small" data-action="another-model" data-id="${a.id}"${startDisabled}>Launch another model…</button>`
+        : start === 'resume' ? action('resume','Allow work to continue','Resume')
+        : start === 'reopen' ? action('reopen','Allow new turns','Reopen') : '';
       const hold = a.state === 'paused' && a.pause_reason === 'limit'
         ? `<button class="small" data-action="keep-paused" data-id="${a.id}" title="Keep paused after usage recovers"${pending ? ' disabled' : ''}>Keep paused</button>` : '';
       const close = !['closed','replaced'].includes(a.state) ? action('close','Stop work until reopened','Close') : '';

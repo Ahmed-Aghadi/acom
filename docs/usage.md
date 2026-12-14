@@ -204,6 +204,8 @@ While newer accounting is incomplete, the UI retains last-reported values with a
 
 In Agent Details, click a launcher or predecessor to inspect it. **View launches** filters the Overview to direct launches, including permanent replacements. The CLI equivalent is `acom agents --search launched_by:ID`.
 
+To continue work from a conversation, select the sender above a message. The **Overview** tab in Agent Details offers **Reopen agent** when closed, **Resume agent** when paused or **Retry same model** after a crash. **Paused after restart** means a server shutdown or restart interrupted a running turn. Messages wait for an explicit resume. The button waits for process cleanup or a project startup hold to end. The conversation and draft stay open. Check pending messages before sending the same one again.
+
 **acom input** entries preserve the turn prompt and nonempty tool or compaction hook replies. Expand an entry as the owner to inspect the original text. Written means the prompt reached the client pipe. Returned means the server wrote a hook response. Neither proves the model acted on it. A failed write can leave partial input. Treat activity exports and archives as private. Clearing output logs also clears captured input.
 
 In Agent Details → **Activity**, scroll up for older entries or expand a message or tool result to read its contents. If an expanded entry changes, **Update details** loads the new revision. The activity command in **Configuration** selects the displayed server and project, so you can run it from any directory. Claude’s journal also captures the partial-event stream used for live accounting. Compressed frames retain stdout, including events omitted from the timeline.

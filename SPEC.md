@@ -172,6 +172,8 @@ Pausing stops the agent and its owned tools. A confirmed native conversation is 
 
 **Close one agent** uses the same cleanup and lock reservation. Its state becomes closed immediately; it can be reopened after cleanup finishes, and messages remain pending until then.
 
+**Continue from Agent Details.** The owner can reopen a closed agent, resume a paused agent or retry a crashed agent directly from its details, including from a thread when the sender is outside the loaded agent list. A restart pause explains why an explicit resume is needed. The action uses the displayed agent's project and ID and shares the roster's confirmation and pending request guard. It is unavailable during cleanup, a project startup hold or a failed detail refresh. Continuing preserves the current conversation and its draft.
+
 Agent summaries and details expose `paused_by` for the current manual pause. The pause or **Keep paused** operation commits its actor with the state change. Older pauses have no recorded actor and display **Paused manually**. The Manual filter includes both owner and delegated pauses.
 
 **Keep paused.** The owner can convert an individual limit pause into a manual pause, including during worker cleanup. The original pause time, prior state, quota evidence and queued work are retained. The conversion and its activity/history record commit together. The agent stays eligible for explicit Resume and Resume all. A resume already waiting for cleanup skips the newer hold, or reports a conflict for a single-agent request.

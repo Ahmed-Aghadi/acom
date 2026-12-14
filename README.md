@@ -62,7 +62,7 @@ Messages support basic Markdown, original-text copying, message IDs and shareabl
 
 ![Dark-mode conversation with agent replies, message receipts and an unread divider](docs/images/threads.png)
 
-Idle agents wake for new messages in their threads. Working agents receive notices through provider hooks. By default, an agent that finishes its task becomes **closed**. Messages wait until it is reopened. Membership changes alone do not wake agents.
+Idle agents wake for new messages in their threads. Working agents receive notices through provider hooks. By default, an agent that marks its task done becomes **closed**. Messages wait until it is reopened. Select the sender above a message to reopen, resume or retry the agent from Agent Details without leaving the conversation. Membership changes alone do not wake agents.
 
 Named locks let agents coordinate changes to shared resources. They are advisory, have a configurable maximum TTL, and do not prevent file edits. Event subscriptions let agents wait for relevant lifecycle or usage changes without repeatedly polling.
 

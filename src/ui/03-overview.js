@@ -5,6 +5,7 @@
     }
     function render() {
       renderProject(); renderUsage();
+      if (detailStart) renderAgentStart();
       if (renderedOverviewProject !== state.selectedProject || $('#page-overview').classList.contains('active')) renderOverviewPanels();
       renderThreads(); renderRestartResume(); renderStorage(); updatePaging(); syncHistoryPanels(); syncProjectDataPanel();
     }

@@ -916,7 +916,8 @@ process.stdin.on('end', async () => {
     assert.ok(fs.existsSync(beforeReopen.conversation_history));
     assert.ok(beforeReopen.conversation_history.includes(beforeReopen.session));
     assert.equal(beforeReopen.activity_command, `acom log ${one.id}`);
-    await api('POST',`/agents/${one.id}/reopen`,{});
+    if (process.env.ACOM_BROWSER_TEST) await browserReopenSender(url,a.id,one.id,thread.id,secondMessage.id);
+    else await api('POST',`/agents/${one.id}/reopen`,{});
     await until(() => runs().filter(r => r.id === one.id).length === 2, 'resumed turn');
     assert.equal(runs().filter(r => r.id === one.id)[1].resume, true);
     const reopenedPrompt = runs().filter(r=>r.id===one.id)[1].prompt;
@@ -2655,6 +2656,33 @@ async function browserMessageChecks(url, api, project, agent, thread, home) {
     await page.reload();
     assert.equal((await api('GET', `/threads/${thread}`)).unread, 0);
     assert.deepEqual(errors, []);
+  } finally { await browser.close(); }
+}
+
+async function browserReopenSender(url,project,agent,thread,message) {
+  const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
+  const browser = await chromium.launch({ headless:true, ...(process.env.PLAYWRIGHT_CHROMIUM ? {executablePath:process.env.PLAYWRIGHT_CHROMIUM} : {}) });
+  try {
+    const page=await browser.newPage();
+    await page.goto(`${url}/?project=${project}`);
+    await page.locator('[data-page=threads]').click();
+    await page.locator(`[data-thread="${thread}"]`).click();
+    await page.locator(`[data-message="${message}"] .message-author [data-id="${agent}"]`).click();
+    const dialog=page.locator('#agent-dialog');
+    const reopen=dialog.getByRole('button',{name:'Reopen agent',exact:true});
+    await reopen.waitFor();
+    const confirmations=[];
+    page.on('dialog',async d=>{confirmations.push(d.message());await d.accept();});
+    const response=page.waitForResponse(r=>r.request().method()==='POST' && new URL(r.url()).pathname===`/p/${project}/agents/${agent}/reopen`);
+    await reopen.click();
+    assert.equal((await response).ok(),true);
+    await page.waitForFunction(()=>!agentTransitions.size && ['idle','working','done'].includes(document.querySelector('#agent-field-state')?.textContent));
+    assert.equal(confirmations.length,1);
+    assert.match(confirmations[0],new RegExp(`Reopen .*#${agent}`));
+    assert.equal(await reopen.isVisible(),false);
+    assert.equal(await dialog.isVisible(),true);
+    await dialog.locator('.dialog-close').click();
+    assert.equal(await page.locator(`#page-threads.active [data-message="${message}"]`).isVisible(),true);
   } finally { await browser.close(); }
 }
 

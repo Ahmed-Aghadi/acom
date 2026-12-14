@@ -121,9 +121,12 @@
 
     async function agentTransition(action, id) {
       const project=state.selectedProject,key=localKey(id,project);
-      const agent = findAgent(id), kind = action.dataset.action;
-      if (agentTransitions.has(key) || (agent?.stopping && kind !== 'keep-paused')) return;
-      const retry = agent?.state === 'crashed' || agent?.model_unavailable;
+      const fromDetails = action.closest('#agent-start');
+      const agent = fromDetails ? detailStart : findAgent(id), kind = action.dataset.action;
+      if (action.disabled || agentTransitions.has(key) || (agent?.stopping && kind !== 'keep-paused')) return;
+      if (fromDetails && (!$('#agent-dialog').open || id !== selectedAgent || agent?.id !== id || agent.project !== project)) return;
+      if (state.startupHold?.project_held && (kind === 'reopen' || kind === 'resume')) return;
+      const retry = fromDetails ? agent.action === 'retry' : agent && agentStartAction(agent) === 'retry';
       const label = agent?.name ? `agent “${agent.name.length > 100 ? agent.name.slice(0,100) + '…' : agent.name}” (#${id})` : `agent #${id}`;
       const prompts = {
         'keep-paused': `Keep ${label} paused after usage recovers? Queued work will wait for an explicit resume.`,
@@ -133,11 +136,21 @@
         resume: `${retry ? 'Retry' : 'Resume'} ${label}${retry ? ' with the same model' : ''}? This may start work and consume provider quota.`,
       };
       if (!confirmAgentAction(prompts[kind])) return;
-      agentTransitions.add(key); action.disabled = true; renderAgents();
+      agentTransitions.add(key); action.disabled = true; renderAgents(); renderAgentStart();
       try {
         const result = await mutate(`/agents/${id}/${kind}`,{},project);
         if (!result.result_truncated && result.warnings?.length) toast(result.warnings.join('\n'));
-      } finally { agentTransitions.delete(key); action.disabled = kind!=='keep-paused'&&project===state.selectedProject&&!!findAgent(id)?.stopping; renderAgents(); }
+      } catch (error) {
+        if (fromDetails && id === selectedAgent && project === state.selectedProject) await refreshAgentDetails();
+        throw error;
+      } finally {
+        agentTransitions.delete(key);
+        if (!fromDetails && project === state.selectedProject) {
+          const held = state.startupHold?.project_held && (kind === 'resume' || kind === 'reopen');
+          action.disabled = !!held || (kind !== 'keep-paused' && !!findAgent(id)?.stopping);
+        }
+        renderAgents(); renderAgentStart();
+      }
     }
 
     document.addEventListener('click', async event => {
