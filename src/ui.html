@@ -221,7 +221,39 @@
     </section>
     <section class="page" id="page-issues" aria-label="Operational issues"></section>
     <section class="page" id="page-storage" aria-labelledby="storage-page-title">
-      <div class="page-heading"><div><h1 id="storage-page-title">Storage &amp; archives</h1><p class="page-description">Measure disk usage, manage captured files and move project snapshots.</p></div></div>
+      <div class="page-heading"><div><h1 id="storage-page-title">Storage &amp; archives</h1><p class="page-description">Find what uses space, review cleanup options and move project snapshots.</p></div></div>
+      <section class="panel preference-panel" id="space-panel" aria-labelledby="space-title" aria-busy="false">
+        <div class="panel-head"><h2 id="space-title">Storage details</h2><span class="panel-caption">Largest first</span></div>
+        <div class="preference-body">
+          <div class="space-bar">
+            <div id="space-views" role="group" aria-label="Group storage by">
+              <button type="button" data-space-view="projects" aria-pressed="true">Projects</button>
+              <button type="button" data-space-view="agents" aria-pressed="false">Agents</button>
+              <button type="button" data-space-view="core" aria-pressed="false">Core data</button>
+              <button type="button" data-space-view="cleanup" aria-pressed="false">Cleanup</button>
+            </div>
+            <button type="button" id="space-scan" class="small primary">Scan projects</button>
+          </div>
+          <div id="space-filters" hidden>
+            <label>Scope<select id="space-scope"></select></label>
+            <label hidden>Show<select id="space-category"><option value="">All candidates</option><option value="logs">Agent logs</option><option value="trash">Trash batches</option><option value="compact">Unused database pages</option></select></label>
+            <label hidden>Last modified<select id="space-age"><option value="">Any time</option><option value="7">7+ days ago</option><option value="30">30+ days ago</option><option value="90">90+ days ago</option></select></label>
+          </div>
+          <p id="space-description"></p>
+          <p id="space-status" role="status" aria-live="polite" tabindex="-1"></p>
+          <div id="space-report" hidden></div>
+          <div id="space-pages" hidden>
+            <button type="button" class="small" id="space-previous">Previous</button>
+            <span id="space-range"></span>
+            <button type="button" class="small" id="space-next">Next</button>
+          </div>
+          <details id="space-help" hidden>
+            <summary>Other ways to save space</summary>
+            <p>In Usage history, open Manage stored history to keep fewer chart samples. Core accounting stays intact.</p>
+            <p>In Agent Details, open Session backups &amp; versions to compare revisions before pruning old ones. A previous revision can be the only copy of changed text.</p>
+          </details>
+        </div>
+      </section>
       <section class="panel preference-panel" id="storage-panel" aria-labelledby="storage-title" aria-busy="false">
         <div class="panel-head"><h2 id="storage-title">Disk usage</h2><button type="button" class="primary small" id="storage-calculate">Calculate disk usage</button></div>
         <div class="preference-body">
@@ -282,6 +314,19 @@
     <button type="button" id="mobile-more" aria-controls="workspace-sidebar" aria-expanded="false"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg><span>More</span></button>
   </nav>
 
+  <dialog id="space-review" aria-labelledby="space-review-title">
+    <div class="space-review-body">
+      <h2 id="space-review-title">Review cleanup</h2>
+      <div id="space-review-target"></div>
+      <div id="space-impact"></div>
+      <p id="space-review-status" role="status"></p>
+      <label id="space-ack" class="inline-check" hidden><input type="checkbox"> I understand this permanently deletes the entire batch.</label>
+      <div class="dialog-actions">
+        <button type="button" id="space-cancel" data-close="space-review">Cancel</button>
+        <button type="button" id="space-apply" disabled>Confirm cleanup</button>
+      </div>
+    </div>
+  </dialog>
   <dialog id="global-lock-dialog" aria-labelledby="global-lock-title"><form id="global-lock-form">
     <h2 id="global-lock-title">Create a cross-project lock</h2>
     <div id="lock-definition" class="form-grid">

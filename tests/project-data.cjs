@@ -235,6 +235,17 @@ test('changing cleanup category or permanence requires a new preview',async()=>f
   assert.equal(await page.evaluate(()=>calls.every(call=>call.body.confirm===false)),true);
 }));
 
+test('a blocked preview explains protected evidence and cannot submit cleanup',async()=>fixture(async page=>{
+  await open(page);
+  await page.evaluate(project=>{response=(_,body)=>({preview:true,project,category:body.category,files:2,bytes:4096,blocked:'Keep the evidence for review.'});},A);
+  await page.getByRole('button',{name:'Preview cleanup',exact:true}).click();await settled(page,'Cleanup preview ready');
+  assert.equal(await page.getByText('Keep the evidence for review.',{exact:true}).isVisible(),true);
+  const move=page.getByRole('button',{name:'Move captured files to trash',exact:true});
+  assert.equal(await move.isDisabled(),true);
+  await move.dispatchEvent('click');
+  assert.equal(await page.evaluate(()=>calls.length),1);
+}));
+
 test('an empty cleanup preview leaves only preview available for the selected category',async()=>fixture(async page=>{
   await open(page);
   await page.evaluate(project=>{response=(_,body)=>({preview:true,project,category:body.category,files:0,bytes:0});},A);

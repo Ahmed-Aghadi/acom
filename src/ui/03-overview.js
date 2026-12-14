@@ -15,7 +15,7 @@
       const project=state.selectedProject,projectInfo=state.projects.find(item=>item.id===project)||null;
       const context={request:api,project,projectInfo,setText,beforeExport:flushProjectDrafts,readReceipt:(path,current)=>record(path,undefined,current),
         current:()=>project===state.selectedProject&&$('#page-storage').classList.contains('active'),
-        onChanged:()=>refresh()};
+        onChanged:()=>{storageView.invalidate();return refresh();}};
       if(!projectDataPanel)projectDataPanel=window.acomProjectData.mount($('#project-data-host'),context);
       else projectDataPanel.updateContext(context);
     }

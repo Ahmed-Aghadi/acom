@@ -16,6 +16,7 @@ require('./ui/permissions.cjs');
 require('./ui/projects.cjs');
 require('./ui/search.cjs');
 require('./ui/settings.cjs');
+require('./ui/storage-details.cjs');
 require('./ui/thread-history.cjs');
 require('./ui/threads.cjs');
 require('./ui/usage.cjs');

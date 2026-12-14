@@ -1,4 +1,4 @@
-    // Both endpoints share the server's scan lock. Polling only reuses snapshots.
+    // All storage scans share a nonblocking lock. Polling only reuses snapshots.
     const storageView = (() => {
       const disk = {path:'/storage', validate:validateDisk, reports:new Map(), errors:new Map()};
       const retention = {path:'/storage/retention', validate:validateRetention, reports:new Map(), errors:new Map()};
@@ -10,7 +10,29 @@
         return `${(value / 1024 ** unit).toLocaleString(undefined, {maximumFractionDigits:unit ? 2 : 0})} ${['B','KiB','MiB','GiB','TiB','PiB'][unit]}`;
       }
 
+      const details = createStorageDetails({
+        count, sizeOf, invalidate,
+        async run(work) {
+          if (pending) return;
+          pending = {view:details, revision};
+          render();
+          try { await work(); }
+          finally { pending = null; render(); }
+        }
+      });
+      function invalidate() {
+        revision++;
+        for (const view of [disk,retention]) {
+          view.errors.clear();
+          view.reports.clear();
+        }
+        displayed = null;
+        clearContent($('#retention-report'));
+        details.clear();
+        render();
+      }
       function select(project) {
+        details.select(project);
         scope = project;
         revision++;
         all.checked = project == null;
@@ -20,6 +42,7 @@
       }
       function render() {
         if (scope !== state.selectedProject) select(state.selectedProject);
+        details.render(!!pending, pending?.view === details);
         renderDisk(scope);
         renderRetention(scope == null || all.checked ? null : scope);
       }
@@ -211,5 +234,5 @@
         }
         displayed = report;
       }
-      return {select, render};
+      return {select, render, invalidate};
     })();

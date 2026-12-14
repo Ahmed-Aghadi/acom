@@ -78,13 +78,14 @@
       exportBox.disabled=cleanupBox.disabled=busy||!selected;importBox.disabled=busy;
       exportButton.disabled=!selected||busy;
       if (!item.preview) text(cleanupPreview,'Preview the selected category before removing anything.');
+      else if (item.preview.blocked) text(cleanupPreview,item.preview.blocked);
       else if (!item.preview.files) text(cleanupPreview,'No captured files in this category.');
       else {
         const {files,bytes:allocated}=item.preview;
         const next=item.permanent?'You’ll be asked to confirm permanent deletion. Earlier trash batches are unaffected.':'You’ll be asked to confirm. Files stay on disk. The result shows the trash folder for manual recovery or deletion.';
         text(cleanupPreview,`${files.toLocaleString()} ${files===1?'file':'files'} · ${bytes(allocated)}. ${next}`);
       }
-      text(cleanupButton,item.permanent?'Permanently delete captured files':'Move captured files to trash');cleanupButton.disabled=busy||!selected||!item.preview?.files;
+      text(cleanupButton,item.permanent?'Permanently delete captured files':'Move captured files to trash');cleanupButton.disabled=busy||!selected||!item.preview?.files||!!item.preview?.blocked;
       const review=item.review;
       text(inspection,review?`Project ${review.project} · ${review.files.toLocaleString()} archived files · ${review.configuration.kind==='default'?'built-in Default':review.configuration.name||'Custom settings'}${review.already_exists?' · Already exists here; cannot import.':''}${review.default_changed?' · Built-in Default differs.':''}${warnings(review)?' · '+warnings(review):''}`:'No archive inspected for these paths.');
       settingsDetails.hidden=!review;
@@ -126,7 +127,7 @@
       item.preview=result;message(item,'Cleanup preview ready. No files were removed.');
     });}
     function applyCleanup(){return run('Removing captured files…',async(item,captured)=>{
-      if(!uuid(captured.project)||!item.preview)throw new Error('Preview this project’s selected category first.');
+      if(!uuid(captured.project)||!item.preview||item.preview.blocked)throw new Error('Preview this project’s selected category first.');
       if(!window.confirm(`${item.permanent?'Permanently delete':'Move to trash'} ${item.preview.files.toLocaleString()} captured ${item.category} files for project ${captured.project}?\n${item.permanent?'This cannot be undone.':'Files remain recoverable in acom trash and still use disk space.'}\nCounts may have changed since the preview.`))return message(item,'Cleanup canceled.');
       if(!active(captured.version,captured.project))return;
       item.preview=null;
