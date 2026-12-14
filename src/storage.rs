@@ -358,6 +358,7 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::LaunchReq;
     use std::os::unix::fs::{PermissionsExt, symlink};
     use std::sync::mpsc;
     const PROJECT: &str = "00000000-0000-4000-8000-000000000001";
@@ -623,5 +624,124 @@ mod tests {
                 .is_file()
         );
         assert_eq!(fs::read_dir(logs).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn failed_move_preserves_original_captured_files() {
+        let f = Fixture::new();
+        let project = f.0.join("project");
+        fs::create_dir(&project).unwrap();
+        let workspace = Workspace::open(f.0.join("home"), "http://localhost:1".into()).unwrap();
+        let id = workspace.add(project.to_str().unwrap(), "user").unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let logs = workspace.lookup(&id).unwrap().home.join("logs");
+        let captured = logs.join("1.err");
+        fs::write(&captured, b"original synthetic capture").unwrap();
+        let trash = workspace.home.join("trash");
+        fs::remove_dir(&trash).unwrap();
+
+        assert!(
+            workspace
+                .clean_logs(&id, "logs", true, false, "user")
+                .is_err()
+        );
+        assert_eq!(fs::read(&captured).unwrap(), b"original synthetic capture");
+        assert!(logs.is_dir());
+        assert!(!trash.exists());
+    }
+
+    #[test]
+    fn restart_retains_detached_capture_in_trash() {
+        let f = Fixture::new();
+        let project = f.0.join("project");
+        fs::create_dir(&project).unwrap();
+        let home = f.0.join("home");
+        let workspace = Workspace::open(home.clone(), "http://localhost:1".into()).unwrap();
+        let id = workspace.add(project.to_str().unwrap(), "user").unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let logs = workspace.lookup(&id).unwrap().home.join("logs");
+        fs::write(logs.join("1.err"), b"detached synthetic capture").unwrap();
+        let result = workspace
+            .clean_logs(&id, "logs", true, false, "user")
+            .unwrap();
+        let trash = PathBuf::from(result["recoverable_at"].as_str().unwrap());
+        assert!(trash.join("1.err").is_file());
+        drop(workspace);
+
+        let restarted = Workspace::open(home, "http://localhost:1".into()).unwrap();
+        assert!(restarted.lookup(&id).is_ok());
+        assert_eq!(fs::read_dir(logs).unwrap().count(), 0);
+        assert_eq!(
+            fs::read(trash.join("1.err")).unwrap(),
+            b"detached synthetic capture"
+        );
+    }
+
+    #[test]
+    fn failed_synthetic_launch_completes_while_old_trash_deletion_waits() {
+        let f = Fixture::new();
+        let project = f.0.join("project");
+        fs::create_dir(&project).unwrap();
+        let workspace = Workspace::open(f.0.join("home"), "http://localhost:1".into()).unwrap();
+        let id = workspace.add(project.to_str().unwrap(), "user").unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let engine = workspace.lookup(&id).unwrap();
+        assert!(!engine.exe.parent().unwrap().join("codex").exists());
+        let logs = engine.home.join("logs");
+        fs::write(logs.join("1.err"), b"old synthetic capture").unwrap();
+        let (started_tx, started_rx) = mpsc::channel();
+        let (finish_tx, finish_rx) = mpsc::channel();
+        let worker = std::thread::spawn({
+            let workspace = workspace.clone();
+            let id = id.clone();
+            let engine = engine.clone();
+            move || {
+                workspace.clean_logs_with_delete(&id, "logs", true, true, "user", |trash| {
+                    assert!(engine.st.try_lock().is_ok());
+                    started_tx.send(()).unwrap();
+                    finish_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+                    fs::remove_dir_all(trash)
+                })
+            }
+        });
+        started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let error = engine
+            .launch(
+                0,
+                None,
+                Some(1),
+                LaunchReq {
+                    task: "synthetic launch during cleanup".into(),
+                    harness: Some("codex".into()),
+                    model: Some("gpt-6-sol".into()),
+                    effort: Some("medium".into()),
+                    name: None,
+                    group: None,
+                    force: false,
+                    done: false,
+                    ack_crashes: false,
+                },
+            )
+            .unwrap_err();
+        assert!(error.1.contains("can't start codex"), "{}", error.1);
+        let crashed: i64 = engine
+            .lock()
+            .db
+            .query_row(
+                "SELECT count(*) FROM agents WHERE state='crashed'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(crashed, 1);
+        finish_tx.send(()).unwrap();
+        assert_eq!(worker.join().unwrap().unwrap()["deleted"], true);
+        assert!(logs.join("1.err").is_file());
     }
 }
