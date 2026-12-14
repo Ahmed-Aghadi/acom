@@ -136,7 +136,9 @@
         resume: `${retry ? 'Retry' : 'Resume'} ${label}${retry ? ' with the same model' : ''}? This may start work and consume provider quota.`,
       };
       if (!confirmAgentAction(prompts[kind])) return;
-      agentTransitions.add(key); action.disabled = true; renderAgents(); renderAgentStart();
+      agentTransitions.add(key);
+      if (!fromDetails) action.disabled = true;
+      renderAgents(); renderAgentStart();
       try {
         const result = await mutate(`/agents/${id}/${kind}`,{},project);
         if (!result.result_truncated && result.warnings?.length) toast(result.warnings.join('\n'));

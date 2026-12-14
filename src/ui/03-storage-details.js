@@ -1,6 +1,7 @@
     function createStorageDetails({count, sizeOf, run, invalidate}) {
       const panel = $('#space-panel'), output = $('#space-report'), scope = $('#space-scope');
       const category = $('#space-category'), age = $('#space-age'), status = $('#space-status');
+      const scanButton = $('#space-scan'), previous = $('#space-previous'), nextPage = $('#space-next');
       const dialog = $('#space-review'), apply = $('#space-apply'), ack = $('#space-ack input');
       const labels = {projects:'projects', agents:'agents', core:'core data', cleanup:'cleanup options'};
       const descriptions = {
@@ -15,7 +16,7 @@
       const pageSize = 10;
       const uuid = id => typeof id === 'string' && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(id);
       let view = 'projects', project = state.selectedProject, pinned = null, generation = 0;
-      let report = null, error = '', receipt = '', loading = '', review = null;
+      let report = null, error = '', receipt = '', loading = '', review = null, locked = false;
       const shortId = id => id.slice(0,4)+'…'+id.slice(-4);
       const key = row => row.project_name || state.projects.find(p => p.id === row.project)?.name || row.project || 'Installation';
       const filters = () => ({
@@ -52,24 +53,31 @@
       }
       function render(busy, active) {
         controls();
-        panel.setAttribute('aria-busy',String(active));
-        for (const button of panel.querySelectorAll('button,select')) button.disabled = busy;
+        locked = busy;
+        output.setAttribute('aria-busy',String(active && (loading === 'scan' || loading === 'page')));
+        // Keep the initiating button focusable while asynchronous work locks the controls.
+        for (const button of panel.querySelectorAll('button')) {
+          if (busy === button.hasAttribute('aria-disabled')) continue;
+          if (busy) button.setAttribute('aria-disabled','true');
+          else button.removeAttribute('aria-disabled');
+        }
+        for (const select of panel.querySelectorAll('select')) select.disabled = busy;
         for (const button of panel.querySelectorAll('[data-space-view]')) {
           button.setAttribute('aria-pressed', String(view === button.dataset.spaceView));
         }
         const days = filters().older_than_days;
         setText($('#space-description'),descriptions[view] + (days ? ' Age uses the newest modification. Unknown ages and free pages are excluded.' : ''));
-        setText($('#space-scan'),active && loading === 'scan' ? 'Scanning…' : report ? 'Scan again' : `Scan ${labels[view]}`);
+        setText(scanButton,active && loading === 'scan' ? 'Scanning…' : report ? 'Scan again' : `Scan ${labels[view]}`);
         const summary = report && `${report.complete?'':'Partial scan · Some items or sizes may be missing · '}${fmt(report.total)} ${report.total===1?'result':'results'} · ${when(report.as_of)}${report.limited?' · Scan limit reached':''}${report.skipped?' · '+fmt(report.skipped)+' skipped':''}`;
         const message = active && loading ? ({scan:'Scanning storage…', page:'Loading page…', preview:'Checking selection…', confirm:'Applying cleanup…'})[loading]
           : error ? error + (report?' Previous result retained.':'') : receipt || summary || '';
         setText(status,message);
         status.classList.toggle('inline-error',!!error && !active);
-        status.hidden = !message;
-        $('#space-pages').hidden = !report || report.total <= pageSize;
-        $('#space-previous').disabled = busy || !report?.offset;
-        $('#space-next').disabled = busy || !report?.has_more;
-        setText($('#space-range'),report ? `${fmt(report.offset+1)}–${fmt(report.offset+report.items.length)} of ${fmt(report.total)}` : '');
+        const paged = report && report.total > pageSize;
+        $('#space-pages').hidden = !paged;
+        previous.disabled = !report?.offset;
+        nextPage.disabled = !report?.has_more;
+        setText($('#space-range'),paged ? `${fmt(report.offset+1)}–${fmt(report.offset+report.items.length)} of ${fmt(report.total)}` : '');
         apply.disabled = busy || !review || review.action === 'trash' && !ack.checked;
       }
 
@@ -131,7 +139,9 @@
       }
       function entry(row, index) {
         let detail = '', actions = '';
-        const link = (action,label) => `<button type="button" class="small" data-space-link="${action}" data-row="${index}">${label}</button>`;
+        const target = `${subject(row)} · ${identity(row)}`;
+        const link = (action,label) => `<button type="button" class="small" data-space-link="${action}" data-row="${index}"
+          aria-label="${esc(label + ' for ' + target)}"${action === 'review' ? ' aria-haspopup="dialog"' : ''}>${label}</button>`;
         if (row.kind === 'project') {
           detail = distribution([['Core',row.core_bytes,'accent'],['Logs',row.logs_bytes,'info'],['Sessions',row.native_bytes,'warn'],
             ['Metrics',row.metrics_bytes,'success'],['Other',row.other_bytes,'muted']],row.bytes);
@@ -156,10 +166,12 @@
           <strong class="space-size" title="${fmt(row.bytes)} bytes">${sizeOf(row.bytes)}</strong>
           ${actions?`<div class="space-actions">${actions}</div>`:''}</li>`;
       }
-      async function scan(offset) {
+      async function scan(offset, focusOrigin) {
+        if (locked) return;
         const params = {...filters(),limit:pageSize};
         if (offset != null) Object.assign(params,{offset,version:report.version});
         const before = generation;
+        let focusResult = false;
         loading = offset == null ? 'scan':'page';
         error = receipt = '';
         await run(async () => {
@@ -168,17 +180,20 @@
             if (before !== generation) return;
             validate(data,params);
             report = data;
+            const focused = document.activeElement;
+            focusResult = focused === focusOrigin || (focused !== output && output.contains(focused));
             // Buttons use the index in this exact page. Replace both together,
             // even when text was selected in an earlier snapshot.
             clearContent(output);
-            setHTML(output,data.items.length ? `<ol start="${data.offset+1}">${data.items.map(entry).join('')}</ol>` :
+            setHTML(output,data.items.length ? `<ol role="list" start="${data.offset+1}">${data.items.map(entry).join('')}</ol>` :
               `<p>${data.complete?'No matching items.':'No matching items found in the part scanned.'}</p>`);
             output.hidden = false;
           } catch (err) {
             if (before === generation) error = `Could not load storage details. ${err.message}`;
           } finally { loading = ''; }
         });
-        if (before === generation && offset != null) status.focus();
+        if (before === generation && focusResult
+            && (document.activeElement === focusOrigin || document.activeElement === document.body)) output.focus();
       }
 
       const post = body => api('/storage/manage',{global:true,method:'POST',body:JSON.stringify(body)});
@@ -205,10 +220,10 @@
         const files = data.largest_files;
         const sample = Array.isArray(files) && files.length ? `<details class="space-sample">
           <summary>${files.length===data.files?'Files in this batch':'Largest '+fmt(files.length)+' files'}</summary>
-          <ul>${files.map(file=>`<li><code>${esc(file.name)}</code><strong>${sizeOf(file.bytes)}</strong></li>`).join('')}</ul></details>` : '';
+          <ul role="list">${files.map(file=>`<li><code>${esc(file.name)}</code><strong>${sizeOf(file.bytes)}</strong></li>`).join('')}</ul></details>` : '';
         return `<div class="space-facts"><div>${data.action==='compact'?'Unused pages':fmt(data.files)+(data.files===1?' file':' files')}
           <strong>${sizeOf(data.bytes)}</strong></div><div>Estimated release <strong>${sizeOf(data.estimated_bytes)}</strong></div>${temp}</div>
-          <p>${esc(copy[0])}</p><p>${esc(copy[1])}</p>${sample}`;
+          <p id="space-impact-summary">${esc(copy[0])}</p><p>${esc(copy[1])}</p>${sample}`;
       }
       async function preview(row) {
         const action = row.kind==='agent' ? 'logs':row.kind;
@@ -218,6 +233,7 @@
         if (action==='trash') Object.assign(body,{batch:row.batch,category:row.category});
         const target = $('#space-review-target'), note = $('#space-review-status'), content = $('#space-impact');
         for (const node of [target,note,content]) clearContent(node);
+        content.hidden = true;
         setHTML(target,`<strong>${esc(subject(row))}</strong><span>${esc(identity(row,true))}</span>`);
         setText(note,'Checking the current selection…');
         note.classList.remove('inline-error');
@@ -249,6 +265,7 @@
               throw new Error('The selection changed since this scan. Scan again before continuing.');
             }
             setHTML(content,impact(data));
+            content.hidden = false;
             setText(note,`Review expires in ${fmt(data.expires_in/60)} minutes.${data.warning?' '+data.warning:''}`);
             $('#space-ack').hidden = action!=='trash';
             review = {action,body,token:data.preview_token,session,before};
@@ -266,9 +283,12 @@
         if (!item || !dialog.open || apply.disabled || dialog._session!==item.session || generation!==item.before
             || (item.action==='trash' && !ack.checked)) return;
         review = null;
-        apply.disabled = true;
         loading = 'confirm';
-        setText($('#space-review-status'),'Applying this selection. Closing this review will not cancel the operation.');
+        const note = $('#space-review-status');
+        setText(note,'Applying this selection. Closing this review will not cancel the operation.');
+        if (document.activeElement === apply) note.focus({preventScroll:true});
+        apply.disabled = true;
+        let focusScan = false;
         await run(async () => {
           let message, failed = false;
           try {
@@ -287,6 +307,7 @@
             message = err.message;
           } finally { loading = ''; }
           const same = generation===item.before;
+          focusScan = same && ((dialog.open && dialog._session===item.session) || output.contains(document.activeElement));
           invalidate();
           if (same) {
             if (failed) error = message;
@@ -294,7 +315,7 @@
           }
           if (!same || !$('#page-storage').classList.contains('active')) toast(message,failed);
         });
-        if (!status.hidden) status.focus();
+        if (focusScan && $('#page-storage').classList.contains('active')) scanButton.focus();
       }
 
       function change(next) {
@@ -304,20 +325,21 @@
       }
       for (const button of panel.querySelectorAll('[data-space-view]')) {
         button.addEventListener('click',()=> {
-          if (button.dataset.spaceView!==view) change(button.dataset.spaceView);
+          if (!locked && button.dataset.spaceView!==view) change(button.dataset.spaceView);
         });
       }
       for (const node of [scope,category,age]) node.addEventListener('change',()=>{
+        if (locked) return;
         if (node===scope) project = scope.value || null;
         if (category.value==='compact') age.value = '';
         change(view);
       });
-      $('#space-scan').addEventListener('click',()=>scan());
-      $('#space-previous').addEventListener('click',()=>scan(report.offset-pageSize));
-      $('#space-next').addEventListener('click',()=>scan(report.next_offset));
+      scanButton.addEventListener('click',()=>scan());
+      previous.addEventListener('click',()=>{if (report?.offset) scan(report.offset-pageSize,previous);});
+      nextPage.addEventListener('click',()=>{if (report?.has_more) scan(report.next_offset,nextPage);});
       output.addEventListener('click',event=>{
         const button = event.target.closest('[data-space-link]');
-        if (!button || button.disabled) return;
+        if (!button || locked) return;
         const row = report?.items[Number(button.dataset.row)], next = button.dataset.spaceLink;
         if (!row) return;
         if (next==='review') return preview(row);
@@ -325,9 +347,10 @@
         pinned = row;
         category.value = next==='compact' ? 'compact':'';
         age.value = '';
+        if (output.contains(document.activeElement)) scanButton.focus({preventScroll:true});
         change(next==='compact'?'cleanup':next);
         $('#space-title').scrollIntoView({block:'nearest'});
-        scan().then(()=>{if(!status.hidden)status.focus();});
+        scan(undefined,scanButton);
       });
       ack.addEventListener('change',()=>{apply.disabled = !review || !ack.checked;});
       apply.addEventListener('click',confirm);

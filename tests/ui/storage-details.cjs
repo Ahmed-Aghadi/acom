@@ -55,7 +55,7 @@ const view = (page,name) => page.locator(`[data-space-view=${name}]`).click();
 const scan = async page => {
   await page.locator('#space-scan').click();
   await page.locator('#space-report:not([hidden])').waitFor();
-  await page.waitForFunction(()=>!document.querySelector('#space-scan').disabled);
+  await page.waitForFunction(()=>!document.querySelector('#space-scan').matches('[aria-disabled=true]'));
 };
 const review = async (page,i) => {
   await page.locator('[data-space-link=review]').nth(i).click();
@@ -111,6 +111,95 @@ test('storage explorer scans only on request, drills down, preserves selected te
   assert.deepEqual(writes,[]);
 }));
 
+test('Storage details keep keyboard focus and announce results with named row actions', async () => fixture(async page => {
+  const source = {...rows,projects:Array.from({length:11},(_,i)=>({
+    ...projects[0],project:projectId(i+1),project_name:i ? 'Project '+(i+1) : 'Orchard'
+  }))};
+  const {calls,writes} = await prepare(page,source);
+  const panel = page.getByRole('region',{name:'Storage details'});
+  const status = panel.getByRole('status');
+  const focused = locator => locator.evaluate(node=>document.activeElement===node);
+  const scanButton = panel.locator('#space-scan');
+  await panel.getByRole('button',{name:'Projects',exact:true}).focus();
+  for(let i=0;i<4;i++) await page.keyboard.press('Tab');
+  assert.equal(await focused(scanButton),true);
+
+  const started = Promise.withResolvers(), release = Promise.withResolvers();
+  const holdScan = async route=>{started.resolve();await release.promise;await route.fallback();};
+  await page.route('**/storage/details*',holdScan);
+  try {
+    await page.keyboard.press('Enter');
+    await started.promise;
+    assert.equal(await focused(scanButton),true);
+    assert.match(await status.ariaSnapshot(),/Scanning storage/);
+    assert.equal(await scanButton.isDisabled(),true);
+    await page.keyboard.press('Enter');
+    await page.evaluate(()=>refresh());
+    assert.equal(await focused(scanButton),true);
+  } finally {release.resolve();await page.unroute('**/storage/details*',holdScan);}
+  const results = panel.getByRole('region',{name:'Storage scan results'});
+  await results.waitFor();
+  assert.equal(calls.length,1);
+  assert.match(await status.ariaSnapshot(),/11 results/);
+  const firstPage = await results.ariaSnapshot();
+  assert.match(firstPage,/- list:/);
+  assert.match(firstPage,/button "Agents for Orchard/);
+  assert.match(firstPage,/button "Agents for Project 2/);
+
+  const next = panel.getByRole('button',{name:'Next',exact:true});
+  await next.focus();
+  await page.keyboard.press('Enter');
+  await results.getByRole('button',{name:/Agents for Project 11/}).waitFor();
+  assert.equal(await focused(results),true);
+  assert.equal(await results.locator('ol').getAttribute('start'),'11');
+  assert.match(await results.getAttribute('aria-describedby'),/space-range/);
+  assert.equal(await panel.locator('#space-range').textContent(),'11–11 of 11');
+  await page.keyboard.press('Tab');
+  const action = results.getByRole('button',{name:/Agents for Project 11/});
+  assert.equal(await focused(action),true);
+
+  const previous = panel.getByRole('button',{name:'Previous',exact:true});
+  const pageStarted = Promise.withResolvers(), releasePage = Promise.withResolvers();
+  const holdPage = async route=>{pageStarted.resolve();await releasePage.promise;await route.fallback();};
+  await page.route('**/storage/details*',holdPage);
+  try {
+    await previous.focus();
+    await page.keyboard.press('Enter');
+    await pageStarted.promise;
+    assert.equal(await focused(previous),true);
+    await scanButton.focus();
+    await page.evaluate(()=>refresh());
+  } finally {releasePage.resolve();await page.unroute('**/storage/details*',holdPage);}
+  const cleanup = results.getByRole('button',{name:/Cleanup for Orchard/});
+  await cleanup.waitFor();
+  assert.equal(await focused(scanButton),true,'the response respects focus moved during paging');
+  await cleanup.focus();
+  await page.keyboard.press('Enter');
+  const logs = results.getByRole('button',{name:/Review for Index worker/});
+  await logs.waitFor();
+  assert.equal(await focused(results),true);
+  assert.equal(await logs.getAttribute('aria-haspopup'),'dialog');
+  await logs.focus();
+  await page.keyboard.press('Enter');
+  const dialog = page.getByRole('dialog',{name:'Review cleanup'});
+  const reviewStatus = dialog.getByRole('status');
+  await reviewStatus.filter({hasText:'Review expires'}).waitFor();
+  assert.equal(await dialog.getAttribute('aria-describedby'),'space-review-target');
+  assert.match(await dialog.ariaSnapshot(),/Index worker #7/);
+  await page.keyboard.press('Escape');
+  await dialog.waitFor({state:'hidden'});
+  assert.equal(await focused(logs),true);
+
+  await page.keyboard.press('Enter');
+  const apply = dialog.getByRole('button',{name:'Move logs to trash'});
+  await reviewStatus.filter({hasText:'Review expires'}).waitFor();
+  await apply.focus();
+  await page.keyboard.press('Enter');
+  await status.filter({hasText:'Logs moved to trash'}).waitFor();
+  assert.equal(await focused(scanButton),true);
+  assert.equal(writes.filter(body=>body.confirm).length,1);
+}));
+
 test('storage confirmation locks the reviewed target, reports loss and invalidates every earlier scan',async()=>fixture(async(page,model)=>{
   model.projects[0].name = 'Orchard';
   const {writes} = await prepare(page);
@@ -119,7 +208,13 @@ test('storage confirmation locks the reviewed target, reports loss and invalidat
   const apply = page.locator('#space-apply');
   await review(page,0);
   assert.equal(await apply.isDisabled(),true);
-  assert.match(await page.locator('#space-impact').innerText(),/only remaining copy/);
+  const dialog=page.getByRole('dialog',{name:'Review cleanup'});
+  const impact=dialog.getByRole('region',{name:'Cleanup impact'});
+  const acknowledgement=dialog.getByRole('checkbox',{name:/permanently deletes the entire batch/});
+  assert.match(await impact.ariaSnapshot(),/only remaining copy/);
+  assert.equal(await acknowledgement.getAttribute('aria-describedby'),'space-impact-summary');
+  assert.equal(await apply.getAttribute('aria-describedby'),'space-review-target space-impact-summary');
+  assert.match(await dialog.locator('#space-review-target').innerText(),new RegExp(batch));
   await page.locator('.space-sample summary').click();
   assert.match(await page.locator('.space-sample').innerText(),/7\.db/);
   await capture(page,'#space-review','delete');
@@ -166,7 +261,7 @@ test('storage continuations reuse their version and stale results cannot cross p
       await page.waitForFunction(id=>state.selectedProject===id && refreshPending===0,id);
     }
   } finally {wait.resolve();}
-  await page.waitForFunction(()=>!document.querySelector('#space-scan').disabled);
+  await page.waitForFunction(()=>!document.querySelector('#space-scan').matches('[aria-disabled=true]'));
   assert.equal(await page.locator('#space-report').isHidden(),true);
 }));
 

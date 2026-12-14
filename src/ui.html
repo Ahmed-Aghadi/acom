@@ -222,7 +222,7 @@
     <section class="page" id="page-issues" aria-label="Operational issues"></section>
     <section class="page" id="page-storage" aria-labelledby="storage-page-title">
       <div class="page-heading"><div><h1 id="storage-page-title">Storage &amp; archives</h1><p class="page-description">Find what uses space, review cleanup options and move project snapshots.</p></div></div>
-      <section class="panel preference-panel" id="space-panel" aria-labelledby="space-title" aria-busy="false">
+      <section class="panel preference-panel" id="space-panel" aria-labelledby="space-title">
         <div class="panel-head"><h2 id="space-title">Storage details</h2><span class="panel-caption">Largest first</span></div>
         <div class="preference-body">
           <div class="space-bar">
@@ -240,9 +240,9 @@
             <label hidden>Last modified<select id="space-age"><option value="">Any time</option><option value="7">7+ days ago</option><option value="30">30+ days ago</option><option value="90">90+ days ago</option></select></label>
           </div>
           <p id="space-description"></p>
-          <p id="space-status" role="status" aria-live="polite" tabindex="-1"></p>
-          <div id="space-report" hidden></div>
-          <div id="space-pages" hidden>
+          <p id="space-status" role="status" aria-atomic="true"></p>
+          <div id="space-report" role="region" aria-label="Storage scan results" aria-describedby="space-range" tabindex="-1" hidden></div>
+          <div id="space-pages" role="group" aria-label="Storage result pages" hidden>
             <button type="button" class="small" id="space-previous">Previous</button>
             <span id="space-range"></span>
             <button type="button" class="small" id="space-next">Next</button>
@@ -314,16 +314,16 @@
     <button type="button" id="mobile-more" aria-controls="workspace-sidebar" aria-expanded="false"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg><span>More</span></button>
   </nav>
 
-  <dialog id="space-review" aria-labelledby="space-review-title">
+  <dialog id="space-review" aria-labelledby="space-review-title" aria-describedby="space-review-target">
     <div class="space-review-body">
       <h2 id="space-review-title">Review cleanup</h2>
       <div id="space-review-target"></div>
-      <div id="space-impact"></div>
-      <p id="space-review-status" role="status"></p>
-      <label id="space-ack" class="inline-check" hidden><input type="checkbox"> I understand this permanently deletes the entire batch.</label>
+      <div id="space-impact" role="region" aria-label="Cleanup impact" hidden></div>
+      <p id="space-review-status" role="status" aria-atomic="true" tabindex="-1"></p>
+      <label id="space-ack" class="inline-check" hidden><input type="checkbox" aria-describedby="space-impact-summary"> I understand this permanently deletes the entire batch.</label>
       <div class="dialog-actions">
         <button type="button" id="space-cancel" data-close="space-review">Cancel</button>
-        <button type="button" id="space-apply" disabled>Confirm cleanup</button>
+        <button type="button" id="space-apply" aria-describedby="space-review-target space-impact-summary" disabled>Confirm cleanup</button>
       </div>
     </div>
   </dialog>
@@ -464,11 +464,11 @@
   </dialog>
 
   <dialog id="agent-dialog" aria-labelledby="agent-title"><form method="dialog">
-    <h2 id="agent-title">Agent</h2><div class="agent-summary-line"><p id="agent-identity" class="meta"></p><p class="meta" id="agent-detail-status" role="status"></p></div>
+    <h2 id="agent-title">Agent</h2><div class="agent-summary-line"><p id="agent-identity" class="meta" role="status" aria-atomic="true"></p><p class="meta" id="agent-detail-status" role="status" aria-label="Agent updates"></p></div>
     <div id="agent-tabs" aria-label="Agent sections"></div>
     <div id="agent-details" class="agent-sections">
-      <section id="agent-section-overview"><div class="actions"><h3>Overview</h3><button type="button" class="small" id="view-agent-launches" hidden></button></div>
-        <div id="agent-start" hidden><p id="agent-start-note"></p><button type="button" class="primary" aria-describedby="agent-start-note" disabled></button></div>
+      <section id="agent-section-overview"><div class="actions"><h3 id="agent-overview-title" tabindex="-1">Overview</h3><button type="button" class="small" id="view-agent-launches" hidden></button></div>
+        <div id="agent-start" hidden><p id="agent-start-note" role="status" aria-atomic="true"></p><button type="button" class="primary" aria-describedby="agent-start-note" disabled></button></div>
         <div class="agent-overview-main"><div class="agent-overview-card agent-task-card"><h4 aria-hidden="true">Task</h4><dl class="details" id="agent-overview-task" data-agent-fields="overview-task"></dl><p class="meta" id="agent-task-empty" hidden>No task recorded for this agent.</p></div><div class="agent-overview-card agent-attention-card"><h4>Status &amp; attention</h4><dl class="details" id="agent-overview-attention" data-agent-fields="overview-attention"></dl></div></div>
         <div class="agent-investigate" role="group" aria-label="Investigate agent"><button type="button" class="small" id="agent-jump-activity">Recent activity</button><button type="button" class="small" id="agent-jump-backups">Session backups &amp; versions</button><button type="button" class="small" id="agent-jump-issues">Review issues</button></div>
         <div class="coordination-warning" id="agent-coordination-warning" hidden></div><div class="agent-overview-meta"><div class="agent-overview-card agent-time-card"><h4>Time</h4><dl class="details" id="agent-overview-time" data-agent-fields="overview-time"></dl></div><div class="agent-overview-card"><h4>Identity &amp; handoff</h4><dl class="details" id="agent-overview-identity" data-agent-fields="overview-identity"></dl></div></div></section>

@@ -11,19 +11,31 @@
     }
     function renderAgentStart() {
       const panel = $('#agent-start'), button = $('button',panel), agent = detailStart;
-      panel.hidden = !agent || agent.id !== selectedAgent || agent.project !== state.selectedProject || !$('#agent-dialog').open;
-      if (panel.hidden) {
+      const unavailable = !agent || agent.id !== selectedAgent || agent.project !== state.selectedProject || !$('#agent-dialog').open;
+      const pending = !unavailable && agentTransitions.has(localKey(agent.id));
+      const held = state.startupHold?.project_held;
+      const blocked = !!(agent?.stopping || held);
+      if (document.activeElement === button && (unavailable || (blocked && !pending))) {
+        $('#agent-overview-title').focus({preventScroll:true});
+      }
+      if (unavailable) {
+        panel.hidden = true;
+        button.removeAttribute('aria-disabled');
         button.disabled = true;
         delete button.dataset.id;
         delete button.dataset.action;
         clearContent($('#agent-start-note'));
         return;
       }
-      const pending = agentTransitions.has(localKey(agent.id)), held = state.startupHold?.project_held;
+      panel.hidden = false;
       const reopen = agent.action === 'reopen', retry = agent.action === 'retry';
       button.dataset.id = agent.id;
       button.dataset.action = reopen ? 'reopen' : 'resume';
-      button.disabled = !!(pending || agent.stopping || held);
+      button.disabled = blocked && !pending;
+      if (pending !== button.hasAttribute('aria-disabled')) {
+        if (pending) button.setAttribute('aria-disabled','true');
+        else button.removeAttribute('aria-disabled');
+      }
       setText(button, retry ? 'Retry same model' : (reopen ? 'Reopen ' : 'Resume ') + (agent.replacement ? 'replacement' : 'agent'));
       setText($('#agent-start-note'), pending ? 'Updating agent…'
         : agent.stopping ? 'Waiting for this agent’s processes to stop.'

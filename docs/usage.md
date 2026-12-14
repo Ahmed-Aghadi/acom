@@ -154,7 +154,7 @@ acom metrics --global samples --entity account:claude:five_hour --metric usage_p
 
 ### Review storage and cleanup
 
-Open **Storage & archives → Storage details** and choose **Scan projects**. The results rank registered projects by allocated disk space. Choose **Agents**, **Core data** or **Cleanup** on a row to scan that project. You can also select a view, change **Scope**, then start the scan. Opening the page and ordinary refreshes do not scan. An incomplete result can omit items or understate their size.
+Open **Storage & archives → Storage details** and choose **Scan projects**. The results rank registered projects by allocated disk space. Choose **Agents**, **Core data** or **Cleanup** on a row to scan that project. You can also select a view, change **Scope**, then start the scan. Opening the page and ordinary refreshes do not scan. An incomplete result can omit items or understate their size. With a keyboard, use Tab to reach a row action and Enter to open it. Moving into a project or changing pages puts focus on the updated results. Escape closes a review.
 
 **Agents** groups activity, error logs and native session copies by project and agent ID. Shared data and captures with no matching agent can make a project larger than its listed agents combined. **Core data** measures SQLite pages by table, including the table’s indexes, and shows free pages and database overhead separately. The all-projects view also includes the registry, shared store and issue journal. Page sizes can differ from allocated disk space, which also includes sidecars. All of these views overlap.
 
@@ -263,7 +263,7 @@ While newer accounting is incomplete, the UI retains last-reported values with a
 
 In Agent Details, click a launcher or predecessor to inspect it. **View launches** filters the Overview to direct launches, including permanent replacements. The CLI equivalent is `acom agents --search launched_by:ID`.
 
-To continue work from a conversation, select the sender above a message. The **Overview** tab in Agent Details offers **Reopen agent** when closed, **Resume agent** when paused or **Retry same model** after a crash. **Paused after restart** means a server shutdown or restart interrupted a running turn. Messages wait for an explicit resume. The button waits for process cleanup or a project startup hold to end. The conversation and draft stay open. Check pending messages before sending the same one again.
+To continue work from a conversation, select the sender above a message. The **Overview** tab in Agent Details offers **Reopen agent** when closed, **Resume agent** when paused or **Retry same model** after a crash. **Paused after restart** means a server shutdown or restart interrupted a running turn. Messages wait for an explicit resume. The button waits for process cleanup or a project startup hold to end. The conversation and draft stay open. If the button disappears while focused, focus moves to **Overview**. Press Escape to return to the sender. Check pending messages before sending the same one again.
 
 **acom input** entries preserve the turn prompt and nonempty tool or compaction hook replies. Expand an entry as the owner to inspect the original text. Written means the prompt reached the client pipe. Returned means the server wrote a hook response. Neither proves the model acted on it. A failed write can leave partial input. Treat activity exports and archives as private. Clearing output logs also clears captured input.
 
