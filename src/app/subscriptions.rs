@@ -703,8 +703,8 @@ pub(super) fn process(st: &St) -> R<()> {
     let through = ceiling(st)?;
     for sub in rows(
         &st.db,
-        "SELECT * FROM subscriptions WHERE state='active' ORDER BY id",
-        [],
+        "SELECT * FROM subscriptions WHERE state='active' AND (mode='once' OR cursor<>?1) ORDER BY id",
+        [through],
     )? {
         let id = sub["id"].as_i64().unwrap();
         let owner = sub["agent"].as_i64().unwrap();
@@ -734,15 +734,19 @@ pub(super) fn process(st: &St) -> R<()> {
                 continue;
             }
         }
-        let candidates = events(
-            st,
-            owner,
-            &watch,
-            sub["cursor"].as_i64().unwrap(),
-            through,
-            51,
-            deadline,
-        )?;
+        let candidates = if sub["cursor"].as_i64() == Some(through) {
+            Vec::new()
+        } else {
+            events(
+                st,
+                owner,
+                &watch,
+                sub["cursor"].as_i64().unwrap(),
+                through,
+                51,
+                deadline,
+            )?
+        };
         let mut cursor = through;
         for event in candidates.iter().take(50) {
             enqueue(
@@ -1832,6 +1836,196 @@ mod usage_tests {
 #[cfg(test)]
 mod subscription_delivery_tests {
     use super::*;
+
+    #[test]
+    fn stable_watch_cursor_skips_hot_ticks_but_delivers_later_transition() {
+        let app = app(false);
+        let sub = app
+            .subscribe(
+                1,
+                None,
+                WaitOptions {
+                    agents: Some(WaitAgents::Selected(vec![2])),
+                    states: Some(vec!["done".into()]),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let id = sub["id"].as_i64().unwrap();
+        let mut st = app.lock();
+        let initial = ceiling(&st).unwrap();
+        for _ in 0..3 {
+            st.atomic(|st| process(st)).unwrap();
+        }
+        assert_eq!(
+            st.db
+                .query_row(
+                    "SELECT count(*) FROM subscription_updates WHERE subscription=?1",
+                    [id],
+                    |r| r.get::<_, i64>(0)
+                )
+                .unwrap(),
+            0
+        );
+        st.event(
+            1,
+            Some(2),
+            None,
+            "agent.state",
+            "acom",
+            json!({"to":"done"}),
+        )
+        .unwrap();
+        let event = ceiling(&st).unwrap();
+        assert!(event > initial);
+        st.atomic(|st| process(st)).unwrap();
+        assert_eq!(
+            st.db
+                .query_row(
+                    "SELECT count(*) FROM subscription_updates WHERE subscription=?1",
+                    [id],
+                    |r| r.get::<_, i64>(0)
+                )
+                .unwrap(),
+            1
+        );
+        st.atomic(|st| process(st)).unwrap();
+        assert_eq!(
+            st.db
+                .query_row(
+                    "SELECT count(*) FROM subscription_updates WHERE subscription=?1",
+                    [id],
+                    |r| r.get::<_, i64>(0)
+                )
+                .unwrap(),
+            1
+        );
+    }
+
+    #[test]
+    fn one_shot_deadline_resolves_without_new_events() {
+        let app = app(false);
+        let sub = app.subscribe(1, Some(60), WaitOptions::default()).unwrap();
+        let id = sub["id"].as_i64().unwrap();
+        let mut st = app.lock();
+        st.db
+            .execute(
+                "UPDATE subscriptions SET deadline=?2 WHERE id=?1",
+                params![id, now() - 1],
+            )
+            .unwrap();
+        st.atomic(|st| process(st)).unwrap();
+        let saved = row(&st, id).unwrap();
+        assert_eq!(saved["state"], "resolved");
+        assert_eq!(saved["completion"]["kind"], "timeout");
+    }
+
+    #[test]
+    #[ignore = "opt-in synthetic subscription tick benchmark"]
+    fn bench_subscription_ticks() {
+        use std::time::Instant;
+
+        let app = app(false);
+        let watch = json!(AgentWatch {
+            context_above: None,
+            message_tag: None,
+            agents: Some(WaitAgents::Selected(vec![2])),
+            states: vec!["done".into()],
+            status_text: false,
+            usage: None,
+            lock: None,
+        })
+        .to_string();
+        let mut st = app.lock();
+        let cursor = ceiling(&st).unwrap();
+        for _ in 0..500 {
+            st.db.execute(
+                "INSERT INTO subscriptions(agent,project,mode,watch,created_at,cursor) VALUES(1,1,'persistent',?1,0,?2)",
+                params![watch, cursor],
+            ).unwrap();
+        }
+
+        st.event(
+            1,
+            Some(2),
+            None,
+            "agent.status",
+            "acom",
+            json!({"text":"preexisting"}),
+        )
+        .unwrap();
+        let start = Instant::now();
+        st.atomic(|st| process(st)).unwrap();
+        eprintln!(
+            "subscription benchmark cold initial scan: {:?} / 500 watches",
+            start.elapsed()
+        );
+
+        let start = Instant::now();
+        for _ in 0..20 {
+            st.atomic(|st| process(st)).unwrap();
+        }
+        eprintln!(
+            "subscription benchmark hot ticks: {:?} / 20",
+            start.elapsed()
+        );
+
+        st.event(
+            1,
+            Some(2),
+            None,
+            "agent.status",
+            "acom",
+            json!({"text":"change"}),
+        )
+        .unwrap();
+        let start = Instant::now();
+        st.atomic(|st| process(st)).unwrap();
+        eprintln!(
+            "subscription benchmark cold unmatched event: {:?} / 500 watches",
+            start.elapsed()
+        );
+
+        let start = Instant::now();
+        for i in 0..5 {
+            st.event(
+                1,
+                Some(2),
+                None,
+                "agent.status",
+                "acom",
+                json!({"text":format!("churn-{i}")}),
+            )
+            .unwrap();
+            st.atomic(|st| process(st)).unwrap();
+        }
+        eprintln!(
+            "subscription benchmark event churn: {:?} / 5 events x 500 watches",
+            start.elapsed()
+        );
+
+        st.event(
+            1,
+            Some(2),
+            None,
+            "agent.state",
+            "acom",
+            json!({"to":"done"}),
+        )
+        .unwrap();
+        let start = Instant::now();
+        st.atomic(|st| process(st)).unwrap();
+        let updates: i64 = st
+            .db
+            .query_row("SELECT count(*) FROM subscription_updates", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        eprintln!(
+            "subscription benchmark matching event: {:?} / {updates} updates",
+            start.elapsed()
+        );
+    }
 
     fn status_subscription(app: &Arc<App>) {
         app.subscribe(
