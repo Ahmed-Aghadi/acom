@@ -6,7 +6,7 @@ const logs = {kind:'logs',project:first,project_name:'Orchard',agent:7,name:'Ind
   modified_at:1715000000,bytes:54*mb,estimated_bytes:0};
 const trash = {kind:'trash',project:first,category:'native',batch,bytes:112*mb,estimated_bytes:112*mb,
   files:4,modified_at:1711000000,blocked:null};
-const compact = {kind:'compact',project:first,database:'core',bytes:12*mb,estimated_bytes:12*mb};
+const compact = {kind:'compact',project:first,database:'core',database_bytes:80*mb,bytes:12*mb,estimated_bytes:12*mb};
 const projects = ['Orchard','Build utilities','Notes'].map((name,index)=>({
   kind:'project',project:projectId(index+1),project_name:name,files:400,
   core_bytes:(80-30*index)*mb,native_bytes:(212-102*index)*mb,logs_bytes:(54-19*index)*mb,
@@ -43,7 +43,7 @@ async function prepare(page,source=rows) {
     if (!body.confirm) {
       Object.assign(result,{preview_token:token,expires_in:300});
       if(body.action==='trash')result.largest_files=[7,15,8,1].map((id,i)=>({name:id+'.db',bytes:[64,32,12,4][i]*mb}));
-      if(body.action==='compact')result.minimum_temporary_bytes=304*mb;
+      if(body.action==='compact')result.minimum_temporary_bytes=3*row.database_bytes+64*mb;
     }
     else Object.assign(result,{applied:true,batch});
     return route.fulfill({json:result});
@@ -306,4 +306,326 @@ test('a changed or malformed preview never enables confirmation and an uncertain
   await page.locator('#space-apply').click();
   await page.locator('#space-status').filter({hasText:'may have completed'}).waitFor();
   assert.equal(await page.locator('#space-report').isHidden(),true);
+}));
+
+const large = {...compact,project_name:'Orchard',database_bytes:5*1024*mb,bytes:1024*mb,estimated_bytes:1024*mb};
+const pathQueue = '/storage/compactions', jobId = projectId(72);
+const queueRows = Array.from({length:11},(_,i)=>({
+  ...compact,project:projectId(i+1),project_name:'Project '+(i+1),
+  ...(i===0 ? large : i===1 ? {blocked:'Pause active agents first'} : i===10 ? {database_bytes:600*mb} : {})
+}));
+function queuePreview(rows) {
+  const items = rows.map(({project,project_name,database_bytes,estimated_bytes})=>({
+    project,project_name,database_bytes,estimated_bytes,minimum_temporary_bytes:3*database_bytes+64*mb,
+    warning:database_bytes>512*mb?'This may take a long time. Each record must fit in 64 MiB.':null
+  }));
+  return {items,estimated_bytes:items.reduce((n,item)=>n+item.estimated_bytes,0),
+    minimum_temporary_bytes:Math.max(...items.map(item=>item.minimum_temporary_bytes)),preview:true,preview_token:token,expires_in:300};
+}
+function running(rows) {
+  return {id:jobId,state:'running',items:queuePreview(rows).items.map((item,i)=>({...item,
+    state:i?'queued':'running',phase:i?null:'checking',error:null,reclaimed_physical_bytes:null}))};
+}
+async function queueFixture(page,cleanup=queueRows) {
+  const api = {reads:[],posts:[],job:null};
+  await page.route('**/storage/compactions**',route=>{
+    const request=route.request(), path=new URL(request.url()).pathname;
+    if(request.method()==='GET') {
+      api.reads.push(path);
+      return route.fulfill({json:{job:api.job}});
+    }
+    const body=request.postDataJSON();
+    api.posts.push({path,body});
+    if(path===pathQueue+'/'+jobId+'/cancel') {
+      api.job.state='cancelling';
+      return route.fulfill({json:{job:api.job}});
+    }
+    const selected=body.projects.map(id=>cleanup.find(row=>row.project===id));
+    if(!body.confirm)return route.fulfill({json:queuePreview(selected)});
+    api.job=running(selected);
+    return route.fulfill({json:{preview:false,job:api.job}});
+  });
+  Object.assign(api,await prepare(page,{...rows,cleanup}));
+  await view(page,'cleanup');
+  await page.locator('#space-scope').selectOption('');
+  await page.locator('#space-category').selectOption('compact');
+  await scan(page);
+  return api;
+}
+
+test('database selection spans scan pages, excludes blocked rows and confirms the reviewed order once',async()=>fixture(async page=>{
+  const api=await queueFixture(page);
+  const checkboxes=page.locator('#space-report input[type=checkbox]');
+  assert.equal(await checkboxes.count(),9);
+  assert.match(await page.locator('#space-report li').nth(1).innerText(),/Pause active agents/);
+  assert.equal(await page.locator('#space-report li').nth(1).getByRole('button').count(),0);
+  const selected=page.getByRole('button',{name:'Review selected'});
+  assert.equal(await selected.isDisabled(),true);
+  await page.getByRole('button',{name:'Select page'}).click();
+  assert.equal(await page.locator('#space-report input:checked').count(),9);
+  await page.locator('#space-next').click();
+  await page.locator('#space-range').filter({hasText:'11–11'}).waitFor();
+  await checkboxes.first().check();
+  assert.match(await page.locator('#space-selection').innerText(),/10 selected/);
+  await page.locator('#space-previous').click();
+  await page.locator('#space-range').filter({hasText:'1–10'}).waitFor();
+  assert.equal(await page.locator('#space-report input:checked').count(),9);
+  await page.getByRole('button',{name:'Clear selection'}).click();
+  assert.equal(await selected.isDisabled(),true);
+  await page.getByRole('checkbox',{name:/Orchard/}).check();
+  await capture(page,'#space-panel','selection');
+  await page.locator('#space-next').click();
+  await page.locator('#space-range').filter({hasText:'11–11'}).waitFor();
+  assert.equal(await checkboxes.first().isChecked(),false);
+  await checkboxes.first().check();
+  await page.evaluate(()=>refresh());
+  await selected.click();
+  await page.locator('#space-review-status').filter({hasText:'Review expires'}).waitFor();
+  const projects=[first,projectId(11)];
+  assert.deepEqual(api.posts,[{path:pathQueue,body:{projects}}]);
+  const impact=await page.locator('#space-impact').innerText();
+  for (const text of [/Orchard/,/Project 11/,/1\.01 GiB/,/15\.07 GiB/,/12 MiB/,/1\.83 GiB/,/64 MiB/,/over 2 GiB/,/may take a long time/i,/one at a time/i,/skip/i]) assert.match(impact,text);
+  await capture(page,'#space-review','queue');
+  await page.locator('#space-apply').dblclick();
+  await page.locator('#space-job').filter({hasText:/Checking/}).waitFor();
+  assert.deepEqual(api.posts.slice(1),[{path:pathQueue,body:{projects,confirm:true,preview_token:token}}]);
+  assert.deepEqual(api.writes,[]);
+  assert.equal(await page.locator('#space-report').isHidden(),true);
+  await page.locator('#space-job summary').click();
+  await capture(page,'#space-job','running');
+}));
+
+test('queue review rejects stale costs, reordered projects and dismissed or changed selections',async()=>fixture(async page=>{
+  const rows=[large,queueRows[2]];
+  const api=await queueFixture(page,rows);
+  const selected=page.locator('#space-selected'), apply=page.locator('#space-apply');
+  await page.locator('#space-select').click();
+  const plan=queuePreview(rows);
+  for (const extra of [{preview_token:null},{items:plan.items.toReversed()},{estimated_bytes:1},{minimum_temporary_bytes:0},
+      {items:[plan.items[0],{...plan.items[1],database_bytes:compact.database_bytes+mb}]}]) {
+    await page.route('**/storage/compactions',route=>route.fulfill({json:{...plan,...extra}}),{times:1});
+    await selected.click();
+    await page.locator('#space-review-status.inline-error').waitFor();
+    assert.equal(await apply.isDisabled(),true);
+    assert.equal(await page.locator('#space-impact').isHidden(),true);
+    await page.locator('#space-cancel').click();
+  }
+  const pending=page.waitForRequest('**/storage/compactions'), release=Promise.withResolvers();
+  await page.route('**/storage/compactions',async route=>{
+    await release.promise;await route.fulfill({json:plan});
+  },{times:1});
+  try {
+    await selected.click();await pending;
+    await page.keyboard.press('Escape');
+  } finally {release.resolve();}
+  await page.waitForFunction(()=>!document.querySelector('#space-scan').hasAttribute('aria-disabled'));
+  assert.equal(await apply.isDisabled(),true);
+  await page.locator('#space-scope').selectOption(first);
+  await scan(page);
+  assert.equal(await selected.isDisabled(),true);
+  await page.locator('#space-select').click();
+  await scan(page);
+  assert.equal(await selected.isDisabled(),true,'a fresh scan starts a new selection');
+  assert.deepEqual(api.posts,[]);
+  assert.deepEqual(api.writes,[]);
+}));
+
+test('large row reviews start background work, track it across projects and reload, and stop polling on completion',async()=>fixture(async page=>{
+  const api=await queueFixture(page,[large]);
+  assert.deepEqual(api.reads,[pathQueue,pathQueue],'startup and Storage visit');
+  await page.evaluate(async()=>{await refresh();await refresh();});
+  assert.equal(api.reads.length,2,'ordinary refreshes do not poll for jobs');
+  await review(page,0);
+  assert.match(await page.locator('#space-impact').innerText(),/5 GiB database/);
+  await page.locator('#space-apply').click();
+  await page.locator('#space-job').filter({hasText:/Checking/}).waitFor();
+  assert.deepEqual(api.posts,[{path:pathQueue,body:{projects:[first]}},{path:pathQueue,body:{projects:[first],confirm:true,preview_token:token}}]);
+  assert.deepEqual(api.writes,[]);
+  for(const selector of ['#space-scan','#storage-calculate','#retention-check'])assert.equal(await page.locator(selector).isDisabled(),true);
+  await page.locator('#project-select').selectOption(second);
+  await page.waitForFunction(id=>state.selectedProject===id && !refreshPending,second);
+  assert.match(await page.locator('#space-progress').innerText(),/Orchard/);
+  await page.locator('[data-page=overview]').click();
+  await page.locator('#space-job-badge').waitFor();
+  await reloadPage(page);
+  await page.locator('#space-job-badge').waitFor();
+  api.job.items[0].phase='verifying';
+  await page.locator('[data-page=storage]').click();
+  await page.locator('#space-progress').filter({hasText:'Verifying'}).waitFor();
+  await page.locator('#space-job summary').click();
+  const text=await selectText(page,'#space-results li span strong');
+  api.job.items[0].phase='applying';
+  await page.locator('#space-progress').filter({hasText:'Applying changes'}).waitFor();
+  assert.ok(api.reads.includes(pathQueue+'/'+jobId));
+  assert.equal(await page.evaluate(()=>String(getSelection())),text);
+  assert.equal(await page.locator('#space-stop').isDisabled(),true,'the final project is already being applied');
+  await page.evaluate(()=>getSelection().removeAllRanges());
+  api.job.state='completed';
+  Object.assign(api.job.items[0],{state:'completed',phase:null,reclaimed_physical_bytes:960*mb,warning:null});
+  await page.locator('#space-results').filter({hasText:'960 MiB freed on disk'}).waitFor();
+  assert.equal(await page.locator('#space-job-badge').isHidden(),true);
+  assert.equal(await page.locator('#space-scan').isEnabled(),true);
+  const reads=api.reads.length;
+  await page.waitForTimeout(2250);
+  assert.equal(api.reads.length,reads,'finished jobs do not poll');
+  assert.equal(api.posts.length,2);
+}));
+
+test('a reload during compaction keeps the project selected and offers progress until Overview returns',async()=>fixture(async page=>{
+  const api=await queueFixture(page,[large]);
+  api.job=running([large]);
+  await page.route('**/overview*',route=>route.fulfill({json:{
+    compacting:true, compaction_background:true, project:{id:first,name:'Orchard',path:'/projects/orchard'},
+    revisions:{projects:'busy'},unread_total:0,startup_hold:{active:false}
+  }}),{times:1});
+  await reloadPage(page);
+  await page.locator('#overview-compaction').waitFor();
+  assert.equal(new URL(page.url()).searchParams.get('project'),first);
+  assert.equal(await page.locator('#project-select').inputValue(),first);
+  assert.equal(await page.locator('#workspace-project').textContent(),'Orchard');
+  assert.equal(await page.locator('[data-open="launch-dialog"]').isDisabled(),true);
+  assert.equal(await page.locator('#workspace-stats').isHidden(),true);
+  await page.locator('#overview-progress').click();
+  await page.locator('#space-job-summary').filter({hasText:'Checking'}).waitFor();
+  api.job.state='completed';
+  Object.assign(api.job.items[0],{state:'completed',phase:null,reclaimed_physical_bytes:mb});
+  await page.locator('[data-page=overview]').click();
+  await page.evaluate(()=>refresh());
+  await page.locator('#workspace-stats').waitFor();
+  assert.equal(await page.locator('#overview-compaction').isHidden(),true);
+  assert.equal(await page.locator('[data-open="launch-dialog"]').isEnabled(),true);
+}));
+
+test('a synchronous single-project compaction does not link to an unrelated background job',async()=>fixture(async page=>{
+  await page.route('**/overview*',route=>route.fulfill({json:{
+    compacting:true, compaction_background:false, project:{id:first,name:'Orchard',path:'/projects/orchard'},
+    revisions:{projects:'busy'},unread_total:0,startup_hold:{active:false}
+  }}));
+  await reloadPage(page);
+  await page.locator('#overview-compaction').waitFor();
+  assert.equal(await page.locator('#overview-progress').isHidden(),true);
+}));
+
+test('cancelling while applying stops only remaining projects and cannot be overwritten by an older poll',async()=>fixture(async page=>{
+  const api=await queueFixture(page,[large,queueRows[2]]);
+  api.job=running([large,queueRows[2]]);
+  api.job.items[0].phase='applying';
+  await reloadPage(page);
+  await page.locator('[data-page=storage]').click();
+  const stop=page.getByRole('button',{name:'Cancel remaining'});
+  await stop.waitFor();
+  assert.match(await page.locator('#space-progress').innerText(),/will finish/);
+  const pending=page.waitForRequest('**/storage/compactions/'+jobId), release=Promise.withResolvers(), stale=structuredClone(api.job);
+  await page.route('**/storage/compactions/'+jobId,async route=>{
+    await release.promise;await route.fulfill({json:{job:stale}});
+  },{times:1});
+  try {
+    await pending;
+    await stop.dblclick();
+    await page.locator('#space-job-title').filter({hasText:'cancelling'}).waitFor();
+  } finally {release.resolve();}
+  await page.locator('#space-job summary').click();
+  assert.deepEqual(api.posts,[{path:pathQueue+'/'+jobId+'/cancel',body:{}}]);
+  assert.equal(await page.locator('#space-stop').isDisabled(),true);
+  api.job.state='cancelled';
+  Object.assign(api.job.items[0],{phase:null,state:'completed',warning:null,reclaimed_physical_bytes:512*mb});
+  api.job.items[1].state='cancelled';
+  await page.locator('#space-job-summary').filter({hasText:/1 compacted.*1 cancelled/}).waitFor();
+  assert.match(await page.locator('#space-results').innerText(),/512 MiB freed on disk/);
+  assert.equal(await page.locator('#space-stop').isHidden(),true);
+}));
+
+test('a lost queue confirmation is checked without retrying and reports individual failures and unknown savings',async()=>fixture(async page=>{
+  const rows=[large,queueRows[2],queueRows[3]];
+  const api=await queueFixture(page,rows);
+  await page.locator('#space-select').click();await page.locator('#space-selected').click();
+  await page.locator('#space-review-status').filter({hasText:'Review expires'}).waitFor();
+  let writes=0;
+  await page.route('**/storage/compactions',route=>{
+    writes++;
+    api.job=running(rows);api.job.state='completed';
+    Object.assign(api.job.items[0],{phase:null,state:'completed',warning:'Measurement unavailable'});
+    Object.assign(api.job.items[1],{state:'skipped',error:'Project now active'});
+    Object.assign(api.job.items[2],{state:'failed',error:'<img> No space'});
+    return route.abort();
+  },{times:1});
+  await page.locator('#space-apply').click();
+  await page.locator('#space-job-summary').filter({hasText:/1 compacted.*1 skipped.*1 failed/}).waitFor();
+  assert.match(await page.locator('#toast').textContent(),/may have completed/);
+  await page.locator('#space-job summary').click();
+  const results=page.locator('#space-results');
+  assert.equal(await results.locator('img').count(),0);
+  assert.match(await results.innerText(),/Savings unknown/);
+  assert.match(await results.innerText(),/Measurement unavailable/);
+  assert.match(await results.innerText(),/Project now active/);
+  assert.match(await results.innerText(),/<img> No space/);
+  assert.equal(await page.locator('#space-report').isHidden(),true);
+  assert.equal(writes,1);
+  assert.equal(api.posts.length,1,'only the preview reached the normal route');
+  await capture(page,'#space-job','results');
+}));
+
+test('one checkbox uses the queue even at 2 GiB, while plain Review still uses single cleanup',async()=>fixture(async page=>{
+  const row={...compact,project_name:'Orchard',database_bytes:2048*mb};
+  const api=await queueFixture(page,[row]);
+  await review(page,0);
+  await page.locator('#space-cancel').click();
+  assert.deepEqual(api.writes,[{action:'compact',project:first}]);
+  assert.deepEqual(api.posts,[]);
+  await page.getByRole('checkbox',{name:/Orchard/}).check();
+  await page.locator('#space-selected').click();
+  await page.locator('#space-review-status').filter({hasText:'Review expires'}).waitFor();
+  assert.deepEqual(api.posts,[{path:pathQueue,body:{projects:[first]}}]);
+  await page.route('**/storage/compactions',route=>{
+    api.job=running([row]);
+    api.job.state='completed';
+    Object.assign(api.job.items[0],{state:'completed',phase:null,warning:null,reclaimed_physical_bytes:0});
+    return route.fulfill({json:{preview:false,job:api.job}});
+  },{times:1});
+  await page.locator('#space-apply').click();
+  await page.locator('#space-job-summary').filter({hasText:'0 B freed on disk'}).waitFor();
+  assert.equal(await page.locator('#space-stop').isHidden(),true);
+  assert.equal(await page.locator('#space-scan').isEnabled(),true);
+}));
+
+test('database selection respects the 200-project limit and never selects a later page implicitly',async()=>fixture(async page=>{
+  const rows=Array.from({length:201},(_,i)=>({...compact,project:projectId(i+1),project_name:'Project '+(i+1)}));
+  const api=await queueFixture(page,rows);
+  for(let offset=10;offset<=200;offset+=10) {
+    await page.locator('#space-select').click();
+    await page.locator('#space-next').click();
+    await page.locator('#space-report ol[start="'+(offset+1)+'"]').waitFor();
+  }
+  assert.match(await page.locator('#space-selection').innerText(),/200 selected.*limit/);
+  assert.equal(await page.locator('#space-select').isDisabled(),true);
+  const last=page.locator('#space-report input');
+  assert.equal(await last.isDisabled(),true);
+  assert.equal(await last.isChecked(),false);
+  await page.locator('#space-selected').click();
+  await page.locator('#space-review-status').filter({hasText:'Review expires'}).waitFor();
+  assert.deepEqual(api.posts,[{path:pathQueue,body:{projects:rows.slice(0,200).map(row=>row.project)}}]);
+  assert.equal(await page.locator('#space-impact li').count(),200);
+  await page.locator('#space-cancel').click();
+  await page.locator('#space-clear').click();
+  assert.equal(await last.isEnabled(),true);
+}));
+
+test('unknown cancellation and server restart surface uncertainty without replaying work',async()=>fixture(async page=>{
+  const api=await queueFixture(page,[large]);
+  await review(page,0);await page.locator('#space-apply').click();
+  await page.locator('#space-stop').waitFor();
+  const path=pathQueue+'/'+jobId;
+  await page.route('**'+path+'/cancel',route=>route.abort(),{times:1});
+  const cancel=page.waitForRequest('**'+path+'/cancel');
+  await page.locator('#space-stop').click();
+  assert.deepEqual((await cancel).postDataJSON(),{});
+  await page.locator('#space-job-error').filter({hasText:/Could not confirm cancellation/}).waitFor();
+  await page.route('**'+path,route=>route.fulfill({status:404,json:{error:'Job missing after restart'}}),{times:1});
+  api.job=null;
+  await page.locator('#space-job-error').filter({hasText:/Job missing/}).waitFor();
+  assert.equal(await page.locator('#space-stop').isHidden(),true);
+  assert.equal(await page.locator('#space-scan').isEnabled(),true);
+  await page.locator('#space-retry').click();
+  await page.locator('#space-job').waitFor({state:'hidden'});
+  assert.equal(api.posts.length,2,'neither the original confirmation nor cancellation was replayed');
 }));

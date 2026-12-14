@@ -5,9 +5,9 @@
       const all = $('#retention-all');
       let scope = state.selectedProject, revision = 0, pending = null, displayed = null;
       const count = value => Number.isSafeInteger(value) && value >= 0;
-      function sizeOf(value) {
+      function sizeOf(value, roundingMode) {
         const unit = Math.min(5, Math.floor(Math.log2(Math.max(1, value)) / 10));
-        return `${(value / 1024 ** unit).toLocaleString(undefined, {maximumFractionDigits:unit ? 2 : 0})} ${['B','KiB','MiB','GiB','TiB','PiB'][unit]}`;
+        return `${(value / 1024 ** unit).toLocaleString(undefined, {maximumFractionDigits:unit ? 2 : 0, roundingMode})} ${['B','KiB','MiB','GiB','TiB','PiB'][unit]}`;
       }
 
       const details = createStorageDetails({
@@ -52,7 +52,7 @@
         map.set(project, value);
       }
       async function scan(view) {
-        if (pending) return;
+        if (pending || details.activeJob()) return;
         render();
         const project = view === retention && all.checked ? null : scope;
         const request = {view, project, revision};
@@ -86,7 +86,7 @@
         const name = state.projects.find(p => p.id === project)?.name;
         setText($('#storage-scope'), project == null ? 'All projects; no project selected.' : `Project #${project}${name ? ` · ${name}` : ''}`);
         $('#storage-panel').setAttribute('aria-busy', String(busy));
-        $('#storage-calculate').disabled = !!pending;
+        $('#storage-calculate').disabled = !!pending || details.activeJob();
         setText($('#storage-calculate'), busy ? 'Calculating…' : report ? 'Calculate again' : 'Calculate disk usage');
         let status = 'Not calculated yet.';
         if (busy) status = pending.project === project && pending.revision === revision ? 'Calculating disk usage…' : 'A previous selection’s calculation is still running. Wait before calculating this selection.';
@@ -215,7 +215,7 @@
         const busy = pending?.view === retention;
         all.checked = project == null;
         all.disabled = scope == null || !!pending;
-        $('#retention-check').disabled = !!pending;
+        $('#retention-check').disabled = !!pending || details.activeJob();
         $('#retention-panel').setAttribute('aria-busy', String(busy));
         setText($('#retention-check'), busy ? 'Checking…' : report ? 'Check again' : 'Check retention');
         const name = state.projects.find(item => item.id === project)?.name;

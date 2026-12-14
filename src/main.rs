@@ -217,7 +217,9 @@ User commands (they act on the project the current folder is in):
                   [--offset N --version ID] [--category logs|trash|compact] [--older-than-days 0..36500]
                                           Inspect storage details. Category and age apply to cleanup
   storage move-logs AGENT / storage purge-trash project|native|logs|metrics BATCH [--global]
-  storage compact                         Preview first. Apply with --confirm --preview-token TOKEN
+  storage compact [--projects UUID,...]   Review first. Confirm with --confirm --preview-token TOKEN
+  storage compactions [JOB] / storage cancel-compaction JOB
+                                          Inspect or cancel a background compaction
   check-activity PATH / export-output FILE   Offline parser report / captured stdout
   storage backups AGENT / storage revisions|changes AGENT SESSION [--after ID]
                                           List saved native sessions, revisions or file changes

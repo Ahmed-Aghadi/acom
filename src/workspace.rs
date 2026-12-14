@@ -289,11 +289,15 @@ impl Workspace {
     pub fn release_hold(&self, project: Option<&str>, by: &str) -> R<StartupHold> {
         let _lifecycle = self.lifecycle();
         self.require_running()?;
-        let target = project.map(|id| self.lookup(id)).transpose()?;
+        let targets = self.targets(project)?;
         let state = self.startup_hold(project)?;
         if !state.active || (project.is_some() && !state.project_held) {
             return Ok(state);
         }
+        let _available = targets
+            .iter()
+            .map(|(_, engine)| engine.available())
+            .collect::<R<Vec<_>>>()?;
         {
             let st = self.global.lock();
             let transaction = st.db.unchecked_transaction()?;
@@ -307,12 +311,8 @@ impl Workspace {
             }
             transaction.commit()?;
         }
-        if let Some(engine) = target {
+        for (_, engine) in &targets {
             engine.lock().starts_held = false;
-        } else {
-            for (_, engine) in self.engines() {
-                engine.lock().starts_held = false;
-            }
         }
         Ok(StartupHold {
             active: project.is_some(),
@@ -362,10 +362,7 @@ impl Workspace {
     }
 
     fn summary(&self, project: &Project, engine: &App) -> R<Value> {
-        let st = engine.lock();
-        let (config, config_name) = App::workspace_config(&st)?;
-        let (counts, unread, _) = engine.dashboard_counts_locked(&st, false)?;
-        drop(st);
+        let ((config, config_name), (counts, unread, _)) = engine.summary_fields()?;
         let active = counts["working"].as_i64().unwrap() + counts["idle"].as_i64().unwrap();
         Ok(json!({
             "id":project.id, "name":project.name, "path":project.path,
@@ -581,8 +578,9 @@ impl Workspace {
             }
             self.validate_lock_projects(ids)?;
         }
-        self.lookup(project)?
-            .new_shared_lock(name, about, projects, max)
+        let engine = self.lookup(project)?;
+        let _available = engine.available()?;
+        engine.new_shared_lock(name, about, projects, max)
     }
 
     pub fn set_shared_lock_projects(
@@ -598,6 +596,7 @@ impl Workspace {
         if let Some(ids) = &projects {
             self.validate_lock_projects(ids)?;
         }
+        let _available = engine.available()?;
         let changed = engine.set_shared_lock_projects(name, projects, expected)?;
         if changed {
             for (_, engine) in self.engines() {
@@ -617,10 +616,15 @@ impl Workspace {
         let _guard = self.lifecycle();
         self.require_running()?;
         let engine = self.lookup(project)?;
-        let holder = match engine.shared_lease(name)? {
+        let lease = {
+            let _available = engine.available()?;
+            engine.shared_lease(name)?
+        };
+        let holder = match lease {
             Some((id, _)) if id != project => self.lookup(&id)?,
             _ => engine,
         };
+        let _available = holder.available()?;
         let changed = holder.set_shared_lock_enabled(name, enabled, by)?;
         if changed {
             for (_, engine) in self.engines() {
@@ -635,6 +639,7 @@ impl Workspace {
         self.require_running()?;
         let project = self.record(id)?;
         let engine = self.lookup(id)?;
+        let _available = engine.available()?;
         let directory = self.project_directory(id);
         require_directory(&self.home.join("projects"))?;
         require_directory(&self.home.join("trash"))?;
@@ -831,6 +836,13 @@ impl Workspace {
         let mut results = Vec::new();
         let mut errors = Vec::new();
         for (id, engine) in self.targets(project)? {
+            let _available = match engine.available() {
+                Ok(guard) => guard,
+                Err(e) => {
+                    errors.push(json!({"project":id,"status":e.0,"error":e.1}));
+                    continue;
+                }
+            };
             if action != "pause" && engine.lock().starts_held {
                 if project.is_some() {
                     return Err(conflict(
@@ -882,6 +894,12 @@ impl Workspace {
         self.global.sample_metrics();
         let mut errors = Vec::new();
         for (id, engine) in self.engines() {
+            // The core is stopped and locked. Skip its tick so other
+            // projects' deadlines and account changes keep being processed.
+            let directory = engine.directory();
+            if directory.is_some() {
+                continue;
+            }
             let issue = engine.issue(crate::issues::TICK, None);
             if let Err(error) = engine
                 .sync_accounts()
@@ -917,6 +935,7 @@ impl Workspace {
     pub fn shutdown(&self) -> R<()> {
         let _lifecycle = self.lifecycle();
         self.stopping.store(true, Ordering::Release);
+        self.stop_compactions();
         let engines = self.engines();
         for (_, engine) in &engines {
             engine.lock().shutting_down = true;

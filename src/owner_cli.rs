@@ -281,10 +281,23 @@ pub enum StorageCommand {
     },
     /// Preview compacting the project's storage, then confirm with its token.
     Compact {
+        /// Queue one or more explicit project UUIDs in the given order, comma-separated.
+        #[arg(long, value_delimiter = ',', value_parser = project_uuid)]
+        projects: Option<Vec<String>>,
         #[arg(long, requires = "preview_token")]
         confirm: bool,
         #[arg(long, requires = "confirm", value_parser = clap::builder::NonEmptyStringValueParser::new())]
         preview_token: Option<String>,
+    },
+    /// Show the latest background compaction, or inspect a job by UUID.
+    Compactions {
+        #[arg(value_parser = project_uuid)]
+        job: Option<String>,
+    },
+    /// Stop a background compaction at a safe point. A copy being applied finishes first.
+    CancelCompaction {
+        #[arg(value_parser = project_uuid)]
+        job: String,
     },
     /// Preview logs/native cleanup; --confirm moves files to trash, --permanent deletes them.
     Cleanup {
@@ -776,12 +789,44 @@ pub fn storage(cmd: StorageCommand) {
             emit(call_root("POST", "/storage/manage", Some(body)));
         }
         StorageCommand::Compact {
+            projects,
             confirm,
             preview_token,
         } => {
-            let mut body = json!({"action":"compact","project":project()});
+            let (path, mut body) = if let Some(projects) = projects {
+                if explicit_project().is_some() {
+                    die("--projects conflicts with --project");
+                }
+                ("/storage/compactions", json!({"projects":projects}))
+            } else {
+                (
+                    "/storage/manage",
+                    json!({"action":"compact","project":project()}),
+                )
+            };
             storage_confirmation(&mut body, confirm, preview_token);
-            emit(call_root("POST", "/storage/manage", Some(body)));
+            emit(call_root("POST", path, Some(body)));
+        }
+        StorageCommand::Compactions { job } => {
+            if explicit_project().is_some() {
+                die("compactions is installation-wide. Omit --project");
+            }
+            let mut path = "/storage/compactions".to_owned();
+            if let Some(id) = job {
+                path.push('/');
+                path.push_str(&id);
+            }
+            emit(call_root("GET", &path, None));
+        }
+        StorageCommand::CancelCompaction { job } => {
+            if explicit_project().is_some() {
+                die("cancel-compaction is installation-wide. Omit --project");
+            }
+            emit(call_root(
+                "POST",
+                &format!("/storage/compactions/{job}/cancel"),
+                Some(json!({})),
+            ));
         }
         StorageCommand::Cleanup {
             category,

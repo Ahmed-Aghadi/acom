@@ -18,6 +18,7 @@ mod agent_sort;
 mod controls;
 pub(crate) mod cost;
 mod launch;
+mod maintenance;
 mod monitor;
 mod notifications;
 mod project_locks;
@@ -848,6 +849,7 @@ struct DashboardCache {
 pub struct App {
     pub(crate) issues: Arc<crate::issues::Store>,
     dashboard_cache: Mutex<DashboardCache>,
+    maintenance: std::sync::RwLock<Option<maintenance::Directory>>,
     pub(crate) activity: crate::activity::Capture,
     pub(crate) project_names: Arc<std::sync::RwLock<ProjectNames>>,
     pub st: Mutex<St>,
@@ -2106,6 +2108,7 @@ impl App {
         let app = Arc::new(App {
             issues,
             dashboard_cache: Mutex::default(),
+            maintenance: Default::default(),
             activity: Default::default(),
             project_names,
             st: Mutex::new(st),

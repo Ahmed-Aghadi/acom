@@ -107,6 +107,7 @@ Additional opt-in fixtures measure different costs. Use a disposable disk-backed
 | Fixture | Workload |
 | --- | --- |
 | `benchmark_native_boundary_io` (Linux) | Captures a synthetic transcript through an append, early insertion, rewrite and truncation, verifies recovery and reports CPU, allocation and process I/O. The alternative chunk boundaries are a payload model. Set `ACOM_BENCH_COLD=1` to sync and request eviction of just the disposable source and backup files before each capture. This is advisory. Compare `io.read_bytes` (charged reads, possibly zero) with `io.rchar` (logical reads). |
+| `compact_multi_gib_core_in_background` | Cancels a snapshot of a synthetic core above 2 GiB, confirms a fresh review and checks the retained data after publication. Allow at least 9 GiB of free space. |
 | `compact_large_core` | Compacts a synthetic core above 512 MiB and checks all 540 MiB of retained payload by length. Allow at least 2.5 GiB of free space. |
 | `retained_oversized_value_is_supported_only_on_small_cores` | Checks rejection of a multi-column record above the large-database limit and retention of a 65 MiB value on a small core. |
 | `bench_counter_origin_totals` | Reads five counters over 16 projects, changes counters, reopens a project and measures the first total. |

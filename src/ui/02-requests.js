@@ -311,6 +311,8 @@
           if (!current()) return;
           state.project = selected;
           setSelectedProject(state.project?.id ?? null);
+          state.compactingProject = overview.compacting ? state.selectedProject : null;
+          state.compactionBackground = overview.compaction_background;
           state.limits = overview.limits; state.url = overview.url;
           state.unreadTotal = overview.unread_total;
           state.restartPaused = overview.restart_paused;
@@ -321,6 +323,18 @@
           state.resourceCounts = overview.resource_counts;
           state.overviewRevision = overview.revision;
           state.revisions = overview.revisions;
+        }
+        if (overview.compacting) {
+          // An unchanged revision from before the job cannot restore panels
+          // that were never fetched, for instance after reloading mid-job.
+          state.overviewRevision = null;
+          await loadCollection('projects');
+          if (!current()) return;
+          $('#live-dot').classList.remove('off');
+          setText($('#live-text'),'live');
+          $('#connection-banner').hidden = true;
+          render();
+          return;
         }
         const collections = ['projects','configs','agents','threads'];
         if ($('#page-overview').classList.contains('active')) {

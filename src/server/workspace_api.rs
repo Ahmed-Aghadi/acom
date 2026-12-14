@@ -270,9 +270,18 @@ fn overview_with(ws: &Workspace, q: &Query, mut after_project_read: impl FnMut()
         let counts = ws.overview_totals()?;
         let hold = json!(ws.startup_hold(id)?);
         let since = q.get("since");
-        let mut value = engine.overview_since(id.map(|_| 1), since.as_deref(), |revision| {
-            crate::paging::fingerprint((&initial, revision, &counts, &hold))
-        })?;
+        let mut value = {
+            let directory = engine.directory();
+            if directory.is_some() {
+                // Keep the project picker and progress navigation usable even
+                // on a cold reload. No project-local reads until publication.
+                json!({"compacting":true, "compaction_background":ws.compaction_active(), "url":engine.url})
+            } else {
+                engine.overview_since(id.map(|_| 1), since.as_deref(), |revision| {
+                    crate::paging::fingerprint((&initial, revision, &counts, &hold))
+                })?
+            }
+        };
         if ws.projects_revision()? != initial {
             continue;
         }
@@ -321,6 +330,9 @@ pub(super) fn route_workspace(
     let reply = route_inner(ws, method, p, q, &body)?;
     if method != "GET"
         && !matches!(p, ["p", ..])
+        // Bounded in-memory reviews and job reports must be complete. Saving
+        // these to permanent receipts would retain short-lived review tokens.
+        && !matches!(p, ["storage", "compactions", ..])
         && let Reply::Json(value) = reply
     {
         return Ok(Reply::Json(compact_global(
@@ -429,6 +441,9 @@ fn route_inner(ws: &Arc<Workspace>, method: &str, p: &[&str], q: &Query, b: &Val
             return Err(bad("this is a server-wide route; omit the project prefix"));
         }
         let (query, body) = local_input(method, local, q, b, project)?;
+        // Avoid queuing routine refreshes behind a multi-gigabyte copy. Do
+        // not keep the guard across long polls or global operations.
+        drop(engine.available()?);
         if method == "POST" && local == ["locks", "access"] && body["global"] != true {
             return Err(bad(
                 "editing project access requires a global lock (global: true)",
@@ -516,6 +531,11 @@ fn route_inner(ws: &Arc<Workspace>, method: &str, p: &[&str], q: &Query, b: &Val
     if let Some(reply) = metrics_api::route_metrics(&ws.global, method, p, q, b) {
         return reply;
     }
+    if matches!(p, ["storage", "manage" | "compactions", ..])
+        && b["via"].as_i64().is_some_and(|id| id > 0)
+    {
+        return Err(Fail(403, "only the user can manage storage".into()));
+    }
     match (method, p) {
         ("GET", ["issues"] | ["issues", "summary"]) => {
             let summary = p.len() == 2;
@@ -588,11 +608,36 @@ fn route_inner(ws: &Arc<Workspace>, method: &str, p: &[&str], q: &Query, b: &Val
                 q.get("version"),
             )?))
         }
+        ("GET", ["storage", "compactions"] | ["storage", "compactions", _]) => {
+            allowed_query(q, "")?;
+            Ok(J(ws.compaction_status(p.get(2).copied(), false)?))
+        }
+        ("POST", ["storage", "compactions", job, "cancel"]) => {
+            archive_body(q, b, &[])?;
+            Ok(J(ws.compaction_status(Some(job), true)?))
+        }
+        ("POST", ["storage", "compactions"]) => {
+            archive_body(q, b, &["projects", "confirm", "preview_token"])?;
+            let projects = b["projects"]
+                .as_array()
+                .filter(|rows| (1..=200).contains(&rows.len()))
+                .ok_or_else(|| bad("projects must be an array of 1–200 project IDs"))?
+                .iter()
+                .map(|key| {
+                    key.as_str()
+                        .map(str::to_owned)
+                        .ok_or_else(|| bad("expected project IDs"))
+                })
+                .collect::<R<Vec<_>>>()?;
+            let action = crate::storage::details::Action::Compactions { projects };
+            Ok(J(ws.manage_storage(
+                action,
+                cleanup_ticket(b)?,
+                &user(b),
+            )?))
+        }
         ("POST", ["storage", "manage"]) => {
             use crate::storage::details::Action;
-            if b["via"].as_i64().is_some_and(|id| id > 0) {
-                return Err(Fail(403, "only the user can manage storage".into()));
-            }
             let action = match text(b, "action")?.as_str() {
                 "logs" => {
                     archive_body(
@@ -632,18 +677,11 @@ fn route_inner(ws: &Arc<Workspace>, method: &str, p: &[&str], q: &Query, b: &Val
                 }
                 _ => return Err(bad("action must be logs, trash or compact")),
             };
-            let token = match (archive_bool(b, "confirm", false)?, b.get("preview_token")) {
-                (false, None) => None,
-                (true, Some(Value::String(token))) if !token.trim().is_empty() => {
-                    Some(token.clone())
-                }
-                _ => {
-                    return Err(bad(
-                        "confirm=true and a nonempty preview_token must be supplied together",
-                    ));
-                }
-            };
-            Ok(J(ws.manage_storage(action, token, &user(b))?))
+            Ok(J(ws.manage_storage(
+                action,
+                cleanup_ticket(b)?,
+                &user(b),
+            )?))
         }
         ("POST", ["projects", project, "cleanup"]) => {
             archive_body(
@@ -870,6 +908,16 @@ fn check_issue_project(issue: &Value, project: Option<&str>) -> R<()> {
     Ok(())
 }
 
+fn cleanup_ticket(b: &Value) -> R<Option<String>> {
+    match (archive_bool(b, "confirm", false)?, b.get("preview_token")) {
+        (false, None) => Ok(None),
+        (true, Some(Value::String(token))) if !token.trim().is_empty() => Ok(Some(token.clone())),
+        _ => Err(bad(
+            "confirm=true and a nonempty preview_token must be supplied together",
+        )),
+    }
+}
+
 fn archive_body(q: &Query, b: &Value, allowed: &[&str]) -> R<()> {
     allowed_query(q, "")?;
     let object = b
@@ -961,6 +1009,66 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.root);
         }
+    }
+
+    #[test]
+    fn compaction_does_not_block_other_projects_or_the_directory() {
+        let f = Fixture::new();
+        let id = &f.ids[0];
+        let other = format!("project={}", f.ids[1]);
+        let before = f
+            .request("GET", "/dashboard", "sort=launched", json!({}))
+            .unwrap();
+        let projects = f.request("GET", "/projects", "", json!({})).unwrap();
+        let revision = f.ws.projects_revision().unwrap();
+        let engine = f.ws.lookup(id).unwrap();
+        let (ready, wait) = std::sync::mpsc::channel();
+        let (release, proceed) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            engine.compact_exclusive(None, |_| {
+                ready.send(()).unwrap();
+                proceed
+                    .recv_timeout(std::time::Duration::from_secs(10))
+                    .expect("a directory read blocked on project state");
+                Ok(())
+            })
+        });
+        wait.recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap();
+        assert_eq!(f.ws.projects_revision().unwrap(), revision);
+        assert_eq!(
+            f.request("GET", "/dashboard", "sort=launched", json!({}))
+                .unwrap(),
+            before
+        );
+        assert_eq!(
+            f.request("GET", "/projects", "", json!({})).unwrap(),
+            projects
+        );
+        assert_eq!(
+            f.request("GET", "/overview", &other, json!({})).unwrap()["project"]["id"],
+            f.ids[1]
+        );
+        let busy = f
+            .request("GET", "/overview", &format!("project={id}"), json!({}))
+            .unwrap();
+        assert_eq!(busy["project"]["id"], *id);
+        assert_eq!(busy["compacting"], true);
+        assert_eq!(busy["compaction_background"], false);
+        assert_eq!(busy["revisions"]["projects"], revision);
+        f.ws.tick().unwrap();
+        assert_eq!(
+            f.request("GET", &format!("/p/{id}/agents"), "", json!({}))
+                .unwrap_err()
+                .0,
+            409
+        );
+        let error = f.ws.remove(id, "user").unwrap_err();
+        assert!(error.1.contains("compacted"), "{error:?}");
+        release.send(()).unwrap();
+        worker.join().unwrap().unwrap();
+        f.request("GET", &format!("/p/{id}/agents"), "", json!({}))
+            .unwrap();
     }
 
     #[test]

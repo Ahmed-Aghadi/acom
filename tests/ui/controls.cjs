@@ -38,7 +38,7 @@ test('project archive controls stay manual, preserve per-project drafts and use 
   await panel.getByRole('button',{name:'Export snapshot',exact:true}).click();await panel.getByRole('status').filter({hasText:'Snapshot exported'}).waitFor();
   assert.deepEqual(data.requests,[{url:`/projects/${projectId(1)}/export`,method:'POST',body:{destination:'/archives/example.tar',logs:false,native:false}}]);
   assert.equal(data.wireRequests.some(request=>request.url.includes(`/p/${projectId(1)}/projects/`)),false);
-  assert.equal(data.getRequests.some(url=>url.startsWith('/storage')),false,'archive controls never trigger a disk scan');
+  assert.equal(data.getRequests.some(url=>url.startsWith('/storage') && url!=='/storage/compactions'),false,'archive controls never trigger a disk scan');
 }));
 
 test('an unconfirmed binding response reconciles committed state without a duplicate retry',async()=>fixture(async(page,data)=>{

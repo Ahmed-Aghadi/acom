@@ -330,6 +330,7 @@ return async function fixture(run) {
       }
       return send(data.globalSettings);
     }
+    if(req.method==='GET' && pathname==='/storage/compactions') return send({job:null});
     if(req.method==='GET' && pathname==='/storage') {
       const project=params.has('project')?params.get('project'):null;
       const report=structuredClone(data.storageReports?.[project] || {home:'/home/example/.acom',project,started_at:1720000000,completed_at:1720000001,complete:true,limited:false,entries:8,skipped:0,bytes:{project:project===null?null:0,project_core:project===null?null:0,project_logs:project===null?null:0,project_metrics:project===null?null:0,project_native:project===null?null:0,all_project_logs:4096,database:8192,metrics:0,native:0,trash:0,other:4096,total:16384}});

@@ -42,7 +42,7 @@
         <p class="sidebar-label">Installation</p>
         <button data-page="issues"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M10.3 4a2 2 0 0 1 3.4 0l8.1 14a2 2 0 0 1-1.7 3H3.9a2 2 0 0 1-1.7-3zM12 9v4M12 17h.01"/></svg>Issues <span id="issues-count" class="pill unread" hidden></span></button>
         <button data-page="application"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 17h16M9 4v6M15 14v6"/></svg>Application settings</button>
-        <button data-page="storage"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16v13H4zM3 3h18v4H3zM9 11h6"/></svg>Storage &amp; archives</button>
+        <button data-page="storage"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16v13H4zM3 3h18v4H3zM9 11h6"/></svg>Storage &amp; archives<span id="space-job-badge" class="pill" hidden></span></button>
       </nav>
       <div class="system-controls">
         <details class="rail-disclosure" id="project-bulk"><summary>Project actions</summary>
@@ -151,6 +151,11 @@
 
     <section class="page active" id="page-overview" aria-labelledby="overview-title">
       <h1 class="overview-heading" id="overview-title">Overview</h1>
+      <section id="overview-compaction" class="panel" hidden>
+        <h2>Compacting this project’s database</h2>
+        <p>Overview will refresh when compaction finishes. You can use other projects while you wait.</p>
+        <button type="button" class="primary" id="overview-progress">View progress</button>
+      </section>
       <div class="stats" id="workspace-stats" aria-label="Project summary"></div>
       <div class="overview-lead">
         <section class="overview-attention" id="overview-attention" aria-labelledby="attention-title" data-state="loading">
@@ -279,6 +284,21 @@
     <section class="page" id="page-issues" aria-label="Operational issues"></section>
     <section class="page" id="page-storage" aria-labelledby="storage-page-title">
       <div class="page-heading"><div><h1 id="storage-page-title">Storage &amp; archives</h1><p class="page-description">Find what uses space, review cleanup options and move project snapshots.</p></div></div>
+      <section id="space-job" class="panel" aria-labelledby="space-job-title" hidden>
+        <div class="space-bar">
+          <div role="status" aria-atomic="true" tabindex="-1" id="space-progress">
+            <h2 id="space-job-title">Database compaction</h2>
+            <p id="space-job-summary"></p>
+          </div>
+          <button type="button" class="small" id="space-stop">Cancel compaction</button>
+          <button type="button" class="small" id="space-retry" hidden>Check status</button>
+        </div>
+        <p id="space-job-error" class="inline-error" role="alert"></p>
+        <details>
+          <summary>Project results</summary>
+          <ol class="space-databases" id="space-results" role="list" aria-label="Compaction results" tabindex="0"></ol>
+        </details>
+      </section>
       <section class="panel preference-panel" id="space-panel" aria-labelledby="space-title">
         <div class="panel-head"><h2 id="space-title">Storage details</h2><span class="panel-caption">Largest first</span></div>
         <div class="preference-body">
@@ -298,6 +318,12 @@
           </div>
           <p id="space-description"></p>
           <p id="space-status" role="status" aria-atomic="true"></p>
+          <div id="space-selection" role="group" aria-label="Select databases for compaction" hidden>
+            <span role="status" aria-atomic="true"></span>
+            <button type="button" class="small" id="space-select">Select page</button>
+            <button type="button" class="small" id="space-clear">Clear selection</button>
+            <button type="button" class="small primary" id="space-selected" aria-haspopup="dialog">Review selected</button>
+          </div>
           <div id="space-report" role="region" aria-label="Storage scan results" aria-describedby="space-range" tabindex="-1" hidden></div>
           <div id="space-pages" role="group" aria-label="Storage result pages" hidden>
             <button type="button" class="small" id="space-previous">Previous</button>

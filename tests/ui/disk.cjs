@@ -1,9 +1,11 @@
 const {test,assert,fixture,projectId,configId,manualPolling,reloadPage,visibleControl,holdRequest,selectText} = require('./helpers.cjs');
 
+const isScan = url => url.startsWith('/storage') && url !== '/storage/compactions';
+
 test('disk usage is calculated only on demand and stays independent of project settings', async () => fixture(async (page,data) => {
   data.projects[0].config=configId(1);
   await manualPolling(page); await reloadPage(page);
-  assert.equal(data.getRequests.filter(url=>url.startsWith('/storage')).length,0);
+  assert.equal(data.getRequests.filter(isScan).length,0);
   await page.locator('[data-page=settings]').click();
   assert.equal(await page.locator('#storage-report').isHidden(),true);
   assert.match(await page.locator('#storage-status').textContent(),/not calculated|calculate|not measured/i);
@@ -13,28 +15,28 @@ test('disk usage is calculated only on demand and stays independent of project s
   const configs=JSON.stringify(data.configs);
   for(let i=0;i<3;i++)await page.evaluate(()=>refresh());
   await page.locator('[data-page=overview]').click();await page.locator('[data-page=settings]').click();
-  assert.equal(data.getRequests.filter(url=>url.startsWith('/storage')).length,0,'polls and opening Settings do not scan');
+  assert.equal(data.getRequests.filter(isScan).length,0,'polls and opening Settings do not scan');
   await (await visibleControl(page,'#storage-calculate')).click();
   await page.waitForFunction(()=>!document.querySelector('#storage-report').hidden);
-  assert.equal(data.getRequests.filter(url=>url.startsWith('/storage')).length,1);
-  assert.equal(data.getRequests.find(url=>url.startsWith('/storage')),`/storage?project=${projectId(1)}`);
+  assert.equal(data.getRequests.filter(isScan).length,1);
+  assert.equal(data.getRequests.find(isScan),`/storage?project=${projectId(1)}`);
   assert.match(await page.locator('#storage-project').textContent(),/^0\s*(?:B|bytes)$/);
   assert.match(await page.locator('#storage-total').textContent(),/16.*KiB/);
   assert.match(await page.locator('#storage-scanned').textContent(),/\d/);
   assert.match(await page.locator('#storage-panel').textContent(),/chang|snapshot|scan/i);
   assert.match(await page.locator('#storage-panel').textContent(),/native|Claude.*Codex/i);
   for(let i=0;i<3;i++)await page.evaluate(()=>refresh());
-  assert.equal(data.getRequests.filter(url=>url.startsWith('/storage')).length,1);
+  assert.equal(data.getRequests.filter(isScan).length,1);
   assert.equal(await page.locator('[form=settings-form]').isDisabled(),true);
   assert.equal(JSON.stringify(data.configs),configs);assert.equal(data.requests.length,0);
   await reloadPage(page);await page.locator('[data-page=settings]').click();
   assert.equal(await page.locator('#storage-report').isHidden(),true,'reload does not present a stale persisted measurement');
-  assert.equal(data.getRequests.filter(url=>url.startsWith('/storage')).length,1,'reload never scans automatically');
+  assert.equal(data.getRequests.filter(isScan).length,1,'reload never scans automatically');
 }));
 
 test('disk usage remains single-flight and rejects stale results after project A to B to A', async () => fixture(async (page,data) => {
   await manualPolling(page);await reloadPage(page);await page.locator('[data-page=settings]').click();
-  const held=await holdRequest(page,'**/storage*','GET');
+  const held=await holdRequest(page,url=>url.pathname==='/storage','GET');
   try {
     await (await visibleControl(page,'#storage-calculate')).click();await held.started;
     assert.equal(await page.locator('#storage-calculate').isDisabled(),true);
@@ -50,18 +52,18 @@ test('disk usage remains single-flight and rejects stale results after project A
     await page.waitForFunction(()=>state.selectedProject===projectId(1)&&refreshPending===0);
     held.release();await held.remove();
     await page.waitForFunction(()=>!document.querySelector('#storage-calculate').disabled);
-    assert.equal(data.getRequests.filter(url=>url.startsWith('/storage')).length,1);
+    assert.equal(data.getRequests.filter(isScan).length,1);
     assert.equal(await page.locator('#storage-report').isHidden(),true,'an earlier calculation is stale even when its project becomes selected again');
     assert.match(await page.locator('#storage-status').textContent(),/not calculated/i);
     await (await visibleControl(page,'#storage-calculate')).click();
     await page.waitForFunction(()=>!document.querySelector('#storage-report').hidden);
-    assert.equal(data.getRequests.filter(url=>url.startsWith('/storage')).length,2);
+    assert.equal(data.getRequests.filter(isScan).length,2);
   } finally {held.release();await held.remove();}
 }));
 
 test('disk usage invalidates asynchronous project selection before its first render', async () => fixture(async page => {
   await manualPolling(page);await reloadPage(page);await page.locator('[data-page=settings]').click();
-  const scan=await holdRequest(page,'**/storage*','GET'),overview=await holdRequest(page,new RegExp(`/overview\\?project=${projectId(3)}(?:&|$)`),'GET');
+  const scan=await holdRequest(page,url=>url.pathname==='/storage','GET'),overview=await holdRequest(page,new RegExp(`/overview\\?project=${projectId(3)}(?:&|$)`),'GET');
   try {
     await (await visibleControl(page,'#storage-calculate')).click();await scan.started;
     await page.locator('[data-open=project-dialog]:visible').click();
@@ -92,7 +94,7 @@ test('disk usage labels partial lower bounds, escapes paths and preserves select
   for(let i=0;i<3;i++)await page.evaluate(()=>refresh());
   assert.equal(await page.evaluate(()=>getSelection().toString()),selected);
   assert.equal(await page.evaluate(()=>window.selectedNode.isConnected),true);
-  assert.equal(data.getRequests.filter(url=>url.startsWith('/storage')).length,1);
+  assert.equal(data.getRequests.filter(isScan).length,1);
   assert.equal(await page.getByRole('status',{name:'Disk usage calculation',exact:true}).count(),1);
 }));
 
@@ -122,9 +124,9 @@ test('disk usage errors retain only the current scope result and invalid values 
 test('disk usage supports all-project totals without requiring a selected project', async () => fixture(async (page,data) => {
   data.projects=[];
   await manualPolling(page);await reloadPage(page);await page.locator('[data-page=settings]').click();
-  assert.equal(data.getRequests.filter(url=>url.startsWith('/storage')).length,0);
+  assert.equal(data.getRequests.filter(isScan).length,0);
   await (await visibleControl(page,'#storage-calculate')).click();await page.waitForFunction(()=>!document.querySelector('#storage-report').hidden);
-  assert.equal(data.getRequests.find(url=>url.startsWith('/storage')),'/storage');
+  assert.equal(data.getRequests.find(isScan),'/storage');
   assert.match(await page.locator('#storage-scope').textContent(),/all projects.*no project selected/i);
   assert.equal(await page.locator('#storage-project').isHidden(),true);
   assert.match(await page.locator('#storage-all-projects').textContent(),/4.*KiB/);

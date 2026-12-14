@@ -181,6 +181,10 @@ acom storage purge-trash logs BATCH_UUID
 acom --project FORMER_PROJECT_UUID storage purge-trash project BATCH_UUID
 acom storage purge-trash metrics BATCH_UUID --global
 acom storage compact
+acom storage compact --projects FIRST_UUID,SECOND_UUID
+acom storage compactions
+acom storage compactions JOB_UUID
+acom storage cancel-compaction JOB_UUID
 ```
 
 The CLI defaults to the containing project. Use `--project UUID` for a specific project. `--all-projects` includes the installation. To read another page, repeat the same selection with `--offset NEXT_OFFSET --version VERSION` from the response. A version lasts up to five minutes. Scan again if it expires.
@@ -191,9 +195,13 @@ Pause working and idle agents in the project and wait for their workers to finis
 
 **What does Compact database do?** SQLite can leave empty space inside a file when records change. Keeping that space lets the database reuse it. Compaction gives it back to the disk by making a smaller, verified copy with the same records. It does not shorten conversations. For example, an 80 MiB database with 12 MiB of free pages might give back about 12 MiB. The review shows 304 MiB of temporary space needed to do the work. For a growing project, reusing those pages can save work. Consider compaction after a large cleanup if the project is quiet and the savings justify rewriting the file.
 
-Compaction temporarily blocks the selected project and supports core databases up to 2 GiB with acom’s normal rollback journal. Check **Free space required temporarily** (`minimum_temporary_bytes`). Staging and rollback need three times the main file size plus 64 MiB. For example, a 1 GiB file needs 3 GiB plus 64 MiB free.
+**Compact several projects.** Under **Cleanup**, set **Scope** to **All projects**, choose **Unused database pages**, and scan. Check individual projects or use **Select page**. Your selection carries across pages of that scan. Choose **Review selected** to see the savings estimate and temporary space for each database. Review up to 200 distinct projects in one batch. Start the queue with **Compact in background**. From the CLI, preview with `acom storage compact --projects FIRST_UUID,SECOND_UUID` and confirm with the same IDs in the same order.
 
-Above 512 MiB, the preview warns that confirmation also checks a 64 MiB limit per SQLite value, encoded row and index entry. A slow disk or a large project can exhaust the 30-second budget even below 2 GiB. A single I/O operation, rollback or final commit can take longer. Check the result before starting another review.
+While a project’s database is being compacted, its Overview temporarily hides the usual controls. For background jobs, choose **View progress** to see the current phase and project results. You can switch to other projects and keep working. The queue runs one at a time and checks eligibility, the reviewed file and free space again before each start. Busy, changed or newly active projects are skipped. A failure on one project leaves the others in the queue. Compaction uses acom’s normal rollback journal. Staging and rollback require three times the main file size plus 64 MiB free. A 5 GiB database needs 15 GiB plus 64 MiB. The peak shown for the queue is the largest individual requirement. Other writes can still consume that space.
+
+For a single project, **Review** and `acom storage compact` use the background queue automatically above 2 GiB. Above 512 MiB each SQLite value, encoded record and index entry must fit in 64 MiB. Large databases can take a long time. The ordinary single-project action up to 2 GiB has a 30-second work budget. A single I/O operation, rollback or final commit can take longer. Select the project with its checkbox or use `--projects UUID` to run it in the background without that deadline.
+
+Check **Storage & archives** or `acom storage compactions` for the current or latest job. Confirmation starts work. Check individual results for actual savings, skips and failures. Cancel before changes are applied to stop the current copy and the remaining projects. An application already in progress finishes first. Cancellation leaves completed projects compacted. The server retains the last eight jobs in memory. If a request loses its response, check the latest job before trying again. After a restart, scan again to check the files. Pending work does not restart automatically.
 
 The server verifies a private compacted copy, including row identities, before replacing the database contents. It refuses a changed verification result or a replacement that would not shrink the database. If the process is interrupted, private `.compact-` staging files may remain. Treat them as sensitive project data.
 

@@ -344,6 +344,145 @@ test('metric trash can be reviewed by exact scope, including a shared batch ID',
   assert.deepEqual(folders.map(name=>fs.existsSync(name)),[false,false,true,true]);
 }));
 
+const compactions = '/storage/compactions';
+const seedCompaction = (db, bytes = 1048576) => {
+  db.exec('CREATE TABLE spare(id INTEGER PRIMARY KEY, payload BLOB)');
+  db.prepare('INSERT INTO spare VALUES(1,zeroblob(?)),(2,zeroblob(65536))').run(bytes);
+  db.exec('DELETE FROM spare WHERE id=1');
+};
+async function waitForJob(api, id) {
+  const deadline = Date.now() + 15000;
+  while (Date.now() < deadline) {
+    const {job} = await api(`${compactions}/${id}`);
+    if (!['running','cancelling'].includes(job.state)) return job;
+    await new Promise(resolve => setTimeout(resolve, 15));
+  }
+  assert.fail('compaction job did not finish');
+}
+
+test('a compaction queue requires an exact, ordered, single-use owner review', async () => fixture(async ({api, cli, cores, projects, snapshot}) => {
+  cores.forEach((db, i) => seedCompaction(db, (1+i)*1048576));
+  const ids = projects.map(p => p.id).reverse(), first = ids[0], body = {projects:ids};
+  const initial = snapshot();
+  assert.deepEqual(await api(compactions), {job:null});
+  for (const projects of [null, 'all', [], [first, first], [null], [1], ['bad'], Array(201).fill(first)]) {
+    await api(compactions, 400, {projects});
+  }
+  for (const extra of [{path:'x'},{project:first},{confirm:null},{confirm:'false'},{preview_token:'ticket'},{confirm:true},{confirm:true,preview_token:''}]) {
+    await api(compactions, 400, {...body, ...extra});
+  }
+  await api(compactions, 400, {});
+  await api(compactions, 400, {...body, via:1});
+  await api(compactions, 403, {...body, via:11, via_project:projects[0].id});
+  await api(compactions+'/'+randomUUID()+'/cancel',403,{via:11,via_project:projects[0].id});
+  await api(compactions+'?project='+first, 400, body);
+  await api(compactions+'?limit=1', 400);
+  await api('/p/'+first+compactions, 400, body);
+  await api(compactions, 404, {projects:[first,randomUUID()]});
+  await api(compactions+'/invalid', 400);
+  await api(compactions+'/'+randomUUID(), 404);
+  await api(compactions+'/'+randomUUID()+'/cancel', 404, {});
+  const args = ['storage','compact','--projects',ids.join(',')];
+  cli(['--project',first,...args], false);
+  cli([...args,'--confirm'], false);
+  cli(['storage','cancel-compaction','bad'], false);
+  cli(['storage','compactions'], false, {ACOM_ID:'1'});
+  const review = cli(args);
+  assert.equal(review.preview,true);
+  assert.equal(review.expires_in,300);
+  assert.deepEqual(review.items.map(i=>i.project),ids);
+  assert.equal(review.estimated_bytes,review.items.reduce((n,r)=>n+r.estimated_bytes,0));
+  assert.equal(review.minimum_temporary_bytes,Math.max(...review.items.map(r=>r.minimum_temporary_bytes)));
+  for (const item of review.items) {
+    assert.equal(item.minimum_temporary_bytes,item.database_bytes*3+64*1048576);
+    assert.ok(!('preview_token' in item));
+  }
+  await api(compactions,409,confirm({projects:ids.toReversed()},review));
+  await api(compactions,409,confirm({projects:[first]},review));
+  await api(manage,409,confirm({action:'compact',project:first},review));
+  assert.deepEqual(snapshot(),initial);
+  assert.deepEqual(cli(['storage','compactions']),{job:null});
+  const started=cli([...args,'--confirm','--preview-token',review.preview_token]);
+  assert.equal(started.preview,false);
+  const job=await waitForJob(api,started.job.id);
+  assert.equal(job.state,'completed');
+  assert.deepEqual(job.items.map(i=>i.project),ids);
+  for (const row of job.items) {
+    assert.equal(row.state,'completed',JSON.stringify(row));
+    assert.ok(row.reclaimed_physical_bytes > 0);
+  }
+  assert.deepEqual(cli(['storage','compactions',job.id]),{job});
+  assert.deepEqual(cli(['storage','cancel-compaction',job.id]),{job});
+  await api(compactions+'/'+job.id+'/cancel',400,{force:true});
+  await api(compactions+'/'+job.id+'/cancel?x=true',400,{});
+  await api(compactions,409,confirm(body,review));
+  assert.deepEqual(snapshot(),initial);
+  for (const db of cores) {
+    assert.equal(db.prepare('PRAGMA integrity_check').get().integrity_check,'ok');
+    assert.equal(db.prepare('SELECT length(payload) AS n FROM spare').get().n,65536);
+  }
+}));
+
+test('multi-page reviews and statuses stay complete without saving a permanent receipt', async () => fixture(async ({api, root, home, shared}) => {
+  const saved = () => shared.prepare('SELECT count(*) AS n FROM command_receipts').get().n;
+  const ids = [];
+  for (let i=0;i<42;i++) {
+    const folder = path.join(root, 'p'+i+'x'.repeat(190));
+    fs.mkdirSync(folder);
+    const {id} = await api('/projects', 200, {path:folder});
+    ids.push(id);
+    const db = new DatabaseSync(path.join(home,'projects',id,'acom.db'),{timeout:5000});
+    try { seedCompaction(db, 8192); } finally { db.close(); }
+  }
+  const before = saved(), body = {projects:ids};
+  const preview = await api(compactions, 200, body);
+  assert.ok(JSON.stringify(preview).length>16000);
+  assert.deepEqual(preview.items.map(i=>i.project),ids);
+  const {job} = await api(compactions, 200, confirm(body,preview));
+  assert.deepEqual(job.items.map(i=>i.project),ids);
+  const cancel = await api(compactions+'/'+job.id+'/cancel', 200, {});
+  assert.equal(cancel.job.id,job.id);
+  const result = await waitForJob(api,job.id);
+  assert.deepEqual(result.items.map(i=>i.project),ids);
+  assert.ok(result.items.every(i=>['completed','cancelled'].includes(i.state)));
+  assert.equal(saved(),before);
+}));
+
+test('a queue skips changed and newly active projects, then continues in review order', async () => fixture(async ({api, projects, cores}) => {
+  cores.forEach(db=>seedCompaction(db));
+  const body={projects:projects.map(p=>p.id)};
+  const reviewed=await api(compactions,200,body);
+  cores[0].exec("UPDATE agents SET state='idle'");
+  cores[1].exec("UPDATE spare SET payload=zeroblob(65535) WHERE id=2");
+  await api(compactions,409,body);
+  const {job} = await api(compactions,200,confirm(body,reviewed));
+  const result = await waitForJob(api,job.id);
+  assert.deepEqual(result.items.map(i=>i.state),['skipped','skipped','completed'],JSON.stringify(result));
+  assert.match(result.items[0].error,/pause active agents/);
+  assert.match(result.items[1].error,/stale/);
+  assert.equal(cores[1].prepare('SELECT length(payload) AS n FROM spare').get().n,65535);
+  assert.deepEqual(cores.map(db=>db.prepare('PRAGMA freelist_count').get().freelist_count>0),[true,true,false]);
+}));
+
+
+test('publication failure retains the original, reports the failure and allows the next item',async()=>fixture(async({api,cores,projects,projectHomes})=>{
+  const body = {projects:projects.slice(0,2).map(p=>p.id)};
+  for (const db of cores.slice(0,2)) seedCompaction(db);
+  const preview=await api(compactions,200,body);
+  const file=path.join(projectHomes[0],'acom.db'), before=fs.readFileSync(file);
+  cores[0].exec('BEGIN IMMEDIATE');
+  try {
+    const {job}=await api(compactions,200,confirm(body,preview));
+    const result=await waitForJob(api,job.id);
+    assert.equal(result.state,'failed');
+    assert.deepEqual(result.items.map(i=>i.state),['failed','completed']);
+    assert.match(result.items[0].error,/busy|locked/);
+    assert.deepEqual(fs.readFileSync(file),before);
+    assert.deepEqual(fs.readdirSync(projectHomes[0]).filter(name=>name.startsWith('.compact-')),[]);
+    assert.equal(cores[1].prepare('PRAGMA freelist_count').get().freelist_count,0);
+  } finally { cores[0].exec('ROLLBACK'); }
+}));
+
 test('compaction through the owner CLI preserves public identities, core records and shared databases',async()=>fixture(async({api,cli,cores,projects,projectHomes,snapshot})=>{
   const db=cores[0], project=projects[0].id;
   db.exec(`INSERT INTO locks(project,name,about,created_at) VALUES(1,'keep1','x',2),(1,'gap','x',2),(1,'keep2','x',2);
@@ -434,6 +573,50 @@ test('real storage UI previews current log and trash targets and displays the ac
     await page.locator('#space-apply').click();
     await page.locator('#space-status').filter({hasText:'freed on disk'}).waitFor();
     assert.equal(cores[0].prepare('PRAGMA freelist_count').get().freelist_count,0);
+    assert.deepEqual(errors,[]);
+  } finally { await browser.close(); }
+}));
+
+test('the browser reviews and runs one real queue across stopped projects', {
+  skip:process.env.ACOM_BROWSER_TEST!=='1'
+}, async()=>fixture(async ({base,projects,cores,api})=>{
+  const browser=await launchBrowser();
+  try {
+    cores.forEach((db,i)=>seedCompaction(db,(i+1)*1048576));
+    const page=await browser.newPage({viewport:{width:1360,height:880}});
+    page.setDefaultTimeout(15000);
+    const errors=[];page.on('pageerror',e=>errors.push(e.message));
+    await page.goto(`${base}/?project=${projects[0].id}`);
+    await page.locator('#live-text').filter({hasText:'live'}).waitFor();
+    await page.locator('[data-page=storage]').click();
+    await page.locator('[data-space-view=cleanup]').click();
+    await page.locator('#space-scope').selectOption('');
+    await page.locator('#space-category').selectOption('compact');
+    const scan = async () => {
+      const response = page.waitForResponse(r=>new URL(r.url()).pathname==='/storage/details');
+      await page.locator('#space-scan').click();
+      return (await response).json();
+    };
+    let report = await scan();
+    for (let attempt=0;report.complete===false && attempt<3;attempt++) {
+      await page.locator('#space-status').filter({hasText:'Partial scan'}).waitFor();
+      report = await scan();
+    }
+    assert.equal(report.total,3,JSON.stringify(report));
+    await page.locator('#space-select').click();
+    assert.equal(await page.locator('#space-report input:checked').count(),3,JSON.stringify(report));
+    await page.locator('#space-selected').click();
+    await page.locator('#space-review-status').filter({hasText:'Review expires'}).waitFor();
+    assert.equal(await page.locator('#space-impact li').count(),3);
+    assert.match(await page.locator('#space-impact').innerText(),/temporary/i);
+    assert.deepEqual(await api(compactions),{job:null});
+    await page.locator('#space-apply').click();
+    await page.locator('#space-job-summary').filter({hasText:'3 compacted'}).waitFor();
+    assert.match(await page.locator('#space-job-summary').innerText(),/freed on disk/);
+    const {job}=await api(compactions);
+    assert.equal(job.state,'completed');
+    assert.deepEqual(job.items.map(i=>i.project),projects.map(p=>p.id).reverse());
+    for (const db of cores) assert.equal(db.prepare('PRAGMA freelist_count').get().freelist_count,0);
     assert.deepEqual(errors,[]);
   } finally { await browser.close(); }
 }));

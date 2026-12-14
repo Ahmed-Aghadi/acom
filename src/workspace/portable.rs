@@ -43,6 +43,7 @@ impl Workspace {
         let _lifecycle = self.lifecycle();
         self.require_running()?;
         let engine = self.lookup(id)?;
+        let _available = engine.available()?;
         let project = self.record(id)?;
         let stage = Stage::new(&self.home.join("projects"))?;
         let snapshot = engine.snapshot_state(&stage.0)?;

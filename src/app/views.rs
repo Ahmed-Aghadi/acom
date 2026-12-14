@@ -214,7 +214,10 @@ impl App {
             sort,
             "last_paused" | "last_resumed" | "last_closed" | "last_reopened"
         );
-        self.dashboard_counts_locked(&self.lock(), history)
+        match self.directory().as_ref() {
+            Some(snapshot) => Ok(snapshot.counts.clone()),
+            None => self.dashboard_counts_locked(&self.lock(), history),
+        }
     }
 
     // Read the newest message and activity by primary key. Aggregating either
@@ -225,7 +228,7 @@ impl App {
          (SELECT CASE WHEN at>0 THEN at END FROM activity ORDER BY id DESC LIMIT 1)
          FROM view_revisions WHERE name IN ('threads','messages','members','member_intervals','user_reads')";
 
-    pub(crate) fn dashboard_counts_locked(&self, st: &St, history: bool) -> R<(Value, i64, bool)> {
+    pub(super) fn dashboard_counts_locked(&self, st: &St, history: bool) -> R<(Value, i64, bool)> {
         let (agents_version, unread_version, last_message, last_activity) = st
             .db
             .prepare_cached(Self::DASHBOARD_REVISIONS)?
@@ -287,7 +290,14 @@ impl App {
     }
 
     pub(crate) fn project_revision(&self) -> R<String> {
-        let counters = Revisions::read(&self.lock())?;
+        match self.directory().as_ref() {
+            Some(snapshot) => Ok(snapshot.revision.clone()),
+            None => self.project_revision_locked(&self.lock()),
+        }
+    }
+
+    pub(super) fn project_revision_locked(&self, st: &St) -> R<String> {
+        let counters = Revisions::read(st)?;
         self.revision_for(
             &[
                 "projects",

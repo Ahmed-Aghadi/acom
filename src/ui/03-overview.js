@@ -180,8 +180,14 @@
       }
     }
 
+    $('#overview-progress').addEventListener('click', () => $('[data-page="storage"]').click());
     function renderProject() {
       const p = state.project;
+      const compacting = !!p && p.id === state.compactingProject;
+      $('#overview-compaction').hidden = !compacting;
+      $('#overview-progress').hidden = !state.compactionBackground;
+      $('#page-overview').classList.toggle('compacting', compacting);
+      if (compacting) $('[data-open="launch-dialog"]').disabled = true;
       if (p && !state.projects.some(project => project.id === p.id)) state.projects = [...state.projects, p];
       setHTML($('#project-select'), state.projects.length ? projectOptions(state.selectedProject) : '<option>No projects yet</option>');
       $('#project-select').disabled = state.saving || !state.projects.length;
@@ -190,7 +196,7 @@
       setText($('#workspace-project'), p?.name || (p ? `Project #${p.id}` : 'Workspace'));
       $('#workspace-project').title = p?.path || '';
       setText($('#project-url'), state.url || '');
-      $('#remove-project').disabled = state.saving || !p || p.truncated || pendingProjectRemovals.has(p.id) || (p.agents ?? state.pages.agents?.total ?? state.agents.length) > 0;
+      $('#remove-project').disabled = compacting || state.saving || !p || p.truncated || pendingProjectRemovals.has(p.id) || (p.agents ?? state.pages.agents?.total ?? state.agents.length) > 0;
       $('#remove-project').title = state.agents.length ? 'Projects with agents cannot be removed' : 'Remove project registration';
       const unread = state.unreadTotal ?? state.projects.reduce((n, p) => n + (p.unread || 0), 0);
       $('#unread-total').hidden = !unread;

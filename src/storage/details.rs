@@ -53,12 +53,20 @@ pub(crate) enum Action {
     Compact {
         project: String,
     },
+    Compactions {
+        projects: Vec<String>,
+    },
+}
+
+enum Reviewed {
+    Single(String),
+    Background(Vec<compact::jobs::Plan>),
 }
 
 struct Review {
     action: Action,
     ticket: String,
-    target: String,
+    target: Reviewed,
     created: Instant,
 }
 
@@ -286,7 +294,7 @@ impl Workspace {
     }
 
     pub(crate) fn manage_storage(
-        &self,
+        self: &std::sync::Arc<Self>,
         action: Action,
         ticket: Option<String>,
         by: &str,
@@ -319,17 +327,41 @@ impl Workspace {
         } else {
             None
         };
-        let result = action.run(self, target.as_deref(), by);
-        if target.is_some() {
+        if let Some(target) = target {
+            let result = match target {
+                Reviewed::Background(plans) => self.enqueue_compactions(plans),
+                Reviewed::Single(token) => action.run(self, Some(&token), by),
+            };
             self.forget_storage_reports();
             return result;
         }
-        let mut preview = result?;
-        let target = preview["preview_token"]
-            .as_str()
-            .filter(|token| !token.is_empty())
-            .ok_or_else(|| Fail(500, "cleanup preview missing fingerprint".into()))?
-            .to_owned();
+        let (mut preview, target) = match &action {
+            Action::Compactions { projects } => {
+                let (preview, plans) = compact::jobs::review(self, projects)?;
+                (preview, Reviewed::Background(plans))
+            }
+            Action::Compact { project } => {
+                let plan = compact::preview(self, project, false)?;
+                let mut preview = plan.item.clone();
+                preview["preview"] = json!(true);
+                let target = if plan.background {
+                    preview["background"] = json!(true);
+                    Reviewed::Background(vec![plan])
+                } else {
+                    Reviewed::Single(plan.token)
+                };
+                (preview, target)
+            }
+            _ => {
+                let preview = action.run(self, None, by)?;
+                let target = preview["preview_token"]
+                    .as_str()
+                    .filter(|token| !token.is_empty())
+                    .ok_or_else(|| Fail(500, "cleanup preview missing fingerprint".into()))?
+                    .to_owned();
+                (preview, Reviewed::Single(target))
+            }
+        };
         let ticket = unique_id()?;
         preview["preview_token"] = json!(ticket);
         preview["expires_in"] = json!(LIFETIME.as_secs());
@@ -358,6 +390,18 @@ impl Action {
                 }
             }
             Self::Compact { project } => validate_uuid(project)?,
+            Self::Compactions { projects } => {
+                if !(1..=200).contains(&projects.len()) {
+                    return Err(bad("projects must contain 1–200 project IDs"));
+                }
+                let mut seen = HashSet::new();
+                for project in projects {
+                    validate_uuid(project)?;
+                    if !seen.insert(project) {
+                        return Err(bad("projects cannot contain duplicate IDs"));
+                    }
+                }
+            }
             Self::Trash {
                 project,
                 category,
@@ -381,7 +425,13 @@ impl Action {
 
     fn run(&self, ws: &Workspace, target: Option<&str>, by: &str) -> R<Value> {
         match self {
-            Self::Compact { project } => compact::manage(ws, project, target, by),
+            Self::Compact { project } => compact::apply(
+                ws,
+                project,
+                target.ok_or_else(|| bad("missing compact review"))?,
+                None,
+            ),
+            Self::Compactions { .. } => Err(bad("missing background compaction review")),
             Self::Logs { project, agent } => {
                 require_evidence_clear(ws, Some(project), Some(*agent))?;
                 logs::manage(ws, project, *agent, target, by)
@@ -429,7 +479,7 @@ mod tests {
                 version,
             )
         };
-        let purge = |ws: &Workspace, token| {
+        let purge = |ws: &std::sync::Arc<Workspace>, token| {
             ws.manage_storage(
                 Action::Trash {
                     project: Some(project.clone()),

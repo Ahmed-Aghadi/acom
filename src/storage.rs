@@ -26,6 +26,7 @@ const MAX_DURATION: Duration = Duration::from_secs(10);
 pub(crate) struct State {
     scan: Mutex<()>,
     cache: Mutex<details::Cache>,
+    compactions: Mutex<compact::jobs::Queue>,
 }
 
 #[derive(Default)]
@@ -301,13 +302,21 @@ fn require_stopped(st: &crate::app::St) -> R<()> {
 
 impl Workspace {
     fn begin_scan(&self) -> R<std::sync::MutexGuard<'_, ()>> {
-        match self.storage.scan.try_lock() {
-            Ok(guard) => Ok(guard),
-            Err(TryLockError::Poisoned(error)) => Ok(error.into_inner()),
-            Err(TryLockError::WouldBlock) => Err(conflict(
-                "a storage calculation is already running; try again later",
-            )),
+        let guard = match self.storage.scan.try_lock() {
+            Ok(guard) => guard,
+            Err(TryLockError::Poisoned(error)) => error.into_inner(),
+            Err(TryLockError::WouldBlock) => {
+                return Err(conflict(
+                    "a storage calculation is already running; try again later",
+                ));
+            }
+        };
+        if self.compaction_active() {
+            return Err(conflict(
+                "a database compaction is running. Check its progress before scanning or reviewing storage.",
+            ));
         }
+        Ok(guard)
     }
 
     pub fn storage_usage(&self, project: Option<&str>) -> R<Value> {
