@@ -189,7 +189,11 @@ For `move-logs`, `purge-trash` and `compact`, review the preview, then repeat th
 
 Pause active agents in the project and wait for workers to finish before moving logs or compacting. An unresolved issue can protect the affected captures even after acknowledgement. Keep their evidence. A detached batch needs its own review. Unknown files, links and unfinished project moves can block its removal. Storage cleanup never traverses the project source folder or external provider homes.
 
-Compaction temporarily blocks the selected project and needs free disk space for staging and rollback. Check `minimum_temporary_bytes`. It supports core databases up to 512 MiB using acom’s normal rollback journal. The server verifies a private compacted copy, including row identities, before replacing the database contents. It refuses a changed verification result or a replacement that would not shrink the database. If the process is interrupted, private `.compact-` staging files may remain. Treat them as sensitive project data.
+Compaction temporarily blocks the selected project and supports core databases up to 2 GiB with acom’s normal rollback journal. Check **Free space required** (`minimum_temporary_bytes`). Staging and rollback need three times the main file size plus 64 MiB. For example, a 1 GiB file needs 3 GiB plus 64 MiB free.
+
+Above 512 MiB, the preview warns that confirmation also checks a 64 MiB limit per SQLite value, encoded row and index entry. A slow disk or a large project can exhaust the 30-second budget even below 2 GiB. A single I/O operation, rollback or final commit can take longer. Check the result before starting another review.
+
+The server verifies a private compacted copy, including row identities, before replacing the database contents. It refuses a changed verification result or a replacement that would not shrink the database. If the process is interrupted, private `.compact-` staging files may remain. Treat them as sensitive project data.
 
 ### Retention by age
 
