@@ -43,7 +43,7 @@ async function prepare(page,source=rows) {
     if (!body.confirm) {
       Object.assign(result,{preview_token:token,expires_in:300});
       if(body.action==='trash')result.largest_files=[7,15,8,1].map((id,i)=>({name:id+'.db',bytes:[64,32,12,4][i]*mb}));
-      if(body.action==='compact')result.minimum_temporary_bytes=284*mb;
+      if(body.action==='compact')result.minimum_temporary_bytes=304*mb;
     }
     else Object.assign(result,{applied:true,batch});
     return route.fulfill({json:result});
@@ -80,9 +80,11 @@ test('storage explorer scans only on request, drills down, preserves selected te
   const {calls,writes} = await prepare(page);
   await page.evaluate(()=>refresh());
   assert.deepEqual(calls,[]);
+  assert.match(await page.locator('#space-description').innerText(), /scanning changes nothing/i);
   await capture(page,'#space-panel','initial');
   await scan(page);
   assert.deepEqual(calls,[{view:'projects',limit:'10'}]);
+  assert.match(await page.locator('#space-description').innerText(), /Cleanup/);
   await capture(page,'#space-panel','projects');
   const text = await selectText(page,'.space-id strong');
   await page.evaluate(()=>refresh());
@@ -99,6 +101,8 @@ test('storage explorer scans only on request, drills down, preserves selected te
   assert.equal(calls.at(-1).category,'compact');
   await page.locator('#space-category').selectOption('');
   await scan(page);
+  assert.match(await page.locator('#space-report li').nth(0).innerText(),/Permanently deletes/);
+  assert.match(await page.locator('#space-report li').nth(2).innerText(),/Keeps every record/);
   await capture(page,'#space-panel','cleanup');
   await page.locator('#space-age').selectOption('30');
   assert.equal(await page.locator('#space-report').isHidden(),true);
@@ -234,7 +238,12 @@ test('storage confirmation locks the reviewed target, reports loss and invalidat
   await page.locator('#space-status').filter({hasText:'permanently deleted'}).waitFor();
   assert.deepEqual(writes.at(-1),{...writes[0],confirm:true,preview_token:token});
   await scan(page);await review(page,2);
-  assert.match(await page.locator('#space-impact').innerText(),/284 MiB/);
+  const explanation = await page.locator('#space-impact').innerText();
+  assert.match(explanation,/Free space required temporarily\s+304 MiB/);
+  assert.match(explanation,/Estimated savings\s+12 MiB/);
+  assert.match(explanation,/keeps every saved record/i);
+  assert.equal((explanation.match(/12 MiB/g) || []).length,1);
+  await capture(page,'#space-review','compact');
   await apply.click();
   await page.locator('#space-status').filter({hasText:'Database compacted'}).waitFor();
   assert.deepEqual(writes.at(-1),{action:'compact',project:first,confirm:true,preview_token:token});
@@ -263,6 +272,21 @@ test('storage continuations reuse their version and stale results cannot cross p
   } finally {wait.resolve();}
   await page.waitForFunction(()=>!document.querySelector('#space-scan').matches('[aria-disabled=true]'));
   assert.equal(await page.locator('#space-report').isHidden(),true);
+}));
+
+test('compaction requires a current estimate and a temporary space requirement',async()=>fixture(async page=>{
+  const {writes} = await prepare(page);
+  await view(page,'cleanup');await scan(page);
+  const preview = {action:'compact',...compact,preview:true,preview_token:token,expires_in:300};
+  for(const extra of [{},{minimum_temporary_bytes:0},{minimum_temporary_bytes:304*mb,estimated_bytes:6*mb}]) {
+    await page.route('**/storage/manage',route=>route.fulfill({json:{...preview,...extra}}),{times:1});
+    await page.locator('[data-space-link=review]').nth(2).click();
+    await page.waitForFunction(()=>!document.querySelector('#space-scan').matches('[aria-disabled=true]'));
+    assert.equal(await page.locator('#space-apply').isDisabled(),true);
+    assert.equal(await page.locator('#space-impact').isHidden(),true);
+    await page.locator('#space-cancel').click();
+  }
+  assert.deepEqual(writes,[]);
 }));
 
 test('a changed or malformed preview never enables confirmation and an uncertain write clears the old result',async()=>fixture(async page=>{

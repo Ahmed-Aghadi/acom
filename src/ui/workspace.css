@@ -297,9 +297,9 @@ button.meter:hover { background:var(--surface); }
 .space-review-body { padding:24px; overflow-wrap:anywhere; }
 #space-review-target strong { font-size:16px; }
 #space-review-status { color:var(--secondary); font-size:13px; }
-.space-facts { margin:20px 0; gap:12px; }
-.space-facts div { flex:1 1 110px; background:var(--surface); padding:12px; font-size:12px; color:var(--secondary); border-radius:10px; }
-.space-facts strong { display:block; margin-top:4px; font-size:17px; color:var(--ink); }
+.space-facts { margin:20px 0; gap:12px; align-items:stretch; }
+.space-facts div { display:flex; flex-direction:column; gap:4px; flex:1 1 110px; background:var(--surface); padding:12px; font-size:12px; color:var(--secondary); border-radius:10px; }
+.space-facts strong { margin-top:auto; font-size:17px; color:var(--ink); }
 .space-sample { border-block:1px solid var(--line); padding-block:10px; font-size:13px; }
 .space-sample summary { cursor:pointer; color:var(--accent); font-weight:600; }
 .space-sample ul { list-style:none; margin:10px 0 0; padding:0; }

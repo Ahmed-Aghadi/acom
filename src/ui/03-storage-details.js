@@ -5,10 +5,10 @@
       const dialog = $('#space-review'), apply = $('#space-apply'), ack = $('#space-ack input');
       const labels = {projects:'projects', agents:'agents', core:'core data', cleanup:'cleanup options'};
       const descriptions = {
-        projects:'Compare allocated disk space across registered projects. Select a project’s agents or core data for a closer look.',
-        agents:'Compare captured output and session copies. Shared project data appears under Core data.',
-        core:'SQLite pages by table, including indexes. Free pages can be reused. These figures exclude separate journal files.',
-        cleanup:'Review one item at a time. Moving logs keeps a copy in trash. Nothing is deleted automatically.'
+        projects:'Scan projects to see how much disk space each one uses. Scanning changes nothing.',
+        agents:'Compare logs and session backups by agent. Core data shows the shared project database.',
+        core:'See how much space each table and its indexes use. The database can reuse free pages. Separate journal files are excluded.',
+        cleanup:'Choose Review to see what you can free and what you would lose. Nothing changes until you confirm.'
       };
       const batches = {logs:'Output logs',native:'Session backups',project:'Removed project',metrics:'Metric history'};
       const stores = {registry:'Registry',shared:'Shared data',issues:'Issue journal',core:'Project database'};
@@ -66,7 +66,10 @@
           button.setAttribute('aria-pressed', String(view === button.dataset.spaceView));
         }
         const days = filters().older_than_days;
-        setText($('#space-description'),descriptions[view] + (days ? ' Age uses the newest modification. Unknown ages and free pages are excluded.' : ''));
+        const hint = view === 'projects' && report?.items.length
+          ? 'Choose Agents for logs and session backups, Core data for tables, or Cleanup to preview savings.'
+          : descriptions[view];
+        setText($('#space-description'),hint + (days ? ' Age uses the newest modification. Unknown ages and free pages are excluded.' : ''));
         setText(scanButton,active && loading === 'scan' ? 'Scanning…' : report ? 'Scan again' : `Scan ${labels[view]}`);
         const summary = report && `${report.complete?'':'Partial scan · Some items or sizes may be missing · '}${fmt(report.total)} ${report.total===1?'result':'results'} · ${when(report.as_of)}${report.limited?' · Scan limit reached':''}${report.skipped?' · '+fmt(report.skipped)+' skipped':''}`;
         const message = active && loading ? ({scan:'Scanning storage…', page:'Loading page…', preview:'Checking selection…', confirm:'Applying cleanup…'})[loading]
@@ -152,12 +155,13 @@
         } else if (row.kind === 'table') {
           detail = distribution([['Table',row.table_bytes,'accent'],['Indexes',row.index_bytes,'info']],row.bytes);
         } else if (row.kind==='free' || row.kind==='overhead') {
-          detail = row.kind==='free'?'Available for SQLite to reuse':'Internal database pages';
-          if (row.kind==='free' && row.project && row.bytes>0) actions = link('compact','Check compaction');
+          detail = row.kind==='free'?'Empty space the database can reuse':'Internal database pages';
+          if (row.kind==='free' && row.project && row.bytes>0) actions = link('compact','See savings');
         } else {
           const modified = row.modified_at>0 && row.modified_at<=report.as_of ? when(row.modified_at) : 'Unknown';
           const files = row.kind==='compact'?'':`<span>${fmt(row.files)} ${row.files===1?'file':'files'} · Modified ${modified}</span>`;
-          const estimate = row.kind==='logs'?'Moves to trash · 0 B freed now':`Estimated release · ${sizeOf(row.estimated_bytes)}`;
+          const effect = row.kind==='compact'?'Keeps every record':'Permanently deletes this batch';
+          const estimate = row.kind==='logs'?'Moves to trash · 0 B freed now':`${effect} · About ${sizeOf(row.estimated_bytes)} back`;
           detail = `<div class="space-estimate">${files}<strong>${esc(row.blocked || estimate)}</strong></div>`;
           if (!row.blocked) actions = link('review','Review');
         }
@@ -211,18 +215,18 @@
         const copy = {
           logs:['These activity and error logs will leave the agent view. Pause active agents until the move finishes.',
             'The files stay in acom trash for manual recovery. Session backups, messages, receipts and accounting are unchanged.'],
-          compact:['acom will rewrite the stopped project’s core database and check its records and identifiers before publishing the copy.',
-            'Saved records stay intact. Compaction needs temporary space and may briefly block the project. Actual savings depend on SQLite and the filesystem.'],
+          compact:['Compaction removes empty space from the database file and keeps every saved record. If you do nothing, the database can reuse that space.',
+            'Pause active agents first. The project is unavailable while acom makes and checks a smaller copy. Temporary space is needed for the copy and for rollback. Actual savings may vary.'],
           trash:[losses[data.category],'There is no undo. Other batches, current projects and external provider data are unchanged.']
         }[data.action];
-        const temp = count(data.minimum_temporary_bytes)
-          ? `<div>Free space required<strong>${sizeOf(data.minimum_temporary_bytes)}</strong></div>` : '';
+        const size = data.action==='compact'
+          ? `<div>Free space required temporarily<strong>${sizeOf(data.minimum_temporary_bytes)}</strong></div>`
+          : `<div>${fmt(data.files)} ${data.files===1?'file':'files'}<strong>${sizeOf(data.bytes)}</strong></div>`;
         const files = data.largest_files;
         const sample = Array.isArray(files) && files.length ? `<details class="space-sample">
           <summary>${files.length===data.files?'Files in this batch':'Largest '+fmt(files.length)+' files'}</summary>
           <ul role="list">${files.map(file=>`<li><code>${esc(file.name)}</code><strong>${sizeOf(file.bytes)}</strong></li>`).join('')}</ul></details>` : '';
-        return `<div class="space-facts"><div>${data.action==='compact'?'Unused pages':fmt(data.files)+(data.files===1?' file':' files')}
-          <strong>${sizeOf(data.bytes)}</strong></div><div>Estimated release <strong>${sizeOf(data.estimated_bytes)}</strong></div>${temp}</div>
+        return `<div class="space-facts">${size}<div>Estimated savings<strong>${sizeOf(data.estimated_bytes)}</strong></div></div>
           <p id="space-impact-summary">${esc(copy[0])}</p><p>${esc(copy[1])}</p>${sample}`;
       }
       async function preview(row) {
@@ -254,11 +258,13 @@
             if (!current()) return;
             if (!matches(data,body) || data.preview!==true || !uuid(data.preview_token) || !count(data.bytes)
                 || !count(data.estimated_bytes) || (action!=='compact' && !count(data.files)) || !count(data.expires_in)
+                || (action==='compact' && (!count(data.minimum_temporary_bytes) || !data.minimum_temporary_bytes))
                 || (action==='trash' && (!Array.isArray(data.largest_files) || data.largest_files.length!==Math.min(12,data.files)
                     || !data.largest_files.every(file=>typeof file?.name==='string' && count(file.bytes))))) {
               throw new Error('Invalid preview. Nothing was confirmed.');
             }
             if (data.bytes !== (row.kind==='agent'?row.logs_bytes:row.bytes)
+                || (row.kind!=='agent' && data.estimated_bytes!==row.estimated_bytes)
                 || (action==='logs' && (!data.files || data.estimated_bytes!==0))
                 || (row.kind==='logs' && (data.modified_at!==row.modified_at || data.files!==row.files))
                 || (action==='trash' && (data.files!==row.files || data.modified_at!==row.modified_at))) {
