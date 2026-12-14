@@ -88,7 +88,7 @@ test('licenses is discoverable in global and command help without a server', asy
   assert.match(general.stdout.toString('utf8'), /\blicenses\b/);
   const command = await invoke(['licenses', '--help'], env, cwd);
   assert.equal(command.status, 0, command.stderr);
-  assert.match(command.stdout.toString('utf8'), /Usage: acom licenses/);
+  assert.ok(command.stdout.toString('utf8').includes(`Usage: ${path.basename(binary)} licenses`));
   assert.equal(command.stderr, '');
 }));
 
