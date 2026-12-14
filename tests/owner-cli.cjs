@@ -88,9 +88,14 @@ test('startup hold can be released from one project or globally without resuming
 test('owner prompt-rule commands isolate projects, reject stale edits and preview the selected audience',()=>fixture(async({ok,cli,file,project,second})=>{
   const settings=(id,...args)=>['--project',id,'settings',...args];
   const empty=await ok(settings(project.id,'prompt-rules'));
+  assert.equal(empty.rule_count,0);
+  assert.equal(empty.rule_limit,128);
   const rules=[{occasions:['wake'],audience:{type:'agents',ids:[1]},text:'Pick up the saved checklist.'}];
   const saved=file('rules.json',rules);
   await ok(settings(project.id,'set-prompt-rules','--file',saved,'--version',empty.version));
+  const retained=await ok(settings(project.id,'prompt-rules'));
+  assert.equal(retained.rule_count,1);
+  assert.equal(retained.agent_states['1'], 'idle');
   assert.deepEqual((await ok(settings(second.id,'prompt-rules'))).rules,[]);
   // A synthetic agent without a session receives the full first-turn briefing.
   const preview=id=>ok(settings(project.id,'prompt-preview','wake','--agent',id,'--max-bytes','65536'));

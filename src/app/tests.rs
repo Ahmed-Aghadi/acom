@@ -4705,8 +4705,22 @@ fn scoped_guidance_tracks_current_group_and_true_replacement_lineage() {
             .count(),
         1
     );
+    {
+        let st = app.lock();
+        st.db
+            .execute("UPDATE agents SET state='replaced' WHERE id=1", [])
+            .unwrap();
+        st.db
+            .execute("UPDATE agents SET state='closed' WHERE id=4", [])
+            .unwrap();
+    }
     let data = app.prompt_rules(pid).unwrap();
     assert_eq!(data["successors"]["1"], json!([4]));
+    assert_eq!(data["rule_count"], 2);
+    assert_eq!(data["rule_limit"], 128);
+    assert_eq!(data["agent_states"]["1"], "replaced");
+    assert_eq!(data["agent_states"]["4"], "closed");
+    assert!(data["agent_states"].get("3").is_none());
     let bad = vec![
         serde_json::from_value(rule(
             json!({"type":"agents","ids":[2]}),
@@ -4726,6 +4740,7 @@ fn scoped_guidance_tracks_current_group_and_true_replacement_lineage() {
     assert_eq!(app.prompt_rules(pid).unwrap()["rules"], rules);
     app.set_prompt_rules(pid, data["version"].as_str().unwrap(), vec![])
         .unwrap();
+    assert_eq!(app.prompt_rules(pid).unwrap()["rule_count"], 0);
     assert!(
         !app.compaction_guidance(4)
             .unwrap()

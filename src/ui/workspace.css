@@ -783,6 +783,11 @@ button.copy-button { display: inline-grid; place-items: center; flex: none; widt
 #prompt-rule-form details > .form-grid {margin:8px 0 0;}
 #prompt-rules-dialog:has(#prompt-rule-form:not([hidden])) :is(#prompt-rule-new,#prompt-rule-list button) {display:none;}
 #prompt-rule-list .actions {flex-wrap:wrap; margin-bottom:.5rem}
+.prompt-rule-entry {padding:16px 0; border-top:1px solid var(--line); overflow-wrap:anywhere;}
+.prompt-rule-entry .actions > div {flex:1 1 180px; min-width:0;}
+.prompt-rule-entry .actions > div > div {font-size:13px; color:var(--secondary); margin-top:4px;}
+.prompt-rule-entry summary {cursor:pointer; color:var(--accent); font-weight:500;}
+.prompt-rule-entry .prompt-preview-text {padding:12px; border:1px solid var(--line); border-radius:8px;}
 :is(#launch-permissions,#agent-permissions) > .meta { white-space: normal; overflow-wrap: anywhere; }
 #agent-subscription-items .event > div { min-width: 0; overflow-wrap: anywhere; }
 .agent-log { margin:8px 0 0; overflow:auto; overscroll-behavior:contain; overflow-anchor:none; border:1px solid var(--line); border-radius:8px; background:var(--bg); }

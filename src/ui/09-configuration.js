@@ -266,15 +266,23 @@
       }catch(error){if(current())output.textContent=error.message;}
     }
     $('#prompt-preview-form').addEventListener('submit',event=>{event.preventDefault();previewPrompt();});
-    function audienceLabel(rule, successors){
+    function audienceLabel(rule, successors, states={}){
       if(rule.audience.type==='group')return 'Group '+rule.audience.name;
-      return rule.audience.ids.map(id=>successors[id]?.length?[id,...successors[id]].map(value=>'#'+value).join(' → ')+' (current)':'#'+id).join(', ');
+      return rule.audience.ids.map(id=>{
+        const chain=[id,...(successors[id]||[])];
+        return chain.map((value,index)=>'#'+value+(states[value]?' ('+states[value]+')':index===chain.length-1&&chain.length>1?' (current)':'')).join(' → ');
+      }).join(', ');
     }
     function showPromptRules(){
-      const {rules,successors}=ruleEditor.value;
-      $('#prompt-rule-list').innerHTML=rules.map((rule,i)=>`<div class="actions"><strong>${esc(rule.occasions.map(key=>promptOccasions[key]).join(' · '))}</strong><span>${esc(audienceLabel(rule,successors))}</span><button type="button" class="small" data-edit-rule="${i}">Edit</button><button type="button" class="small" data-delete-rule="${i}">Remove</button></div>`).join('') || '<p class="meta">No group or selected-agent guidance.</p>';
+      const {rules,successors,agent_states={}}=ruleEditor.value;
+      const count=ruleEditor.value.rule_count??rules.length,limit=ruleEditor.value.rule_limit??128;
+      $('#prompt-rule-list').innerHTML=`<p class="meta" id="prompt-rule-count">${fmt(count)} of ${fmt(limit)} rules saved. Finished and closed agents keep their rules.</p>`+(rules.map((rule,i)=>{
+        const selected=rule.audience.type==='agents';
+        const retention=selected?'Applies to the listed agents, including permanent replacements, until you change or remove the rule.'+(rule.occasions.length===1&&rule.occasions[0]==='launch'?' Each permanent replacement gets launch guidance.':''):'Membership is checked on each matching occasion, even if the group is empty today.';
+        return `<div class="prompt-rule-entry"><div class="actions"><div><strong>Rule ${i+1} · ${esc(rule.occasions.map(key=>promptOccasions[key]).join(' · '))}</strong><div>${esc(audienceLabel(rule,successors,agent_states))}</div></div><button type="button" class="small" data-edit-rule="${i}">Edit</button><button type="button" class="small" data-delete-rule="${i}">Remove this rule</button></div><details><summary>Saved instruction and scope</summary><p class="meta">${esc(retention)}</p><pre class="prompt-preview-text">${esc(rule.text)}</pre></details></div>`;
+      }).join('') || '<p class="meta">No group or selected-agent guidance.</p>');
       ruleForm.hidden=true;
-      $('#prompt-rule-new').disabled=false;
+      $('#prompt-rule-new').disabled=count>=limit;
     }
     async function readPromptRules(editor){
       const current=()=>editor===ruleEditor&&currentGuidance(ruleDialog,editor.project,editor.session);
@@ -353,7 +361,13 @@
           }catch(readError){if(current())status.textContent=readError.message;}
         }else if(current())status.textContent=error.message;
       }
-      finally{editor.busy=false;if(current())controls.forEach(el=>el.disabled=false);}
+      finally{
+        editor.busy=false;
+        if(current()){
+          controls.forEach(el=>el.disabled=false);
+          $('#prompt-rule-new').disabled=editor.value.rules.length>=(editor.value.rule_limit??128);
+        }
+      }
     }
     ruleForm.addEventListener('submit',event=>{
       event.preventDefault();
@@ -374,7 +388,12 @@
     $('#prompt-rule-list').addEventListener('click',event=>{
       const edit=event.target.closest('[data-edit-rule]'),remove=event.target.closest('[data-delete-rule]');
       if(edit)editPromptRule(Number(edit.dataset.editRule));
-      if(remove&&confirm('Remove this guidance rule from the project?'))savePromptRules(ruleEditor.value.rules.filter((_,i)=>i!==Number(remove.dataset.deleteRule)));
+      if(remove){
+        const index=Number(remove.dataset.deleteRule),rule=ruleEditor.value.rules[index];
+        if(!rule)return;
+        const scope=rule.audience.type==='agents'?'the selected agents and their permanent replacements':'agents in this group';
+        if(confirm(`Remove rule ${index+1} from this project? Its guidance will stop applying to ${scope} on future matching occasions. This leaves agents and their saved preferences in place.`))savePromptRules(ruleEditor.value.rules.filter((_,i)=>i!==index));
+      }
     });
     $('#settings-form').addEventListener('click',async event=>{
       if(event.target.id==='prompt-preview-open'){

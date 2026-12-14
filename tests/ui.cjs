@@ -10846,3 +10846,40 @@ test('phone dock switches primary views and More preserves drawer keyboard acces
   assert.equal(await dock.locator('[data-dock-page=overview]').isVisible(),false,'project routes are hidden until a project is selected');
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
 }));
+
+test('retained guidance preview shows slots, dormant lineage and removes one reviewed rule',async()=>fixture(async page=>{
+  const selected={occasions:['launch'],audience:{type:'agents',ids:[1]},text:'A saved <private> instruction'};
+  const group={occasions:['wake'],audience:{type:'group',name:'review'},text:'Keep group guidance'};
+  let rules=[selected,group],version=1;
+  await page.route('**/prompt-rules*',route=>{
+    if(route.request().method()==='PUT'){
+      const body=route.request().postDataJSON();
+      assert.equal(body.version,String(version));
+      assert.deepEqual(body.rules,[group]);
+      rules=body.rules;version++;
+      return route.fulfill({json:{saved:true}});
+    }
+    return route.fulfill({json:{rules,version:String(version),successors:{1:[8]},agent_states:{1:'replaced',8:'closed'},rule_count:rules.length,rule_limit:128}});
+  });
+  await page.locator('[data-page=settings]').click();
+  await page.locator('#settings-jump-prompts').click();
+  await page.locator('#prompt-rules-open').click();
+  await page.locator('[data-delete-rule="0"]').waitFor();
+  assert.match(await page.locator('#prompt-rule-count').innerText(),/2 of 128/);
+  assert.match(await page.locator('#prompt-rule-list').innerText(),/#1 \(replaced\) → #8 \(closed\)/);
+  await page.locator('.prompt-rule-entry').first().locator('summary').click();
+  assert.match(await page.locator('.prompt-rule-entry').first().innerText(),/including permanent replacements/);
+  assert.equal(await page.locator('.prompt-rule-entry').first().locator('pre').innerText(),'A saved <private> instruction');
+  for(const width of [1280,390]){
+    await page.setViewportSize({width,height:800});
+    if(process.env.ACOM_UI_SCREENSHOT_DIR)await page.screenshot({path:path.join(process.env.ACOM_UI_SCREENSHOT_DIR,`retained-guidance-${width}.png`)});
+    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+  }
+  let confirmation='';
+  page.once('dialog',dialog=>{confirmation=dialog.message();dialog.accept();});
+  await page.locator('[data-delete-rule="0"]').click();
+  await page.waitForFunction(()=>document.querySelector('#prompt-rule-count')?.textContent.includes('1 of 128'));
+  assert.match(confirmation,/permanent replacements/);
+  assert.equal(rules.length,1);
+  assert.match(await page.locator('#prompt-rule-list').innerText(),/Group review/);
+}));

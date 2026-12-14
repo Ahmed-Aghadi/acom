@@ -7,6 +7,7 @@ CREATE TABLE IF NOT EXISTS prompt_rules (
  project INTEGER PRIMARY KEY REFERENCES projects(id), rules TEXT NOT NULL);";
 
 pub const COMPACT: &str = "[acom] Normal output appears in Recent activity. Send the complete reply, including any requested details, with acom send in the original thread. Run acom guide as needed.";
+const RULE_LIMIT: usize = 128;
 const INTERRUPTED: &str = "Commands may be partial. Unsaved work may be lost. Don't wait for old tools or monitors. Check outputs and external jobs before retrying. Previous locks released. Reacquire required locks before protected work.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -78,8 +79,10 @@ pub(super) fn validate_occasions(values: &[Occasion]) -> R<()> {
 
 fn validate(db: &Connection, project: i64, rules: &[PromptRule]) -> R<String> {
     let data = serde_json::to_string(rules).map_err(|e| bad(e.to_string()))?;
-    if rules.len() > 128 || data.len() > 524288 {
-        return Err(bad("project guidance is limited to 128 rules and 512 KiB"));
+    if rules.len() > RULE_LIMIT || data.len() > 524288 {
+        return Err(bad(format!(
+            "project guidance is limited to {RULE_LIMIT} rules and 512 KiB"
+        )));
     }
     let mut group_bytes = BTreeMap::new();
     let mut agent_bytes = BTreeMap::new();
@@ -368,16 +371,37 @@ impl App {
             .copied()
             .collect();
         let mut chains: BTreeMap<i64, Vec<i64>> = BTreeMap::new();
+        let mut agent_states: BTreeMap<i64, String> = BTreeMap::new();
         if !selected.is_empty() {
-            let mut stmt=st.db.prepare("SELECT ancestor,agent FROM control_lineage WHERE ancestor IN (SELECT value FROM json_each(?1)) ORDER BY agent")?;
-            for row in stmt.query_map([json!(selected).to_string()], |r| {
+            let selected_json = json!(selected).to_string();
+            let mut selected_stmt = st.db.prepare(
+                "SELECT id,state FROM agents
+                 WHERE project=?1 AND id IN (SELECT value FROM json_each(?2))",
+            )?;
+            for row in selected_stmt.query_map(params![project, selected_json], |r| {
                 Ok((r.get(0)?, r.get(1)?))
             })? {
-                let (ancestor, successor) = row?;
+                let (id, state) = row?;
+                agent_states.insert(id, state);
+            }
+            let mut stmt = st.db.prepare(
+                "SELECT l.ancestor,l.agent,a.state FROM control_lineage l
+                 JOIN agents a ON a.id=l.agent
+                 WHERE a.project=?1 AND l.ancestor IN (SELECT value FROM json_each(?2))
+                 ORDER BY l.agent",
+            )?;
+            for row in stmt.query_map(params![project, selected_json], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })? {
+                let (ancestor, successor, state) = row?;
                 chains.entry(ancestor).or_default().push(successor);
+                agent_states.insert(successor, state);
             }
         }
-        Ok(json!({"rules":rules,"version":fingerprint(data),"successors":chains}))
+        let rule_count = rules.len();
+        Ok(
+            json!({"rules":rules,"version":fingerprint(data),"successors":chains,"agent_states":agent_states,"rule_count":rule_count,"rule_limit":RULE_LIMIT}),
+        )
     }
 
     pub fn set_prompt_rules(&self, project: i64, expected: &str, rules: Vec<PromptRule>) -> R<()> {
