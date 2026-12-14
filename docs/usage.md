@@ -152,6 +152,45 @@ acom metrics --global samples --entity account:claude:five_hour --metric usage_p
 
 `intervals.json` is a complete object such as `{"usage_poll_secs":120,"metrics_sample_secs":5}`. Usage checks are requested asynchronously; inspect `limits` for the resulting reading and check state. Storage is calculated only on demand and remains an estimate during concurrent writes. Metric reads expose their bounded cursors and coverage. `metrics samples --projects UUID1,UUID2 --entity all --metric total_tokens` combines explicitly selected projects; `latest` and `summary` provide current evidence and bounded totals. Use `--help` for range, origin, resolution and paging options.
 
+### Review storage and cleanup
+
+Open **Storage & archives → Storage details** and choose **Scan projects**. The results rank registered projects by allocated disk space. Choose **Agents**, **Core data** or **Cleanup** on a row to scan that project. You can also select a view, change **Scope**, then start the scan. Opening the page and ordinary refreshes do not scan. An incomplete result can omit items or understate their size.
+
+**Agents** groups activity, error logs and native session copies by project and agent ID. Shared data and captures with no matching agent can make a project larger than its listed agents combined. **Core data** measures SQLite pages by table, including the table’s indexes, and shows free pages and database overhead separately. The all-projects view also includes the registry, shared store and issue journal. Page sizes can differ from allocated disk space, which also includes sidecars. All of these views overlap.
+
+| If you want to… | Where to start | Effect |
+| --- | --- | --- |
+| Keep every saved record | **Cleanup → Unused database pages** | Compact a stopped project’s core database. SQLite can reuse free pages without compaction. The estimate is the space in free pages. The receipt reports the observed change in allocation when available. |
+| Keep trends and reduce chart detail | **Usage history → Manage stored history** | Preview downsampling a metric and time range. Individual older readings are lost. Core accounting stays intact. |
+| Remove old activity from an agent view | **Cleanup → Agent logs** | Move one agent’s current activity and error files to a new recoverable batch. This frees zero bytes immediately. Keep the returned folder path for manual recovery. |
+| Release space held in trash | **Cleanup → Trash batches** | Review one batch, including its largest files. The confirmation permanently removes the entire batch. A removed project, previous metrics database or native session backup can be the last copy. |
+| Keep a session’s latest copy and discard some older versions | **Agent Details → Session backups & versions** | Compare revisions before pruning. A change can make an earlier revision the only copy of the original text. |
+
+**Last modified** uses the most recent modification in the entire group, including a trash batch’s directory. The filter only changes the list. For example, a log group containing both recent and old output is excluded by a 30-day filter. An unknown age and free database pages do not qualify for an age cutoff. Nothing is deleted automatically.
+
+Owner commands for inspection and preview include the following.
+
+```sh
+acom storage details --view projects --all-projects
+acom storage details --view agents --limit 20
+acom storage details --view core
+acom storage details --view cleanup --category logs --older-than-days 30
+acom storage details --view cleanup --category trash --all-projects
+acom storage move-logs AGENT
+acom storage purge-trash logs BATCH_UUID
+acom --project FORMER_PROJECT_UUID storage purge-trash project BATCH_UUID
+acom storage purge-trash metrics BATCH_UUID --global
+acom storage compact
+```
+
+The CLI defaults to the containing project. Use `--project UUID` for a specific project. `--all-projects` includes the installation. To read another page, repeat the same selection with `--offset NEXT_OFFSET --version VERSION` from the response. A version lasts up to five minutes. Scan again if it expires.
+
+For `move-logs`, `purge-trash` and `compact`, review the preview, then repeat that one command with `--confirm --preview-token TOKEN` only if you want to apply it. A ticket is single use and expires after at most five minutes. A changed target, restart or expired ticket requires a fresh preview. If a response is lost, inspect the resulting state before trying again. Use `logs`, `native`, `project` or `metrics` plus the batch UUID for trash. Only installation metric trash uses `--global`. A partial purge reports what happened and requires another inspection.
+
+Pause active agents in the project and wait for workers to finish before moving logs or compacting. An unresolved issue can protect the affected captures even after acknowledgement. Keep their evidence. A detached batch needs its own review. Unknown files, links and unfinished project moves can block its removal. Storage cleanup never traverses the project source folder or external provider homes.
+
+Compaction temporarily blocks the selected project and needs free disk space for staging and rollback. Check `minimum_temporary_bytes`. It supports core databases up to 512 MiB using acom’s normal rollback journal. The server verifies a private compacted copy, including row identities, before replacing the database contents. It refuses a changed verification result or a replacement that would not shrink the database. If the process is interrupted, private `.compact-` staging files may remain. Treat them as sensitive project data.
+
 ### Retention by age
 
 In **Storage & archives**, choose **Check retention**. Expand a row to see ages in days. Use the installation checkbox to include all projects and installation receipts. From the owner CLI, `acom storage retention` uses the selected project, `acom --project UUID storage retention` selects one explicitly, and `acom storage retention --all-projects` checks the installation. These checks report totals without exposing message text, session paths or receipt contents.
@@ -166,7 +205,7 @@ A partial scan gives lower bounds. Unavailable means the store could not be read
 
 ### Captured files and metric maintenance
 
-`storage cleanup logs|native` previews captured-file cleanup after agents are paused and worker cleanup finishes. `--confirm` moves files to trash; adding `--permanent` deletes them. Core data and project source files are not cleanup targets.
+`storage cleanup logs|native` previews a whole category for the project after agents are paused and worker cleanup finishes. `--confirm` moves it to trash. Adding `--permanent` requests immediate deletion of the newly detached batch. Previously detached batches stay in place. If an unresolved issue protects these files, the preview reports the block and confirmation fails.
 
 `metrics maintain clear|downsample --selection-file FILE` previews history changes. Add `--confirm` to apply, and `--resolution-secs N` for downsampling. Selection files contain `{series:[{entity,metric,kind}],from,to}`, with `kind` from `metrics series` and Unix seconds for the inclusive/exclusive range. No automatic cleanup is enabled. `metrics reset --confirm` is only for an unavailable store and preserves its files in history-trash. Add `metrics --global ...` for account history; it cannot be combined with `--project`.
 
