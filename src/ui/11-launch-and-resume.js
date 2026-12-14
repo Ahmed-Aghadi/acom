@@ -243,9 +243,7 @@
       if (compactNavigation.matches) applySidebar(true);
       clearEntryHash(); state.editor = null;
       filterContextRevision++; setSelectedProject(event.target.value);
-      messageSearch.sequence++;messageSearch.page=null;messageSearch.history=[];messageSearch.pending=false;
-      if($('#message-search-dialog').open)$('#message-search-dialog').close();
-      clearContent($('#message-search-results'));$('#message-search-status').textContent='Search complete stored history. Previews do not mark messages read.';
+      messageSearch.reset();
       state.threadListFilter={};state.threadFilterError=null;threadMemberPage=null;
       for(const selector of ['#thread-search','#thread-search-id','#thread-member-filter','#thread-filter-member-search'])$(selector).value='';
       $('#thread-member-match').value='all';renderThreadMemberPicker();

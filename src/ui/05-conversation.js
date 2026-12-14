@@ -1,3 +1,4 @@
+    let threadMemberPage = null, messageTarget = null;
     function renderThreads() {
       const page = threadListPage();
       const confirmed = !!page.revision && !page.revalidate;
@@ -180,65 +181,6 @@
       const url=new URL('/',location.href);url.searchParams.set('project',project);url.searchParams.set('thread',thread);
       if(message!=null)url.searchParams.set('message',message);
       return url.href;
-    }
-    function highlightSnippet(text,term) {
-      if(!term)return esc(text);
-      const source=String(text),lower=source.toLowerCase(),needle=term.toLowerCase(),starts=[],ends=[];let position=0;
-      for(const char of source){const folded=char.toLowerCase();for(let i=0;i<folded.length;i++){starts.push(position);ends.push(position+char.length);}position+=char.length;}
-      let offset=0,foldedOffset=0,html='',index;
-      while((index=lower.indexOf(needle,foldedOffset))>=0){const start=starts[index],end=ends[index+needle.length-1];if(start>=offset){html+=esc(source.slice(offset,start))+`<mark>${esc(source.slice(start,end))}</mark>`;offset=end;}foldedOffset=index+needle.length;}
-      return html+esc(source.slice(offset));
-    }
-    function openMessageSearch(scope='all') {
-      if(!state.selectedProject){toast('Select a project first.',true);return;}
-      const form=$('#message-search-form');
-      form.elements.scope.querySelector('[value=thread]').disabled=!state.selectedThread;
-      form.elements.scope.value=scope==='thread'&&state.selectedThread?'thread':'all';
-      messageSearch.sequence++;messageSearch.pending=false;messageSearch.page=null;messageSearch.history=[];
-      clearContent($('#message-search-results'));$('#message-search-more').hidden=true;$('#message-search-previous').hidden=true;
-      $('#message-search-results').setAttribute('aria-busy','false');setText($('#message-search-status'),'Search complete stored history. Previews do not mark messages read.');
-      syncMessageSearchScope();openDialog($('#message-search-dialog'));form.elements.query.focus();
-    }
-    function syncMessageSearchScope() {
-      const form=$('#message-search-form');form.elements.threads.disabled=form.elements.scope.value==='thread';
-      form.elements.tag.disabled=form.elements.mode.value!=='text';
-      form.elements.query.placeholder=form.elements.mode.value==='id'?'Exact message ID':form.elements.mode.value==='tag'?'Exact tag, case sensitive':'Literal text, including code';
-      const count=['tag','sender','threads','from','to'].filter(key=>!form.elements[key].disabled&&form.elements[key].value!=='').length;
-      setText($('#message-search-form > details > summary'),`More search filters${count?` (${count} set)`:''}`);
-    }
-    async function searchMessages(direction='new') {
-      const form=$('#message-search-form'),project=state.selectedProject;
-      if(!project||!form.reportValidity())return;
-      let filters;
-      try {
-        const data=new FormData(form),mode=data.get('mode'),value=data.get('query');
-        filters=mode==='id'?{id:entityId(value)}:mode==='tag'?{tag:value}:{text:value};
-        if(mode==='text'&&data.get('tag'))filters.tag=data.get('tag');
-        if(data.get('scope')==='thread'){if(!state.selectedThread)throw new Error('Open a thread first.');filters.thread=state.selectedThread;}
-        else if(data.get('threads')?.trim()){filters.threads=idList(data.get('threads'));if(filters.threads.split(',').includes('0'))throw new Error('Thread IDs must be positive.');}
-        if(data.get('sender')!=='')filters.sender=entityId(data.get('sender'),true);
-        for(const key of ['from','to'])if(data.get(key)){const stamp=new Date(data.get(key)).getTime()/1000;if(!Number.isSafeInteger(stamp)||stamp<0)throw new Error('Enter a valid date.');filters[key]=stamp;}
-        if(filters.from!=null&&filters.to!=null&&filters.from>filters.to)throw new Error('From must not be later than To.');
-      }catch(error){setText($('#message-search-status'),error.message);return;}
-      const scope=JSON.stringify([project,filters]),previous=messageSearch.page;
-      if(direction!=='new'&&scope!==messageSearch.scope)return searchMessages();
-      let bounds={};
-      if(direction==='more'){if(!previous?.has_more||messageSearch.pending)return;messageSearch.history.push(messageSearch.bounds||{});bounds={before:previous.next_before,through:previous.through,revision:previous.revision};}
-      else if(direction==='previous'){if(!messageSearch.history.length||messageSearch.pending)return;bounds=messageSearch.history.pop();}
-      else messageSearch.history=[];
-      const sequence=++messageSearch.sequence;Object.assign(messageSearch,{scope,project,filters,bounds,pending:true});
-      const current=()=>sequence===messageSearch.sequence&&project===state.selectedProject&&$('#message-search-dialog').open;
-      $('#message-search-results').setAttribute('aria-busy','true');setText($('#message-search-status'),'Searching complete stored history…');
-      try {
-        const result=await api(query('/messages/search',{...filters,...bounds,viewer:0,limit:pageSize,max_bytes:pageBytes}),{project});
-        if(!current())return;
-        messageSearch.page=result;
-        messageSearch.bounds={...bounds,through:result.through,revision:result.revision};
-        setHTML($('#message-search-results'),result.items.map(message=>`<button type="button" class="message-search-result" data-message-result="${message.id}" data-result-thread="${message.thread}"><strong>${esc(message.title)} · Thread #${message.thread} · Message #${message.id}</strong><span class="meta">${esc(who(message.sender))} · ${esc(when(message.at))}</span><div class="message-search-snippet">${highlightSnippet(message.snippet||'',filters.text)}</div></button>`).join('')||`<div class="empty">No messages match this search.${filters.id&&filters.thread?'<p><button type="button" id="message-search-all">Search all threads for this ID</button></p>':''}</div>`);
-        $('#message-search-results').scrollTop=0;setText($('#message-search-status'),`${fmt(result.total)} matching message${result.total===1?'':'s'} · Previews do not mark messages read.`);
-        $('#message-search-more').hidden=!result.has_more;$('#message-search-previous').hidden=!messageSearch.history.length;
-      }catch(error){if(current()){setText($('#message-search-status'),`${error.message}${error.status===409?' Search again for current results.':''}`);$('#message-search-more').hidden=true;$('#message-search-previous').hidden=true;}}
-      finally{if(sequence===messageSearch.sequence){messageSearch.pending=false;$('#message-search-results').setAttribute('aria-busy','false');}}
     }
     async function openThreadReference(thread,{message=null,focusPane=false}={}) {
       try{thread=entityId(thread);if(message!=null)message=entityId(message);}catch(error){toast(error.message,true);return;}
@@ -498,14 +440,14 @@
       else if (visible && anchor?.isConnected) messages.scrollTop += anchor.getBoundingClientRect().top - top;
     }
 
-    let threadLoading = null;
+    let threadRequest = 0, threadLoading = null;
     async function refreshThread(showError = true) {
       const selected = state.selectedThread, project=state.selectedProject;
       if (selected == null) return;
-      if (threadLoading?.selected === selected && threadLoading.request === state.threadRequest) return threadLoading.promise;
-      const request = ++state.threadRequest;
-      const current = () => request === state.threadRequest && selected === state.selectedThread && project===state.selectedProject;
-      const flight = {selected, request}; threadLoading = flight;
+      if (threadLoading?.selected === selected && threadLoading.project === project && threadLoading.request === threadRequest) return threadLoading.promise;
+      const request = ++threadRequest;
+      const current = () => request === threadRequest && selected === state.selectedThread && project===state.selectedProject;
+      const flight = {selected, project, request}; threadLoading = flight;
       flight.promise = (async () => {
       try {
         if (state.thread?.id === selected) state.thread.loadingNew = true;

@@ -8,6 +8,8 @@ const WORKSPACE: &str = concat!(
     include_str!("../ui/03-overview.js"),
     include_str!("../ui/04-agents-and-locks.js"),
     include_str!("../ui/05-conversation.js"),
+    include_str!("../ui/05-message-search.js"),
+    include_str!("../ui/05-thread-window.js"),
     include_str!("../ui/06-agent-details.js"),
     include_str!("../ui/07-permissions.js"),
     include_str!("../ui/08-activity.js"),

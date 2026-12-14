@@ -256,25 +256,8 @@
       if (event.target.closest('#thread-older')) { await olderMessages(); return; }
       if(event.target.closest('#thread-newer')){await newerMessages();return;}
       if(event.target.closest('#thread-live')){await openThreadReference(state.selectedThread);return;}
-      if(event.target.closest('#open-message-search')){openMessageSearch('all');return;}
-      if(event.target.closest('#thread-message-search')){openMessageSearch('thread');return;}
-      if(event.target.closest('[data-close-search]')){$('#message-search-dialog').close();return;}
-      if(event.target.closest('#message-search-more')){await searchMessages('more');return;}
-      if(event.target.closest('#message-search-previous')){await searchMessages('previous');return;}
-      if(event.target.closest('#message-search-all')){const form=$('#message-search-form');form.elements.scope.value='all';form.elements.threads.value='';syncMessageSearchScope();await searchMessages();return;}
-      if(event.target.closest('#message-search-clear-filters')){
-        const form=$('#message-search-form');
-        for(const key of ['tag','sender','threads','from','to']){
-          const input=form.elements[key];
-          input.value='';
-          // WebKit can retain an invalid datetime-local state after a programmatic clear.
-          input.setCustomValidity('');
-        }
-        form.dispatchEvent(new Event('input',{bubbles:true}));
-        return;
-      }
-      const searchResult=event.target.closest('[data-message-result]');
-      if(searchResult){$('#message-search-dialog').close();await openThreadReference(Number(searchResult.dataset.resultThread),{message:Number(searchResult.dataset.messageResult)});return;}
+      if(event.target.closest('#open-message-search')){messageSearch.open('all');return;}
+      if(event.target.closest('#thread-message-search')){messageSearch.open('thread');return;}
       const reference=event.target.closest('[data-copy-message-reference], [data-copy-message-link], #receipt-reference, #receipt-link');
       if(reference){
         const dialog=reference.closest('#message-receipts-dialog');

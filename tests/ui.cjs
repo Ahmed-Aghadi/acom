@@ -2923,10 +2923,10 @@ test('repeating an identical message search after clearing or reopening renders 
   data.threads=[conversation([incoming(1,'Matching needle')])];
   await manualPolling(page);await reloadPage(page);await page.locator('[data-page=threads]').click();await page.locator('#open-message-search').click();
   await submitMessageSearch(page,{query:'needle'});await page.locator('[data-message-result="1"]').waitFor();
-  await submitMessageSearch(page,{query:'needle'});await page.waitForFunction(()=>!messageSearch.pending);
+  await submitMessageSearch(page,{query:'needle'});await page.waitForFunction(()=>document.querySelector('#message-search-results').getAttribute('aria-busy')==='false');
   assert.equal(await page.locator('[data-message-result="1"]').count(),1,'clearing an input does not leave an obsolete cached HTML equality');
   await page.locator('[data-close-search]').click();await page.locator('#open-message-search').click();
-  await submitMessageSearch(page,{query:'needle'});await page.waitForFunction(()=>!messageSearch.pending);
+  await submitMessageSearch(page,{query:'needle'});await page.waitForFunction(()=>document.querySelector('#message-search-results').getAttribute('aria-busy')==='false');
   assert.equal(await page.locator('[data-message-result="1"]').count(),1,'reopening the dialog can render the exact same successful result again');
   assert.equal(data.requests.length,0);
 }));
@@ -2981,6 +2981,31 @@ test('message search pages without duplicate results or admitting messages beyon
   await page.locator('#message-search-previous').click();await page.locator('[data-message-result="7"]').waitFor();
   assert.deepEqual(await page.locator('#message-search-results [data-message-result]').evaluateAll(nodes=>nodes.map(node=>Number(node.dataset.messageResult))),[7,6]);
   assert.equal(data.requests.length,0);
+}));
+
+test('a failed message-search page keeps the previous page and retry history',async()=>fixture(async(page,data)=>{
+  data.pageLimit=2;data.threads=[conversation(Array.from({length:5},(_,index)=>incoming(index+1,'Matching needle')))];
+  await manualPolling(page);await reloadPage(page);await page.locator('[data-page=threads]').click();await page.locator('#open-message-search').click();
+  await submitMessageSearch(page,{query:'needle'});await page.locator('[data-message-result="5"]').waitFor();
+  let fail=true;
+  await page.route(url=>url.pathname.endsWith('/messages/search')&&url.searchParams.get('before')==='4',route=>{
+    if(fail){fail=false;return route.fulfill({status:503,json:{error:'Temporary search failure'}});}
+    return route.continue();
+  });
+  await page.locator('#message-search-more').click();
+  await page.locator('#message-search-status').filter({hasText:'Temporary search failure'}).waitFor();
+  assert.deepEqual(await page.locator('#message-search-results [data-message-result]').evaluateAll(nodes=>nodes.map(node=>Number(node.dataset.messageResult))),[5,4]);
+  assert.equal(await page.locator('#message-search-more').isVisible(),true,'the failed page can be retried');
+  assert.equal(await page.locator('#message-search-previous').isHidden(),true,'failed paging does not commit navigation');
+  await page.locator('#message-search-more').click();await page.locator('[data-message-result="3"]').waitFor();
+  await page.locator('#message-search-previous').click();await page.locator('[data-message-result="5"]').waitFor();
+  assert.equal(await page.locator('#message-search-previous').isHidden(),true,'one successful next page needs one previous navigation');
+  await page.locator('#message-search-more').click();await page.locator('[data-message-result="3"]').waitFor();
+  await page.route(url=>url.pathname.endsWith('/messages/search')&&url.searchParams.get('text')==='other',route=>route.fulfill({status:503,json:{error:'Temporary search failure'}}));
+  await page.locator('#message-search-form [name=query]').fill('other');
+  await page.locator('#message-search-form').evaluate(form=>form.requestSubmit());
+  await page.locator('#message-search-status').filter({hasText:'Temporary search failure'}).waitFor();
+  assert.equal(await page.locator('#message-search-previous').isHidden(),true,'editing discards the old navigation stack');
 }));
 
 test('stale message search responses cannot overwrite a newer query or another project',async()=>fixture(async(page,data)=>{
@@ -3295,7 +3320,7 @@ for(const width of [1600,390,320])test(`thread and message search remain usable 
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true,'persisted message reference controls fit the conversation');
   if(process.env.ACOM_UI_SCREENSHOT_DIR)await page.screenshot({path:path.join(process.env.ACOM_UI_SCREENSHOT_DIR,`message-reference-${width}.png`)});
   if(width===320) {
-    await page.emulateMedia({colorScheme:'dark'});await page.locator('#thread-message-search').click();await submitMessageSearch(page,{query:'needle'});await page.waitForFunction(()=>!messageSearch.pending);
+    await page.emulateMedia({colorScheme:'dark'});await page.locator('#thread-message-search').click();await submitMessageSearch(page,{query:'needle'});await page.waitForFunction(()=>document.querySelector('#message-search-results').getAttribute('aria-busy')==='false');
     assert.equal(await page.locator('[data-message-result="1"]').count(),1,'reopening search in dark mode still renders unchanged matches');
     assert.equal(await page.locator('#message-search-results mark').count()>0,true);
     assert.equal(await page.locator('#message-search-dialog').evaluate(dialog=>dialog.scrollWidth<=dialog.clientWidth),true);
