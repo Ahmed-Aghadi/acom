@@ -663,6 +663,8 @@ For failed agent starts, `agent.start` identifies the most recent phase, includi
 
 The four list states are `open`, `acknowledged`, `resolved` and `all`. List order uses issue IDs. Acknowledgement preserves both the issue and the underlying evidence. Repeated observations update its version and count while preserving acknowledgement. Reopen returns an acknowledged issue to Open. A stale action or an action incompatible with the current state returns 409. Where an operation has an observable recovery signal, a success can resolve an issue. A later failure starts a new group. There is no automatic deletion. Project removal and native pruning can leave historical references whose context is no longer available.
 
+Issue details show available context and recovery counts. Empty lists hide the detail pane. Missing session, agent, turn, acknowledgement and resolution fields are omitted.
+
 Writers record operation-specific facts up to 2,048 JSON bytes, excluding raw error text, file contents, prompts and credentials. The issue journal is outside project exports. It is best-effort, separate from the business or backup transaction. An interruption between those writes can leave evidence without a corresponding issue. If recording fails, report the diagnostic on stderr and preserve the original result. The journal is not an exhaustive record of every log line.
 
 ### Data layout and invariants

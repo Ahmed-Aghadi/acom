@@ -185,3 +185,31 @@ test('a phone shows scoped incident evidence immediately and returns focus to it
   assert.equal(await page.locator('.is-filters').isVisible(),true);
   assert.equal(await row.evaluate(node=>node===document.activeElement),true);
 });
+
+test('installation recovery shows the checks completed without exposing unrelated details',async t=>{
+  const page=await pageFixture(t,[issue(1,{
+    project:null,agent:null,turn:null,session:null,occurrences:1,code:'server.unclean',
+    title:'Previous startup or shutdown was interrupted',
+    message:'SQLite checks passed for the registry, shared settings and registered project databases. Interrupted turns remain paused.',
+    action:'Check project files and recent activity before resuming agents. For a fuller check, stop the server and run acom doctor --deep.',
+    details:{projects_checked:4,databases_checked:6,raw:'private data'}
+  })]);
+  await page.locator('[data-issue-id="1"]').click();
+  const detail=page.locator('.is-detail');
+  assert.match(await detail.innerText(),/Projects Checked\s+4\s+Databases Checked\s+6/);
+  assert.match(await detail.innerText(),/acom doctor --deep/);
+  assert.doesNotMatch(await detail.innerText(),/private data|Session|Turn|Acknowledged|Resolved/);
+  for(const width of [1200,360]){
+    await page.setViewportSize({width,height:820});
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+    if(process.env.ACOM_UI_SCREENSHOT_DIR)await page.screenshot({path:path.join(process.env.ACOM_UI_SCREENSHOT_DIR,'recovery-'+width+'.png'),fullPage:true});
+  }
+  await page.setViewportSize({width:1200,height:820});
+  await page.getByRole('button',{name:/^Resolved/i}).click();
+  await page.getByText('No resolved issues').waitFor();
+  assert.equal(await detail.isVisible(),false);
+  if(process.env.ACOM_UI_SCREENSHOT_DIR)await page.screenshot({path:path.join(process.env.ACOM_UI_SCREENSHOT_DIR,'recovery-empty.png'),fullPage:true});
+  await page.getByRole('button',{name:/^Open/i}).click();
+  await page.locator('[data-issue-id="1"]').click();
+  assert.equal(await detail.isVisible(),true);
+});

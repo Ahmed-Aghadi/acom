@@ -29,6 +29,7 @@
     .acom-issues .is-notice{border:1px solid var(--line);border-radius:9px;padding:10px 13px;margin-bottom:14px;background:var(--surface);color:var(--secondary)}
     .acom-issues .is-notice[data-error=true]{border-color:var(--danger);color:var(--danger)}
     .acom-issues .is-layout{display:grid;grid-template-columns:minmax(280px,1fr) minmax(320px,.9fr);gap:18px;align-items:start}
+    .acom-issues .is-layout:has(.is-detail[hidden]){grid-template-columns:minmax(0,1fr)}
     .acom-issues .is-list,.acom-issues .is-detail{min-width:0;border:1px solid var(--line);border-radius:12px;background:var(--panel);box-shadow:var(--shadow)}
     .acom-issues .is-list-head{padding:15px 18px;border-bottom:1px solid var(--line);display:flex;justify-content:space-between;gap:10px;align-items:baseline;color:var(--secondary)}
     .acom-issues .is-list-head strong{color:var(--ink);font-size:15px}
@@ -86,7 +87,7 @@
   const safeDetails = ['revision', 'previous', 'before_revision', 'changes', 'first_difference', 'kind',
     'status','operation','phase','provider','cause','stage','expected_bytes','observed_bytes',
     'identity_changed','skipped_bytes','previous_offset','streaming','last_success','io_kind','consecutive','resource',
-    'stage_directories','residual_entries','scan_limited'];
+    'projects_checked','databases_checked','unregistered_projects','stage_directories','residual_entries','scan_limited'];
 
   function mount(host, { request, inspect, projects, current, onChange = () => {}, moreProjects, loadProjects }) {
     if (!(host instanceof Element)) throw new TypeError('Issues host is required');
@@ -221,6 +222,7 @@
     }
     function renderDetail() {
       layout.dataset.selected=String(Boolean(selected));
+      detail.hidden=!rows.length && !selected;
       const focused = detail.contains(document.activeElement) ? document.activeElement?.textContent : null;
       if (!selected) {
         detail.replaceChildren(el('h2', '', 'Select an issue'), el('p', '', 'Choose a row to see its impact, next step and evidence.'));
@@ -236,13 +238,17 @@
       detail.replaceChildren(back, severity, el('h2', '', row.title || row.code || `Issue #${row.id}`), el('p', '', row.message || ''));
       detail.append(el('h3', '', 'Suggested next step'), el('p', 'is-action', row.action || 'Inspect this issue.'));
       const facts = [
-        ['Status', label(stateOf(row))], ['Code', row.code], ['Project',projectName(row)],['Session', row.session || '—'],
-        ['Agent', row.agent == null ? '—' : `#${row.agent}`], ['Turn', row.turn == null ? '—' : `#${row.turn}`],
+        ['Status', label(stateOf(row))], ['Code', row.code], ['Project',projectName(row)],
+        ['Session', row.session], ['Agent', row.agent == null ? null : `#${row.agent}`],
+        ['Turn', row.turn == null ? null : `#${row.turn}`],
         ['First seen', date(row.first_at)], ['Last seen', date(row.last_at)], ['Occurrences', row.occurrences],
-        ['Acknowledged', date(row.acknowledged_at)], ['Resolved', date(row.resolved_at)],
+        ['Acknowledged', row.acknowledged_at && date(row.acknowledged_at)],
+        ['Resolved', row.resolved_at && date(row.resolved_at)],
       ];
       const dl = el('dl');
-      for (const [name, value] of facts) { dl.append(el('dt', '', name), el('dd', '', value ?? '—')); }
+      for (const [name, value] of facts) {
+        if (value != null && value !== '') dl.append(el('dt', '', name), el('dd', '', value));
+      }
       detail.append(dl);
       if (row.details && typeof row.details === 'object') {
         const evidence = safeDetails.filter(key => ['string', 'number', 'boolean'].includes(typeof row.details[key]));
