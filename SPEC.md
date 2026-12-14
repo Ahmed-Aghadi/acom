@@ -108,10 +108,10 @@ If a session never really started (say the first turn crashed at once), the next
 
 ## Launching
 
-Agents and you launch agents the same way: harness, model, effort, task, and optionally a name and group. Missing values come from the defaults in settings. An agent's helpers join its project; you choose the project. The allowed models and efforts in settings restrict agents' launches; yours can use any model ID, including one acom doesn't know yet. If the model is in acom's catalog, an effort it doesn't support is refused (e.g. `gpt-6-luna` with `ultra`).
+Agents and you launch agents the same way: harness, model, effort, task, and optionally a name and group. The task is required. An omitted harness selects the first enabled harness in name order. Omitted model and effort use that harness’s project settings. An agent's helpers join its project; you choose the project. The allowed models and efforts in settings restrict agents' launches; yours can use any model ID, including one acom doesn't know yet. If the model is in acom's catalog, an effort it doesn't support is refused (e.g. `gpt-6-luna` with `ultra`).
 
 - An **agent's** launch goes ahead at once if it's allowed and no hard limit is reached. Past a soft limit it still goes ahead, and the agent is told the soft limit is reached and what the hard limit is. At a hard limit it's refused, with the same details.
-- **You** see the same warnings. At a hard limit you're asked to confirm, and if you do, the agent launches anyway.
+- **You** can confirm an immediate launch past an active-agent or usage limit or a provider crash hold. This cannot bypass the project creation budget or a startup hold.
 - **Independent handoff:** `acom launch --done` marks the launching agent done and launches another in one step, following the normal done/closed rule rather than permanent replacement. It fits when there's only room for one active agent. Refusal leaves the caller unchanged; startup failure restores its previous finishing request while retaining a visible crashed child record.
 
 Every launched agent has subagents turned off (Claude Code: no `Agent`, `Workflow`, `SendMessage` or `ListAgents` tools; Codex: `--disable multi_agent`), so every agent working on the project is one acom knows about. Agents that need help launch another agent through acom instead.
@@ -206,9 +206,9 @@ An agent waiting in `lock acquire --wait` when it's paused leaves the queue.
 
 `acom --help` indexes agent commands and user controls; `acom guide` explains their boundaries: **agents never run user commands.**
 
-Agent commands use positive `ACOM_ID` caller identity and act on the agent's project. An unset ID denotes the user; a defined malformed/nonpositive ID fails rather than silently issuing a user request. User commands act on the project the current folder is in (the closest project folder at or above it); applicable listings are global outside a project. Durations look like `30s`, `5m`, `1h`. CLI output defaults to text or JSON; global `--json` makes command results one JSON value, retaining paging/receipt metadata and required read/wait acknowledgements after output is flushed. New owner workflows already return JSON. Errors go to stderr with a nonzero exit code, as JSON when requested; help remains text. Multi-ID resume reports all target outcomes and exits nonzero on partial failure. `serve` and internal hooks reject `--json`. If `send` gets no text argument, it reads stdin.
+Agent commands use positive `ACOM_ID` caller identity and act on the agent's project. An unset ID denotes the user; a defined malformed/nonpositive ID fails rather than silently issuing a user request. User commands act on the project the current folder is in (the closest project folder at or above it); applicable listings are global outside a project. Durations look like `30s`, `5m`, `1h`. CLI output defaults to text or JSON; global `--json` makes command results one JSON value, retaining paging/receipt metadata and required read/wait acknowledgements after output is flushed. New owner workflows already return JSON. Errors go to stderr with a nonzero exit code, as JSON when requested; help remains text. Multi-ID resume reports all target outcomes and exits nonzero on partial failure. `serve`, internal hooks and the streaming commands `lock run` and `export-output` reject `--json`. `send` without text and `launch` without `--task` read stdin. When `--grants-file -` consumes stdin, supply `--task` explicitly.
 
-`acom licenses` is a shared offline command: print the embedded project LICENSE followed by THIRD_PARTY_NOTICES.txt without contacting a server, resolving caller identity, reading provider credentials or creating state. It accepts no options other than help and preserves complete notice text, including when run outside a project; early pipe closure exits quietly. The reviewed inventory and generation/check workflow are in [licenses and releases](docs/development.md#licenses-and-releases); toolchain/platform-specific distribution notices require a separate release review.
+`acom licenses` is a shared offline command: print the embedded project LICENSE followed by THIRD_PARTY_NOTICES.txt without contacting a server, resolving caller identity, reading provider credentials or creating state. `--json` returns the complete text in `licenses`. Early pipe closure exits quietly. The reviewed inventory and generation/check workflow are in [licenses and releases](docs/development.md#licenses-and-releases); toolchain/platform-specific distribution notices require a separate release review.
 
 ### Agent commands
 
@@ -221,6 +221,9 @@ Agent commands use positive `ACOM_ID` caller identity and act on the agent's pro
 | `acom preferences [ID] [--set JSON --if-version V]` | Read or edit authorized guidance and peer wake preferences |
 | `acom control <pause\|resume\|close\|reopen> --agents <launched\|all\|IDs>` | Apply only granted actions, with per-target outcomes and optional state guard |
 | `acom limits` | All limits with their soft and hard values, and current usage |
+| `acom cost [--by agent\|project\|group\|model\|turn]` | Inspect [turn accounting](#turn-accounting) and coverage |
+| `acom model-notes` | Read dated owner observations and optional model weights |
+| `acom launches` / `acom cancel-launch <ID>` | List [scheduled launches](#scheduled-launches) or cancel a queued launch as its launcher or the user |
 | `acom status <text>` | Set your status text |
 | `acom group <name>` | Put yourself in a group |
 | `acom done` | Mark your task finished (then end your turn) |
@@ -228,7 +231,7 @@ Agent commands use positive `ACOM_ID` caller identity and act on the agent's pro
 | `acom agent <ID>` | One agent's details |
 | `acom models [--catalog]` | Model/provider guidance or catalog IDs/efforts |
 | `acom configure [ID] [--model m] [--effort e] [--continue text] [--ack-crashes]` | Next-turn same-provider configuration; optionally queue one continuation |
-| `acom launch --task <text> [--harness h] [--model m] [--effort e] [--name n] [--group g] [--done\|--replace] [--ack-crashes]` | Independent helper/handoff, or permanent cross-provider replacement. Independent launches also accept authorized `--grants-file FILE` and `--preferences JSON`. |
+| `acom launch --task <text> [--harness h] [--model m] [--effort e] [--name n] [--group g] [--done\|--replace] [--ack-crashes]` | Independent helper/handoff, or permanent cross-provider replacement. Ordinary launches also accept authorized `--grants-file FILE` and `--preferences JSON`, and can be scheduled with `--not-before UNIX` or `--at-reset WINDOW`. |
 | `acom threads [--search text \| --id TID] [--members IDs] [--member-match all\|any] [--category all\|mine\|unread\|agents]` | List matching accessible project threads: ID, title, current members, last activity |
 | `acom thread new --title <text> [--members <IDs or selectors> \| --watch <states,group:name>] [--include-user] [--private \| --no-join]` | Start a static or live thread; restricted modes cannot be live |
 | `acom thread read <TID>` | A bounded message page |
@@ -240,8 +243,8 @@ Agent commands use positive `ACOM_ID` caller identity and act on the agent's pro
 | `acom thread transfer-owner <TID> <AGENT_ID>` | Transfer exclusive ownership without changing membership |
 | `acom history [ID] [--agent ID \| --all-agents] [--thread TID] [--lock name] [--kind kind] [--before ID \| --after ID] [--limit N] [--max-bytes N]` | Read bounded coordination events or one event |
 | `acom send --thread <TID> [--tag NAME]… [--reopen ID] [text]` | Post in a thread. Reopen requires an authorized sender and current member. A closed member reopens atomically. A member finishing the current turn with an unfetched, unmarked follow-up becomes eligible for one wake if permission still applies. Leaving, explicit pause or close, failure, replacement and shutdown cancel the intent. |
-| `acom wait [--idle] [--timeout <duration>] [event filters]` | Foreground wait, or register a one-shot deferred wait; `--ack delivery-ID` only retries acknowledgement |
-| `acom subscribe <event filters>` | Register a persistent event subscription |
+| `acom wait [--idle] [--timeout <duration>] [--message-tag NAME] [event filters]` | Foreground wait, or register a one-shot deferred wait; `--ack delivery-ID` only retries acknowledgement |
+| `acom subscribe <event filters>` | Register a persistent event subscription. For [context alerts](#peer-context-alerts) use `--agents IDs\|all --context-above TOKENS` alone |
 | `acom subscriptions [--agent ID]` / `acom subscription <ID>` | Bounded registration list or one record; same-project peer inspection is allowed |
 | `acom unsubscribe <ID>` | Cancel your own registration; the user can cancel any |
 | `acom inbox [--mark new\|in-progress\|handled]` | Your messages with that mark (default `new`) |
@@ -250,9 +253,9 @@ Agent commands use positive `ACOM_ID` caller identity and act on the agent's pro
 | `acom read <msg ID> [--thread TID]` | One bounded message record; optional exact-thread verification |
 | `acom notices [ID]` / `acom receipt <ID>` | Retained notices or a saved full command result, without repeating an action |
 | `acom activity [ID]` | Project-scoped activity or one record |
-| `acom log <own ID>` | Bounded readable-output byte chunks; peer logs are user-only |
+| `acom log <ID>` | Read activity pages using `--generation` or expand `--entry ID` with revision and offset. Agents can read their own activity and their predecessors’ activity. |
 | `acom mark <msg ID,...> new\|in-progress\|handled` | Mark messages |
-| `acom locks` | List locks: name, description, holder, since, expires, stopping, queue |
+| `acom locks [--global]` | List project locks or visible shared resources with availability, holder, expiry and queue |
 | `acom lock read <ID or exact name> [--global]` | One bounded lock record. Use `--name NAME` to select a numeric name. |
 | `acom lock new <name> --about <text>` | Create a lock |
 | `acom lock run <name> [--global] [--wait <dur>] [--ttl <dur>] -- <program> [args...]` | Supervise one foreground command under its own renewable lease |
@@ -265,6 +268,7 @@ Agent commands use positive `ACOM_ID` caller identity and act on the agent's pro
 | Command | What it does |
 |---|---|
 | `acom serve [--port N] [--hold]` | Run the server (one per data directory). With `--hold`, hold agent starts in all projects before scheduling begins |
+| `acom check-activity PATH` / `acom export-output FILE` | Offline parser coverage report or raw provider stdout from one activity journal |
 | `acom doctor [--deep]` | Owner-only offline check of the local data directory. Required failures set status 1. `--deep` also checks optional SQLite stores and uses full integrity checks. |
 | `acom doctor --restore-registry` | Restore an absent installation registry from verified recovery metadata with a persistent hold on all agent starts. |
 | `acom doctor --export-project UUID --output PATH` | Rescue one healthy project into a new private `.tar` or `.tar.zst` outside the installation with its core and effective settings. |
@@ -275,9 +279,10 @@ Agent commands use positive `ACOM_ID` caller identity and act on the agent's pro
 | `acom project add [path]` / `acom project remove <ID>` | Add a folder as a project (default: this folder), or remove one without agents |
 | `acom project export <UUID> <destination> [--logs] [--native]` | Export a private project snapshot without overwriting files |
 | `acom project inspect-archive <source>` / `acom project import <source> --path <folder>` | Inspect, then restore a project with workers stopped |
-| `acom launch ... [--force] [--grants-file FILE] [--launch-guidance TEXT]` | Launch an agent in this folder's project (added if needed); `--force` confirms past a hard limit |
+| `acom launch ... [--force] [--grants-file FILE] [--launch-guidance TEXT]` | Launch an agent in this folder's project (added if needed); `--force` confirms an active or usage limit or a provider crash hold |
 | `acom send --thread <TID> [--tag NAME]… [--reopen ID] [text]` | Post as `user` |
 | `acom pause <ID>` | Pause one agent and release its locks after cleanup |
+| `acom keep-paused <ID>` | Convert a limit pause to a manual pause and keep queued work |
 | `acom pause-all` / `acom resume-all` | All projects, or selected `--project UUID` / `--current-project` |
 | `acom resume-restart` | Resume only restart-paused agents, with the same scope options |
 | `acom resume <ID,...>` | Resume agents |
@@ -288,6 +293,9 @@ Agent commands use positive `ACOM_ID` caller identity and act on the agent's pro
 | `acom settings read\|apply\|custom` | Read effective settings, apply a config ID, or save complete Custom settings from `--file` |
 | `acom settings prompt-rules` / `settings set-prompt-rules --file FILE --version V` / `settings prompt-preview OCCASION [--agent ID]` | Inspect, edit or preview project-scoped prompt guidance. Reads support versioned record chunks. |
 | `acom config create\|update\|rename\|delete` | Manage shared configurations; name-only rename does not rewrite settings |
+| `acom model-note --provider NAME --model ID [--effective UNIX] [--weight N] [--note TEXT]` | Save a dated observation or relative model weight |
+| `acom permission-rules [--file FILE [--apply VERSION] [--notify]]` | List live rules, preview a change or apply it with the reviewed version |
+| `acom wake-rule [--group NAME] [--set JSON --if-version V]` | Read or update a project or group peer wake rule |
 | `acom permissions preview ID --if-version V [--file FILE] [--keep IDs] [--notify]` | Review a direct grant edit from a JSON array. Omit the file to preview revoking all direct grants. |
 | `acom permissions set\|revoke ID --version V [--keep IDs] [--notify]` | Replace or revoke direct grants. Set requires `--file`. Repeat the reviewed inputs and use the preview version for changes that affect issued grants. |
 | `acom permissions withdraw GRANT_ID` | Withdraw an issued grant and its dependent grants |
@@ -295,6 +303,8 @@ Agent commands use positive `ACOM_ID` caller identity and act on the agent's pro
 | `acom issues list [--state open\|acknowledged\|resolved\|all] [--agent-id ID]` / `issues read ID` | Inspect installation issues. An agent filter requires an explicit project UUID. |
 | `acom issues acknowledge ID --version V` / `issues reopen ID --version V` | Review or reopen an unresolved issue using the version returned by inspection. |
 | `acom storage read\|retention\|details` | On-demand disk totals, age inventory and paged size rankings |
+| `acom storage backups` / `acom storage revisions` / `acom storage changes` / `acom storage compare` | Inspect [saved provider sessions](docs/usage.md#recover-a-provider-conversation) and bounded differences |
+| `acom storage recover` / `acom storage prune` | Extract a verified revision or preview and confirm removal of old revisions |
 | `acom storage move-logs\|purge-trash\|compact` | Preview and explicitly confirm one agent, trash batch or project core database. `compact --projects UUID,...` queues an ordered selection after confirmation. |
 | `acom storage compactions [JOB]` / `acom storage cancel-compaction JOB` | Inspect the latest or named background job or request cancellation by job UUID. These commands and `compact --projects` reject `--project`. |
 | `acom storage cleanup` | Preview or apply whole-project captured-file cleanup |
@@ -498,7 +508,7 @@ This user/developer reference includes both agent and user operations. Agents mu
 
 Public project/configuration IDs are strings. All project-owned routes below require `/p/<UUID>` before the shown path; global projects/dashboard/configs/overview/settings-management/usage-check/folder/storage/assets routes do not. Metrics routes use project scope for agent history and root scope for account history; `/metrics/projects` is global. Scoped requests reject mismatched project fields. Agent callers omit project fields and use their scoped environment. Root numeric entity routes are not aliases. `GET /settings` and `/limits` without a project expose Default/account information only.
 
-Used by the CLI and UI. Bodies/results are JSON except `GET /` (HTML), `GET /models` (plain text), and fixed JavaScript assets (`GET /assets/markdown-it-15.0.3.min.js`, `/assets/dashboard.js`, `/assets/charts.js`, `/assets/project-data.js`, `/assets/ui-navigation.js`) and `GET /assets/markdown-NOTICES.txt` (plain text). Static assets are compiled into the binary, accept no body/query parameters, and use `nosniff`; there is no general filesystem asset route. Errors have a non-2xx status and `{"error":"..."}` (oversized errors are explicitly shortened). Times in JSON are Unix seconds. User identity is `0`; caller/viewer identity is carried by `agent` or `viewer`, or the agent ID in a route such as `/wait/{id}`. Missing caller/viewer defaults to the user where supported. `via` records audit attribution; none of these fields authenticate a process.
+Used by the CLI and UI. Bodies/results are JSON except HTML at `GET /`, plain text at `GET /models` and `GET /guide`, and fixed assets under `/assets/`. These include `/assets/workspace.css`, `/assets/workspace.js`, `/assets/ui-navigation.js`, other local scripts and `/assets/markdown-NOTICES.txt`. Static assets are compiled into the binary, accept no body/query parameters, and use `nosniff`; there is no general filesystem asset route. Errors have a non-2xx status and `{"error":"..."}` (oversized errors are explicitly shortened). Times in JSON are Unix seconds. User identity is `0`; caller/viewer identity is carried by `agent` or `viewer`, or the agent ID in a route such as `/wait/{id}`. Missing caller/viewer defaults to the user where supported. `via` records audit attribution; none of these fields authenticate a process.
 
 The server only answers requests whose `Host` (and `Origin`, if any) is this server, and writes must be `Content-Type: application/json`. There's no auth, but a web page elsewhere can't drive it.
 
@@ -639,13 +649,13 @@ The HTTP boundary declares allowed fields for each route and rejects unknown/dup
 
 ## Build notes
 
-- Rust, one crate, one binary. Crates: `rusqlite` (bundled SQLite), `tiny_http` (blocking, one thread per request), `ureq` (HTTPS client), `chrono` (provider reset timestamps), `serde` / `serde_json`, `clap`, `libc`.
-- Files: `src/main.rs` (CLI), `src/server.rs` (HTTP), `src/app.rs` (state and rules), `src/app/agent_query.rs` (shared agent filtering), `src/app/subscriptions.rs` (event matching and durable deliveries), `src/app/diagnostics.rs` (advisory wake-loop detection), `src/run.rs` (starting, following and stopping turns), `src/harness.rs` (each harness's command line and output), `src/usage.rs` (account checks and scheduling), `src/ui.html`, `src/guide.md` and `src/models.md` (built in with `include_str!`). Plain HTML, CSS and JS; no framework, no build step.
+- Rust, one crate, one binary. Crates: `rusqlite` (bundled SQLite), `tiny_http` (blocking, one thread per request), `ureq` (HTTPS client), `chrono` (provider reset timestamps), `serde` / `serde_json`, `clap`, `libc`, `zstd` (compression) and `ring` (SHA-256).
+- Files: `src/main.rs` (CLI), `src/server.rs` (HTTP), `src/app.rs` (state and rules), `src/app/agent_query.rs` (shared agent filtering), `src/app/subscriptions.rs` (event matching and durable deliveries), `src/app/diagnostics.rs` (advisory wake-loop detection), `src/run.rs` (starting, following and stopping turns), `src/harness.rs` (each harness's command line and output), `src/usage.rs` (account checks and scheduling), `src/workspace.rs` (installation and project registry), `src/storage.rs` (inventory and maintenance), `src/ui.html`, `src/guide.md` and `src/models.md` (built in with `include_str!`). Plain HTML, CSS and JS; no framework, no build step.
 - Each engine has a core SQLite connection/mutex and notification condvar; shared account/settings data is attached for atomic writes. Optional history uses independent connections and does not block source writes. `lock acquire --wait` waits on the engine’s condvar. A once-a-second tick expires locks, acts on usage limits, processes subscriptions/diagnostics, and serves the wake line. Lock queues live in memory; event registrations and their deliveries persist in SQLite.
 - **Launching** validates and commits identity with a durable first-start marker before startup. Refusal records no child; failed startup leaves a visible crashed child and preserves a `--done` caller's previous finishing request. Immediate and scheduled launches record a first-start attempt in the identity transaction. An interruption before turn preparation commits leaves a visible failure. This prevents duplicate provider invocations and keeps a finishing request from affecting another turn of its caller. Each turn's state, live memberships, prompt summary and notification cursors are prepared under one savepoint/mutex. A child receives no task until that transaction commits; failure rolls it back and stops/reaps the child. True replacement commits successor ownership separately before startup and never restores the predecessor after that commit.
 - **Waking** an idle agent for a message leaves the message saved if worker startup fails. The agent becomes crashed with its failure visible; only an explicit resume or configured crash recovery starts another turn.
 - **Running a turn.** acom starts the harness in the agent's project folder, in its own process group, with `ACOM_ID`, `ACOM_URL`, `ACOM_HOME` and `PATH` starting with acom's own folder:
-  - Claude: `claude -p --output-format stream-json --verbose <extra flags> --include-partial-messages --model <m> --effort <e> --session-id <uuid>` (or `--resume <uuid>`) `--autocompact <hard context> --settings <PostToolUse and compact SessionStart hooks> --disallowedTools Agent,Workflow,SendMessage,ListAgents --allowedTools "Bash(acom *)"`. The prompt goes on stdin.
+  - Claude: `claude -p --output-format stream-json --verbose <extra flags> --include-partial-messages --model <m> --effort <e> --session-id <uuid>` (or `--resume <uuid>`) `--autocompact <hard context> --settings <PostToolUse and compact SessionStart hooks> --disallowedTools Agent,Workflow,SendMessage,ListAgents --allowedTools "Bash(acom *)"`. Haiku 4.5 omits `--effort` because its effort is fixed. The prompt goes on stdin.
   - Codex: `codex exec [resume] --json --skip-git-repo-check <extra flags> -m <m> -c model=<m> -c model_reasoning_effort=<e> --disable multi_agent -c model_auto_compact_token_limit=<hard context> -c sandbox_workspace_write.network_access=true -c hooks.PostToolUse=... -c hooks.SessionStart=... --dangerously-bypass-hook-trust [<session>] -`, with the prompt on stdin. `exec resume` doesn't take every flag `exec` does (e.g. `--sandbox`), so those are dropped on resume; the session keeps them.
   - Compaction flags are left out when the hard context limit is unset.
 - **The hook.** `acom hook` asks the server what's new for `ACOM_ID` and prints `{"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": "..."}}`, which both harnesses add to the agent's context. Nothing new prints nothing. On manual or automatic compaction, a separate `SessionStart` hook matching `compact` runs `acom hook --compact`. It reads the current guidance from project-scoped `GET /hook/{agent}/compact` and returns it as additional context without consuming any notification receipts. See [provider verification](docs/providers.md).

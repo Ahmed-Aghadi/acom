@@ -244,6 +244,7 @@ test('user guide, API reference and command help work offline without creating s
   try {
     const guide=spawnSync(binary,['guide'],{env,encoding:'utf8',timeout:5000});
     assert.equal(guide.status,0,guide.stderr);
+    assert.equal(guide.stdout,fs.readFileSync(path.join(__dirname,'../src/guide.md'),'utf8'));
     assert.match(guide.stdout,/Never call its HTTP API directly or run user commands/);
     assert.match(guide.stdout,/report the gap rather than bypassing the CLI/);
     const expected=fs.readFileSync(path.join(__dirname,'../docs/usage.md'),'utf8');
@@ -264,13 +265,18 @@ test('user guide, API reference and command help work offline without creating s
     }
     assert.match(JSON.parse(api.stdout).api,/user\/developer reference/);
     assert.match(JSON.parse(api.stdout).api,/Agents must use acom CLI commands only, never direct HTTP calls or user commands/);
-    for(const args of [['--help'],['usage','--help'],['watch','--help'],['settings','--help'],['config','--help'],['permissions','set','--help'],['metrics','samples','--help']]) {
+    for(const args of [['--help'],['usage','--help'],['watch','--help'],['settings','--help'],['config','--help'],['permissions','set','--help'],['metrics','samples','--help'],['project','export','--help'],['launch','--help']]) {
       const help=spawnSync(binary,args,{env,encoding:'utf8'});
       assert.equal(help.status,0,help.stderr);assert.ok(help.stdout.length>0);
       if(args.length===1) {
         assert.match(help.stdout,/Agents must use acom CLI commands only, never direct HTTP calls or user commands/);
+        for(const option of ['--restore-registry','--export-project','--message-tag','--context-above','--tag','--preferences']) {
+          assert.ok(help.stdout.includes(option), 'Missing from help: '+option);
+        }
         assert.doesNotMatch(help.stdout,/Owner controls may require delegated permission when used by agents/);
       }
+      if(args[1]==='export') assert.match(help.stdout,/\.tar\.zst/);
+      if(args[0]==='launch') assert.match(help.stdout,/stdin/);
     }
     for (const args of [['serve','--hold'],['release-hold']]) {
       const denied=spawnSync(binary,args,{env:{...env,ACOM_ID:'7'},encoding:'utf8',timeout:5000});

@@ -1813,6 +1813,10 @@ test('large detail types and agent logs remain recoverable without providers', a
         const output=await cli(['export-output',journal],{env,cwd:projectDir});
         assert.equal(output.status,0,output.stderr);
         assert.equal(output.stdout,JSON.stringify(event)+'\n');
+        const asJson=await cli(['export-output',journal,'--json'],{env,cwd:projectDir});
+        assert.notEqual(asJson.status,0);
+        assert.equal(asJson.stdout,'');
+        assert.match(JSON.parse(asJson.stderr).error,/export-output.*--json/);
         const report=await cli(['check-activity',env.ACOM_HOME],{env,cwd:projectDir});
         assert.equal(report.status,0,report.stderr);
         const stats=JSON.parse(report.stdout);

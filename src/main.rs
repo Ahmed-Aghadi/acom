@@ -137,10 +137,12 @@ Agent commands (your ID comes from ACOM_ID; they act on your project):
                                           Delegate to a direct helper or withdraw your grant
   control pause|resume|close|reopen --agents IDs|all|launched [--if-state STATES]
                                           Apply owner-granted controls without waking agents to ask them
-  wait [--timeout duration | --ack ID] [--idle] [watch flags]
+  wait [--timeout duration] [--idle] [--message-tag NAME] [watch flags] / wait --ack ID
                                           Wait now (up to 1h), or register a one-shot wake (up to 7d) and end your turn
   --lock <name> [--global]                Watch lock availability in wait or subscribe
   subscribe [watch flags]                 Persistently wake on matching events; end your turn normally
+  subscribe --agents all|IDs --context-above TOKENS
+                                          Report peers already above the threshold and future crossings
   subscriptions [--agent ID]             List your or a peer's subscriptions and deferred waits
   subscription <ID> / unsubscribe <ID>    Read one subscription / cancel your own (user may cancel any)
   agents [--search QUERY] [--group NAME] [--provider claude|codex] [--model ID] [--effort EFFORT]
@@ -148,6 +150,7 @@ Agent commands (your ID comes from ACOM_ID; they act on your project):
                                           Query: AND/OR/NOT, parentheses; spaces AND, field commas OR; quote literals
   agent <ID>                              One agent's details
   launch --task <text> [--harness h] [--model m] [--effort e] [--name n] [--group g] [--done|--replace] [--ack-crashes] [--not-before UNIX|--at-reset WINDOW]
+         [--preferences JSON] [--grants-file FILE]
                                           Launch a helper agent; --done also marks you done,
                                           so you hand over without needing a second slot
                                           --replace queues a terminal cross-provider handoff
@@ -172,7 +175,7 @@ Agent commands (your ID comes from ACOM_ID; they act on your project):
   activity [ID]                           Project activity / one full activity record
   log <ID> [--before ENTRY | --after REV] [--generation G] [--limit N] [--max-bytes N]
   log <ID> --entry ENTRY [--offset BYTE --revision REV]   Read activity for you or a predecessor
-  messages (--search TEXT | --id ID) [--thread TID | --threads IDs]
+  messages (--search TEXT [--tag NAME] | --tag NAME | --id ID) [--thread TID | --threads IDs]
            [--sender ID] [--from UNIX] [--to UNIX]
                                           Search complete accessible message history (snippets)
   read <msg ID> [--thread TID]            One bounded message record; optionally verify its thread
@@ -186,8 +189,11 @@ Agent commands (your ID comes from ACOM_ID; they act on your project):
   lock release <name> [--global]
   lock disable|enable <name>              With a matching project lock grant (see permissions)
 
-User commands (they act on the project the current folder is in):
+User commands (project actions use the current folder or --project unless noted):
   serve [--port N] [--hold]               Run the server; --hold blocks agent starts across projects
+  doctor [--deep]                         Check a stopped local ACOM_HOME without changing it
+  doctor --restore-registry              Restore a missing registry from verified metadata, holding starts
+  doctor --export-project UUID --output PATH   Rescue a healthy project from a stopped installation
   projects                                List projects
   project read <ID>                       One project's details
   configs / config <ID|default>          Config summaries / one config's details
@@ -220,7 +226,7 @@ User commands (they act on the project the current folder is in):
   storage compact [--projects UUID,...]   Review first. Confirm with --confirm --preview-token TOKEN
   storage compactions [JOB] / storage cancel-compaction JOB
                                           Inspect or cancel a background compaction
-  check-activity PATH / export-output FILE   Offline parser report / captured stdout
+  check-activity PATH / export-output FILE   Offline parser report / raw captured stdout (no --json)
   storage backups AGENT / storage revisions|changes AGENT SESSION [--after ID]
                                           List saved native sessions, revisions or file changes
   storage compare AGENT SESSION REVISION PATH [--before N --after N]
@@ -259,7 +265,7 @@ User commands (they act on the project the current folder is in):
 
 Selectors: active, working, idle, paused, done, closed, crashed, replaced, group:<name>.
 Durations: 30s, 5m, 1h.
-Watch flags (wait and subscribe; agent and usage conditions combine with OR):
+Watch flags (wait and subscribe; lifecycle, lock and usage conditions combine with OR):
   --agents all|IDs [--states states] [--status-text] [--after EVENT_ID]
   --usage provider --window name (--above PERCENT | --below PERCENT | --reset-due)
   Peer watches report transitions, not current states. Member messages already notify/wake you;
@@ -275,7 +281,7 @@ Lists (agents, inbox, messages, notices, locks, activity, subscriptions, thread 
 Threads: [--sort latest_message|newest|oldest|title] [--cursor C] [--revision R | --since R]
   [--limit N] [--max-bytes N]            Continue with the printed opaque cursor and same sort.
 Projects/configs: [--cursor C] [--revision R | --since R] [--limit N] [--max-bytes N]
-Details (me, agent, read, notice ID, config, project read, lock read, receipt, limits, history ID, subscription):
+Details (me, agent, read, notices ID, config, project read, lock read, receipt, limits, history ID, subscription):
   [--offset BYTE] [--version V] [--max-bytes N]
   Oversized records print a stub. Offset mode returns JSON chunks; retain the version.
 Limits: 1–200 items, 512–65536 JSON bytes; no automatic all-page drain.
@@ -702,6 +708,44 @@ mod cli_tests {
         ] {
             assert!(subscription_registration_output(&value, true).is_err());
         }
+    }
+
+    #[test]
+    fn public_commands_are_indexed_in_help_and_spec() {
+        use clap::CommandFactory;
+
+        let commands = include_str!("../SPEC.md")
+            .split_once("\n## Commands\n")
+            .unwrap()
+            .1
+            .split_once("\n## Agent guide\n")
+            .unwrap()
+            .0;
+        let mut missing = Vec::new();
+        for command in Cli::command()
+            .get_subcommands()
+            .filter(|c| !c.is_hide_set())
+        {
+            let name = command.get_name();
+            if !HELP
+                .lines()
+                .filter_map(|line| line.strip_prefix("  "))
+                .any(|line| {
+                    line.split(" / ")
+                        .any(|part| part.split_whitespace().next() == Some(name))
+                })
+            {
+                missing.push(format!("--help: {name}"));
+            }
+            if !commands
+                .split("`acom ")
+                .skip(1)
+                .any(|entry| entry.split([' ', '`']).next() == Some(name))
+            {
+                missing.push(format!("SPEC.md: {name}"));
+            }
+        }
+        assert!(missing.is_empty(), "Missing command entries: {missing:?}");
     }
 
     #[test]
@@ -1615,7 +1659,7 @@ enum Cmd {
         /// Project log directory, installation home, or one .activity file.
         path: std::path::PathBuf,
     },
-    /// Write captured provider stdout to stdout (offline). Read one .activity file.
+    /// Stream raw provider stdout from one .activity file offline. Cannot be combined with --json.
     ExportOutput {
         path: std::path::PathBuf,
     },
@@ -1641,7 +1685,7 @@ enum Cmd {
         #[command(subcommand)]
         cmd: issues::cli::Command,
     },
-    /// On-demand disk usage and optional logs/native cleanup.
+    /// Review disk use, compact databases, manage saved sessions or clean up captured files.
     Storage {
         #[command(subcommand)]
         cmd: owner_cli::StorageCommand,
@@ -1661,6 +1705,7 @@ enum Cmd {
     },
     /// Print the project and third-party license notices without contacting a server.
     Licenses,
+    /// Print the instructions supplied to launched agents. For the user guide, see usage.
     Guide,
     Models {
         #[arg(long)]
@@ -1819,25 +1864,36 @@ enum Cmd {
         #[command(flatten)]
         record: RecordArgs,
     },
+    /// Start an agent in this project. An owner launch outside a project adds the current folder.
     Launch {
+        /// Assignment for the agent. Reads stdin if omitted.
         #[arg(long)]
         task: Option<String>,
+        /// Provider CLI (claude or codex). Defaults to the first enabled harness by name.
         #[arg(long)]
         harness: Option<String>,
+        /// Model ID. See acom models --catalog for known choices.
         #[arg(long)]
         model: Option<String>,
+        /// Reasoning effort supported by this model. Defaults to the harness setting.
         #[arg(long)]
         effort: Option<String>,
+        /// Display name for this agent.
         #[arg(long)]
         name: Option<String>,
+        /// Group label for related agents.
         #[arg(long)]
         group: Option<String>,
+        /// Owner only. Confirm an active or usage limit or a provider crash hold.
         #[arg(long)]
         force: bool,
+        /// Agent only. Request to finish when the independent helper starts.
         #[arg(long)]
         done: bool,
+        /// Agent only. Request a permanent handoff to another provider after this turn.
         #[arg(long, conflicts_with_all = ["done", "force"])]
         replace: bool,
+        /// Confirm review of earlier crashes on the replacement model.
         #[arg(long)]
         ack_crashes: bool,
         /// Grant array from the user or authorized launcher, committed before startup. - reads stdin.
@@ -2121,7 +2177,7 @@ enum Cmd {
 
 #[derive(Subcommand)]
 enum ProjectCmd {
-    /// Save an uncompressed project archive. Existing files are never overwritten.
+    /// Save a new project archive. Use .tar.zst for Zstandard compression or .tar for plain tar.
     Export {
         #[arg(value_parser = project_uuid)]
         id: String,
@@ -2400,7 +2456,7 @@ fn request_base(path: &str) -> String {
     }
 }
 
-/// The server's address: ACOM_URL, or the port the running server wrote to ~/.acom/port.
+/// Explicit --server wins over ACOM_URL and the saved port in the selected data home.
 fn base_url() -> String {
     if let Some(server) = &cli_options().server {
         return server.trim_end_matches('/').to_string();
@@ -3198,6 +3254,9 @@ fn main() {
         }
         Cmd::ExportOutput { path } => {
             owner_cli::require_owner();
+            if cli_options().json {
+                die("export-output streams raw provider output and does not accept --json");
+            }
             let result = crate::activity::export_stdout(&path, &mut std::io::stdout().lock());
             check_stdout(result, "cannot export captured output", 0);
         }

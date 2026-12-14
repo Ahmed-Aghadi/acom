@@ -8,13 +8,13 @@
 
 A project is a folder. Agents run in their project's folder, and see that project's agents, threads, locks and any global locks shared with it. Each project has its own settings: limits, models, permissions and rules. New projects use the built-in **Default** config, which cannot be edited, renamed or removed. Copy it to a named config or the project's **Custom** settings to make changes. Saved configs can be reused; editing a shared config shows which projects it affects. Settings shows the **applied configuration** separately from your selection. **Apply configuration** applies a pending selection; edited settings use **Save shared configuration** or **Save project settings**. The action is enabled only for an actual change. Editing and saving wait while a selected config loads; a failed load preserves the previous draft. Reverting changes disables the action again. Selecting a config isn't an edit; discard confirmation is only for changed settings. There's no cap across projects.
 
-Add a project in the UI, with `acom project add [path]`, or just run `acom launch` inside the folder: it's added the first time. The folder browser starts at Home, shows files and folders, and can create a folder; exact-path entry remains available. Your own `acom` commands act on the project the current folder is in; `acom projects` lists them all.
+Add a project in the UI, with `acom project add [path]`, or run `acom launch --harness codex --task "Summarize the README"` inside an unregistered folder to add it and start work. Choose a harness you have installed. Without `--task`, the CLI reads the assignment from stdin. The folder browser starts at Home, shows files and folders, and can create a folder; exact-path entry remains available. Your own `acom` commands act on the project the current folder is in; `acom projects` lists them all.
 
 ## Owner CLI
 
 Owner commands run without `ACOM_ID`. They resolve the project containing the current directory, or use `--project UUID`. `--server http://127.0.0.1:7400` overrides the configured server address. Launched agents keep their supplied server/project identity and cannot use these overrides. Shared configurations, application settings and provider checks remain installation-wide.
 
-`--json` emits one JSON response for automation, including page cursors, warnings and truncated-result receipts. New owner workflows already return JSON without the flag. Errors have nonzero exit status and go to stderr (JSON with `--json`); help stays readable text. Commands do not automatically drain pages or retry writes. JSON formatting preserves message-read and wait acknowledgement behavior. Multi-ID resume reports each outcome in one response, with a nonzero exit on partial failure. `serve` and the internal hook do not accept `--json`.
+`--json` emits one JSON response for automation, including page cursors, warnings and truncated-result receipts. New owner workflows already return JSON without the flag. Errors have nonzero exit status and go to stderr (JSON with `--json`); help stays readable text. Commands do not automatically drain pages or retry writes. JSON formatting preserves message-read and wait acknowledgement behavior. Multi-ID resume reports each outcome in one response, with a nonzero exit on partial failure. `serve`, the internal hook, `lock run` and `export-output` reject `--json`. The last two stream raw output.
 
 ### Settings and delegated controls
 
@@ -317,9 +317,13 @@ From thread Details, change a static thread’s access or close it to new posts.
 
 Public, open threads can instead track membership live: `acom thread new --title "Parser team" --watch active,group:parser`. State filters match any selected state, then restrict to any selected group; group-only watches default to active. Membership follows lifecycle changes atomically. Live active-only threads exclude done agents and do not wake them. A done-only recipient leaves when waking but retains the delivered message in its inbox. `--members` is a one-time snapshot; static membership can be changed with `thread add` / `thread remove`. Removing a live agent records a persistent exclusion, so state/group changes cannot silently re-add it; the user or current owner can restore it with Add member when it matches the filters. An agent can opt out this way even while it matches the filters. User membership stays separate. Restricted threads use fixed membership and cannot use `--watch`.
 
-Membership changes alone do not wake agents or resolve foreground/deferred waits, even when a live filter changes membership as an agent becomes idle. They remain in coordination history and hook/next-turn summaries. New member messages notify working agents and wake idle ones automatically, without a subscription; reading a public thread without joining provides no such notifications.
+Membership changes alone do not wake agents or resolve foreground/deferred waits, even when a live filter changes membership as an agent becomes idle. They remain in coordination history and hook/next-turn summaries. By default, member messages notify working agents and wake idle ones without a subscription. [Peer wake filters](#message-wakes-and-instructions) can defer peer notifications. User messages always qualify. Reading a public thread without joining gives no notifications.
+
+To send a follow-up from the owner CLI, use `acom send --thread 3 --reopen 2 "Please check the revised text"` with your thread and member IDs. This reopens a closed member as part of sending. For a working recipient, a follow-up wake requires a message that is still unfetched and marked `new` when the turn finishes, continued membership and valid reopen permission. A full read can therefore prevent that extra wake. The option cannot override a pause, crash or explicit close. Check the send receipt and the agent’s state before trying again.
 
 The list and open conversation show each thread's ID. **Copy reference** copies `thread #<ID>` for use in another conversation; agents can look it up with `acom thread read <ID>`.
+
+The CLI includes a date and UTC offset on message timestamps. A thread page can omit recent membership events to fit more messages. Use `acom history --thread ID` to read those events separately.
 
 Agents use `acom inbox --mark in-progress` to filter their inbox and `acom mark` to update work marks. The receipt shows how many distinct messages were selected, how many marks changed and how many of the selected messages the agent wrote. Outgoing messages start handled for the sender. A failed batch leaves all marks unchanged.
 
@@ -522,12 +526,9 @@ Choose history recorded by this installation, all stored history, or the exact c
 
 Optional historical samples live separately from authoritative accounting. Busy or unavailable history never holds up source accounting; coalesced intermediate observations are marked as coverage gaps rather than invented. Under **Manage stored history**, clear or downsample selected series/project/time ranges after a preview and confirmation. Downsampling retains endpoints, extrema, gaps, quality and corrections rather than averaging cumulative totals. Chart retention and downsampling are manual. Deleting chart history keeps core totals, coverage and origin baselines. Unavailable/corrupt history does not block coordination; an explicit reset preserves old files in `history-trash` before creating a new recorder.
 
-The CLI includes a date and UTC offset on message timestamps. Thread reads reserve space for metadata and can omit recent membership events to fit more messages. Use `acom history --thread ID` to read those events separately. Oversized records still have explicit byte offsets.
-
 ## Storage, restarts and upgrades
 
 Activity journals are stored at `ACOM_HOME/projects/<UUID>/logs/<agent-ID>.activity`. Use `acom check-activity PATH` for an offline parser-coverage report, or `acom export-output FILE > output.jsonl` to reconstruct stdout from a journal. `native_shape_sample` rows identify unfamiliar Codex native event types without their payloads; each type appears at most once per turn, with an overflow marker after 32 types. Exports can contain full private messages and tool output, but omit these native samples. A new installation uses a fresh `ACOM_HOME`.
-
 
 Open <http://127.0.0.1:7400/> (`--port` picks another port). One server handles all your projects; a second `acom serve` using the same data directory refuses to start. Its data (database, logs, port) lives in `~/.acom`, or in `ACOM_HOME` if you set it; acom keeps none of its own state in your projects (the agents, of course, work on their files).
 
