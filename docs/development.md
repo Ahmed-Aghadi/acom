@@ -111,6 +111,7 @@ Additional opt-in fixtures measure different costs. Use a disposable disk-backed
 | `retained_oversized_value_is_supported_only_on_small_cores` | Checks rejection of a multi-column record above the large-database limit and retention of a 65 MiB value on a small core. |
 | `bench_counter_origin_totals` | Reads five counters over 16 projects, changes counters, reopens a project and measures the first total. |
 | `bench_subscription_ticks` | Compares catch-up, quiet, unrelated-event and delivery ticks over 500 subscriptions. |
+| `bench_subscription_ticks_burst` | Measures 500 distinct single-agent watches through 2,000 unrelated status changes, 500 matching transitions and the next pass over delivery events. Verifies delivery counts. |
 | `ACOM_PERMISSION_BENCH=1 node --test --test-name-pattern='bulk permission preview benchmark' tests/thread-access.cjs` | Exercises cold starts, repeated permission previews, churn, stale checks and application to large synthetic groups. |
 
 Run the synthetic benchmarks separately with `cargo test --locked --offline -- --ignored --test-threads=1 --nocapture` in an isolated build. `benchmark_permissions_shared_ancestry` reads a helper's 256 issued grants 50 times and verifies the reported owner source. `benchmark_bounded_page_size_accounting` compares how many bytes the two sizing methods serialize for the same metrics page. Timings depend on the build profile and machine.

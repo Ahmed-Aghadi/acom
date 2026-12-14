@@ -424,28 +424,67 @@ pub(super) fn events(
     deadline: Option<i64>,
 ) -> R<Vec<Value>> {
     let (all, ids) = match &watch.agents {
-        Some(WaitAgents::All(_)) => (true, json!([])),
-        Some(WaitAgents::Selected(ids)) => (false, json!(ids)),
-        None => (false, json!([])),
+        Some(WaitAgents::All(_)) => (true, None),
+        Some(WaitAgents::Selected(ids)) => (false, Some(ids)),
+        None => (false, None),
     };
+    // A single peer gives an ordered (project,agent,id) range. Otherwise seek
+    // by rowid: a project-only index scan revisits history before the cursor.
+    // Combined filters also match lock/usage events with unrelated or null agents.
+    let source =
+        if ids.is_some_and(|ids| ids.len() == 1) && watch.lock.is_none() && watch.usage.is_none() {
+            "events INDEXED BY events_agent WHERE agent=json_extract(?5,'$[0]') AND"
+        } else {
+            "events NOT INDEXED WHERE"
+        };
     let u = watch.usage.as_ref();
-    App::event_rows(st, &format!("SELECT id,at,kind,agent,thread,lock,
+    // With bundled SQLite, binding the indexed project or LIMIT directly
+    // recompiles the statement on each execution. Resolve the owner in SQL
+    // and keep the internal page size in the cached query text.
+    let sql = format!("SELECT id,at,kind,agent,thread,lock,
       CASE WHEN length(CAST(details AS BLOB))>4096 THEN json_object('summary','Details shortened; read this event with acom history') ELSE details END details
-      FROM events WHERE project=?1 AND id>?2 AND id<=?3 AND (?13 IS NULL OR at<?13) AND (
-       (((?4 AND agent<>?5) OR EXISTS(SELECT 1 FROM json_each(?6) WHERE value=events.agent)) AND (
-         (kind='agent.state' AND EXISTS(SELECT 1 FROM json_each(?7) WHERE value=json_extract(details,'$.to')))
-         OR (kind='agent.created' AND EXISTS(SELECT 1 FROM json_each(?7) WHERE value=json_extract(details,'$.state')))
-         OR (kind='agent.failed' AND EXISTS(SELECT 1 FROM json_each(?7) WHERE value='crashed'))
-         OR (kind='agent.replaced' AND EXISTS(SELECT 1 FROM json_each(?7) WHERE value='replaced'))
-         OR (kind='agent.status' AND ?8)))
-       OR (lock=?15 AND ((?16 AND kind='shared-lock.available') OR (NOT ?16 AND {LOCAL_LOCK_AVAILABLE_EVENT})))
-       OR (json_extract(details,'$.provider')=?9 AND json_extract(details,'$.window')=?10 AND (
-         (kind='usage.reset-due' AND ?11='reset-due') OR (kind='usage.observed' AND (
-          (?11='above' AND json_extract(details,'$.used')>?12 AND (json_extract(details,'$.before_used') IS NULL OR json_extract(details,'$.before_used')<=?12))
-          OR (?11='below' AND json_extract(details,'$.used')<?12 AND (json_extract(details,'$.before_used') IS NULL OR json_extract(details,'$.before_used')>=?12)))))))
-      ORDER BY id LIMIT ?14"),
-      params![st.agent(owner)?.project,after,through,all,owner,ids.to_string(),json!(watch.states).to_string(),watch.status_text,
-        u.map(|u|u.provider.as_str()),u.map(|u|u.window.as_str()),u.map(|u|u.condition.as_str()),u.and_then(|u|u.percent),deadline,limit,watch.lock.as_ref().map(|l| &l.name),watch.lock.as_ref().is_some_and(|l| l.global)])
+      FROM {source} project=(SELECT project FROM agents WHERE id=?1) AND id>?2 AND id<=?3 AND (?12 IS NULL OR at<?12) AND (
+       (((?4 AND agent<>?1) OR agent IN (SELECT value FROM json_each(?5))) AND (
+         (kind='agent.state' AND json_extract(details,'$.to') IN (SELECT value FROM json_each(?6)))
+         OR (kind='agent.created' AND json_extract(details,'$.state') IN (SELECT value FROM json_each(?6)))
+         OR (kind='agent.failed' AND 'crashed' IN (SELECT value FROM json_each(?6)))
+         OR (kind='agent.replaced' AND 'replaced' IN (SELECT value FROM json_each(?6)))
+         OR (kind='agent.status' AND ?7)))
+       OR (lock=?13 AND ((?14 AND kind='shared-lock.available') OR (NOT ?14 AND {LOCAL_LOCK_AVAILABLE_EVENT})))
+       OR (?8 IS NOT NULL AND json_extract(details,'$.provider')=?8 AND json_extract(details,'$.window')=?9 AND (
+         (kind='usage.reset-due' AND ?10='reset-due') OR (kind='usage.observed' AND (
+          (?10='above' AND json_extract(details,'$.used')>?11 AND (json_extract(details,'$.before_used') IS NULL OR json_extract(details,'$.before_used')<=?11))
+          OR (?10='below' AND json_extract(details,'$.used')<?11 AND (json_extract(details,'$.before_used') IS NULL OR json_extract(details,'$.before_used')>=?11)))))))
+      ORDER BY id LIMIT {limit}");
+    let mut statement = st.db.prepare_cached(&sql)?;
+    let mut rows = statement.query(params![
+        owner,
+        after,
+        through,
+        all,
+        ids.map(|ids| json!(ids).to_string()),
+        json!(watch.states).to_string(),
+        watch.status_text,
+        u.map(|u| u.provider.as_str()),
+        u.map(|u| u.window.as_str()),
+        u.map(|u| u.condition.as_str()),
+        u.and_then(|u| u.percent),
+        deadline,
+        watch.lock.as_ref().map(|l| &l.name),
+        watch.lock.as_ref().is_some_and(|l| l.global),
+    ])?;
+    let mut matches = Vec::new();
+    while let Some(row) = rows.next()? {
+        let details: Value = serde_json::from_str(&row.get::<_, String>(6)?)
+            .map_err(|_| bad("invalid saved history details"))?;
+        matches.push(json!({
+            "id": row.get::<_, i64>(0)?, "at": row.get::<_, i64>(1)?,
+            "kind": row.get::<_, String>(2)?, "agent": row.get::<_, Option<i64>>(3)?,
+            "thread": row.get::<_, Option<i64>>(4)?, "lock": row.get::<_, Option<String>>(5)?,
+            "details": details
+        }));
+    }
+    Ok(matches)
 }
 
 pub(super) fn event_cause(event: &Value) -> Value {
@@ -551,7 +590,7 @@ fn enqueue(st: &St, sub: &Value, key: &str, cause: Value) -> R<()> {
             return Ok(());
         }
     }
-    let inserted = st.db.execute("INSERT OR IGNORE INTO subscription_updates(subscription,agent,at,event_key,cause) VALUES(?1,?2,?3,?4,?5)",params![id,agent,now(),key,cause.to_string()])?;
+    let inserted = st.db.prepare_cached("INSERT OR IGNORE INTO subscription_updates(subscription,agent,at,event_key,cause) VALUES(?1,?2,?3,?4,?5)")?.execute(params![id,agent,now(),key,cause.to_string()])?;
     if inserted > 0 {
         st.event(sub["project"].as_i64().unwrap(),Some(agent),cause["thread"].as_i64(),
             if sub["mode"]=="once" {"subscription.resolved"}else{"subscription.matched"},"acom",
@@ -703,12 +742,16 @@ pub(super) fn process(st: &St) -> R<()> {
     let through = ceiling(st)?;
     for sub in rows(
         &st.db,
-        "SELECT * FROM subscriptions WHERE state='active' AND (mode='once' OR cursor<>?1) ORDER BY id",
+        "SELECT s.*,a.state AS owner_state FROM subscriptions s LEFT JOIN agents a ON a.id=s.agent
+         WHERE s.state='active' AND (s.mode='once' OR s.cursor<>?1) ORDER BY s.id",
         [through],
     )? {
         let id = sub["id"].as_i64().unwrap();
         let owner = sub["agent"].as_i64().unwrap();
-        if st.agent(owner)?.state == "replaced" {
+        if sub["owner_state"].is_null() {
+            return Err(not_found(format!("no agent {owner}")));
+        }
+        if sub["owner_state"] == "replaced" {
             continue;
         }
         let watch: AgentWatch = serde_json::from_str(sub["watch"].as_str().unwrap())
@@ -762,10 +805,9 @@ pub(super) fn process(st: &St) -> R<()> {
         if candidates.len() > 50 {
             cursor = candidates[49]["id"].as_i64().unwrap();
         }
-        st.db.execute(
-            "UPDATE subscriptions SET cursor=?2 WHERE id=?1 AND cursor<>?2",
-            params![id, cursor],
-        )?;
+        st.db
+            .prepare_cached("UPDATE subscriptions SET cursor=?2 WHERE id=?1 AND cursor<>?2")?
+            .execute(params![id, cursor])?;
         if sub["mode"] == "once" && candidates.is_empty() {
             let other=rows(&st.db,"SELECT subscription,cause FROM subscription_updates WHERE agent=?1 AND subscription<>?2 AND delivered=0 AND (?3 IS NULL OR at<?3) ORDER BY id LIMIT 1",params![owner,id,deadline])?.pop();
             if let Some(other) = other {
@@ -1903,6 +1945,127 @@ mod subscription_delivery_tests {
     }
 
     #[test]
+    fn burst_rolls_back_earlier_deliveries_then_resumes_after_the_fiftieth_match() {
+        let app = app(false);
+        let options = WaitOptions {
+            agents: Some(WaitAgents::Selected(vec![2])),
+            status_text: true,
+            ..Default::default()
+        };
+        let persistent = app.subscribe(1, None, options.clone()).unwrap()["id"]
+            .as_i64()
+            .unwrap();
+        let once = app.subscribe(3, Some(600), options).unwrap()["id"]
+            .as_i64()
+            .unwrap();
+        let mut st = app.lock();
+        let baseline = ceiling(&st).unwrap();
+        st.atomic(|st| {
+            for i in 0..51 {
+                st.db.execute(
+                    "UPDATE agents SET status_text=?1 WHERE id IN (1,2)",
+                    [format!("status-{i}")],
+                )?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        let last = ceiling(&st).unwrap();
+        let expected = rows(
+            &st.db,
+            "SELECT id FROM events WHERE agent=2 AND id>?1 ORDER BY id",
+            [baseline],
+        )
+        .unwrap();
+        assert_eq!(expected.len(), 51);
+        st.db
+            .execute_batch(&format!(
+                "CREATE TRIGGER fail_late_delivery BEFORE INSERT ON subscription_updates
+             WHEN NEW.subscription={once} BEGIN SELECT raise(ABORT,'late delivery failure'); END;"
+            ))
+            .unwrap();
+        let error = st.atomic(|st| process(st)).unwrap_err();
+        assert!(error.1.contains("late delivery failure"));
+        assert_eq!(ceiling(&st).unwrap(), last);
+        for id in [persistent, once] {
+            let sub = row(&st, id).unwrap();
+            assert_eq!(sub["state"], "active");
+            assert_eq!(sub["cursor"], baseline);
+        }
+        assert!(!pending(&st, 1).unwrap());
+        assert!(!pending(&st, 3).unwrap());
+        st.db
+            .execute_batch("DROP TRIGGER fail_late_delivery")
+            .unwrap();
+        st.atomic(|st| process(st)).unwrap();
+        assert_eq!(row(&st, persistent).unwrap()["cursor"], expected[49]["id"]);
+        let resolved = row(&st, once).unwrap();
+        assert_eq!(resolved["state"], "resolved");
+        assert_eq!(resolved["completion"]["event"], expected[0]["id"]);
+        let through = ceiling(&st).unwrap();
+        st.atomic(|st| process(st)).unwrap();
+        assert_eq!(row(&st, persistent).unwrap()["cursor"], through);
+        let delivered = rows(&st.db,
+            "SELECT json_extract(cause,'$.event') id FROM subscription_updates WHERE subscription=?1 ORDER BY id",
+            [persistent]).unwrap();
+        assert_eq!(delivered, expected);
+    }
+
+    #[test]
+    fn event_ranges_keep_combined_filters_project_scope_and_strict_deadlines() {
+        let app = app(false);
+        let st = app.lock();
+        let start = ceiling(&st).unwrap();
+        st.db.execute_batch(r#"INSERT INTO events(project,at,kind,actor,agent,lock,details) VALUES
+            (1,8,'agent.created','acom',2,NULL,'{"state":"idle"}'),
+            (1,8,'agent.status','acom',1,NULL,'{}'),
+            (2,8,'agent.status','acom',2,NULL,'{}'),
+            (1,8,'agent.failed','acom',3,NULL,'{}'),
+            (1,8,'lock.released','acom',3,'work','{"available":true}'),
+            (1,9,'usage.observed','acom',NULL,NULL,'{"provider":"codex","window":"primary","used":80,"before_used":70}'),
+            (1,9,'usage.observed','acom',NULL,NULL,'{"provider":"codex","window":"primary","used":81,"before_used":80}'),
+            (1,10,'agent.replaced','acom',2,NULL,'{}'),
+            (1,11,'agent.status','acom',2,NULL,'{}');"#).unwrap();
+        let mut watch = AgentWatch {
+            agents: Some(WaitAgents::Selected(vec![2])),
+            states: vec!["idle".into(), "crashed".into(), "replaced".into()],
+            status_text: true,
+            context_above: None,
+            message_tag: None,
+            usage: None,
+            lock: None,
+        };
+        let offsets = |watch: &AgentWatch, deadline| {
+            events(&st, 1, watch, start, start + 8, 51, deadline)
+                .unwrap()
+                .into_iter()
+                .map(|e| e["id"].as_i64().unwrap() - start)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(offsets(&watch, None), [1, 8]);
+        assert_eq!(offsets(&watch, Some(10)), [1]);
+        watch.usage = Some(UsageWatch {
+            provider: "codex".into(),
+            window: "primary".into(),
+            condition: "above".into(),
+            percent: Some(80.0),
+        });
+        assert_eq!(offsets(&watch, Some(10)), [1, 7]);
+        watch.lock = Some(LockWatch {
+            name: "work".into(),
+            global: false,
+        });
+        assert_eq!(offsets(&watch, None), [1, 5, 7, 8]);
+        watch.usage = None;
+        assert_eq!(offsets(&watch, None), [1, 5, 8]);
+        watch.lock = None;
+        watch.agents = Some(WaitAgents::Selected(vec![2, 3]));
+        assert_eq!(offsets(&watch, None), [1, 4, 8]);
+        watch.agents = Some(WaitAgents::All("all".into()));
+        assert_eq!(offsets(&watch, None), [1, 4, 8]);
+    }
+
+    #[test]
     fn one_shot_deadline_resolves_without_new_events() {
         let app = app(false);
         let sub = app.subscribe(1, Some(60), WaitOptions::default()).unwrap();
@@ -2021,10 +2184,66 @@ mod subscription_delivery_tests {
                 r.get(0)
             })
             .unwrap();
+        assert_eq!(updates, 500);
         eprintln!(
             "subscription benchmark matching event: {:?} / {updates} updates",
             start.elapsed()
         );
+    }
+
+    #[test]
+    #[ignore = "opt-in synthetic subscription burst benchmark"]
+    fn bench_subscription_ticks_burst() {
+        let app = app(false);
+        let mut st = app.lock();
+        st.atomic(|st| {
+            st.db.execute_batch(
+                "WITH RECURSIVE peers(id) AS (VALUES(4) UNION ALL SELECT id+1 FROM peers WHERE id<501)
+                 INSERT INTO agents(id,project,name,task,harness,model,effort,state,launched_by,launched_at)
+                 SELECT id,1,'peer-'||id,'fixture','codex','gpt-6-sol','medium','working',0,0 FROM peers;",
+            )?;
+            let cursor = ceiling(st)?;
+            for peer in 2..=501 {
+                let watch = json!(AgentWatch {
+                    agents: Some(WaitAgents::Selected(vec![peer])),
+                    states: vec!["done".into()],
+                    status_text: false,
+                    context_above: None,
+                    message_tag: None,
+                    usage: None,
+                    lock: None,
+                });
+                st.db.execute(
+                    "INSERT INTO subscriptions(agent,project,mode,watch,created_at,cursor) VALUES(1,1,'persistent',?1,0,?2)",
+                    params![watch.to_string(), cursor],
+                )?;
+            }
+            for i in 0..4 {
+                st.db.execute("UPDATE agents SET status_text=?1 WHERE id<>1", [format!("churn-{i}")])?;
+            }
+            Ok(())
+        }).unwrap();
+        let tick = |st: &mut St, phase: &str, expected: i64| {
+            let start = Instant::now();
+            st.atomic(|st| process(st)).unwrap();
+            eprintln!(
+                "subscription benchmark {phase}: {:?} / 500 distinct watches",
+                start.elapsed()
+            );
+            let count: i64 = st
+                .db
+                .query_row("SELECT count(*) FROM subscription_updates", [], |r| {
+                    r.get(0)
+                })
+                .unwrap();
+            assert_eq!(count, expected);
+        };
+        tick(&mut st, "2000 unmatched statuses", 0);
+        st.db
+            .execute("UPDATE agents SET state='done' WHERE id<>1", [])
+            .unwrap();
+        tick(&mut st, "500 matching transitions", 500);
+        tick(&mut st, "500 delivery records", 500);
     }
 
     fn status_subscription(app: &Arc<App>) {
