@@ -13,6 +13,8 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant};
 
+#[cfg(all(test, target_os = "linux"))]
+mod io_bench;
 mod versioned;
 pub use versioned::{
     RevisionNotice, cleanup_revisions, compare_window, list_changes, list_revisions,
