@@ -390,19 +390,86 @@ test('the grant limit counts populated action rows across all scopes',async()=>f
   assert.equal(await page.locator('#permission-save').isEnabled(),true);
 }));
 
+test('project permission actions stay in view while editing and reviewing a long recipient list',async()=>fixture(async page=>{
+  const saved=[];
+  let changes=40;
+  await page.route('**/permission-rules**',route=>{
+    if(route.request().method()==='GET')return route.fulfill({json:{items:[]}});
+    const body=route.request().postDataJSON();
+    if(route.request().url().endsWith('/preview')){
+      const grants=body.change.rule.grants;
+      const after=body.after||0;
+      const items=Array.from({length:20},(_,i)=>({id:after+i+1,name:'Worker '+(after+i+1),direct:changes?[]:grants,after:grants,changed:!!changes,remaining_rules:[]}));
+      return route.fulfill({json:{version:'checked',recipients:40,changed:changes,items,next_after:after?null:20}});
+    }
+    saved.push(body);return route.fulfill({json:{changed:changes}});
+  });
+  await page.locator('[data-page=settings]').click();await page.locator('#settings-jump-behavior').click();
+  const dialog=page.locator('#permission-bulk-dialog'),preview=dialog.locator('#bulk-preview'),save=dialog.locator('#bulk-save');
+  async function visibleActions(){
+    for(const button of [preview,save]){
+      assert.ok(await button.evaluate(el=>{
+        const b=el.getBoundingClientRect(),d=el.closest('dialog').getBoundingClientRect();
+        return b.width>0&&b.left>=d.left&&b.right<=d.right&&b.top>=d.top&&b.bottom<=d.bottom&&
+          el.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2));
+      }),await button.textContent()+' must be visible without scrolling');
+    }
+  }
+  for(const [width,height] of [[1280,768],[320,555]]){
+    await page.setViewportSize({width,height});
+    await page.locator('#permission-bulk-open').click();
+    await visibleActions();
+    await dialog.locator('[name=audience]').selectOption('all');
+    for(const name of ['Edit its own guidance','Edit its own wake preferences']){
+      const control=dialog.getByRole('checkbox',{name,exact:true});
+      assert.equal(await control.isChecked(),false);
+      await control.check();
+    }
+    await visibleActions();assert.ok(await save.isDisabled());
+    await preview.click();await dialog.locator('#bulk-preview-rows details').last().waitFor();
+    await visibleActions();assert.ok(await save.isEnabled());
+    await dialog.locator('#bulk-more').click();
+    await dialog.locator('#bulk-preview-rows details').nth(39).waitFor({state:'attached'});
+    await visibleActions();assert.ok(await save.isEnabled());
+    assert.equal(saved.length,0);
+    if(width===1280){
+      await dialog.locator('.dialog-close').click();
+      assert.equal(saved.length,0,'closing the preview must not apply grants');
+    }else{
+      await save.click();await dialog.waitFor({state:'hidden'});
+      assert.deepEqual(saved,[{change:{operation:'add',rule:{recipients:{type:'all'},exclude:[],grants:[
+        {action:'self-guidance',scope:'self',states:['working']},{action:'self-wake',scope:'self',states:['working']}
+      ]}},notify:false,version:'checked'}]);
+    }
+  }
+  changes=0;
+  await page.locator('#permission-bulk-open').click();
+  await dialog.locator('[name=audience]').selectOption('all');
+  await dialog.getByRole('checkbox',{name:'Edit its own guidance',exact:true}).check();
+  await preview.click();await dialog.locator('#bulk-preview-rows details').first().waitFor();
+  await visibleActions();assert.ok(await save.isDisabled());
+  assert.match(await dialog.locator('#bulk-status').textContent(),/40 agents matched.*nothing to save/i);
+}));
+
 test('bulk permissions preview current and future recipients and invalidate on edits',async()=>fixture(async(page,data)=>{
   let saved;
   await page.route('**/permission-rules**',route=>{
     if(route.request().method()==='GET')return route.fulfill({json:{items:[]}});
     const body=route.request().postDataJSON();
     if(route.request().url().endsWith('/preview'))return route.fulfill({json:{version:'version',recipients:1,changed:1,rule:body.change.rule,items:[{id:1,name:'Worker',direct:[],after:[],changed:true,remaining_rules:[],applicable:body.change.rule.grants}]}});
-    saved=body;return route.fulfill({json:{changed:1}});
+    saved=body;return route.fulfill({json:{changed:1,source:7}});
   });
   await page.locator('[data-page=settings]').click();await page.locator('#settings-jump-behavior').click();
   await page.locator('#permission-bulk-open').click();
   const form=page.locator('#bulk-form');
   await form.locator('[name=audience]').selectOption('group');
   await form.locator('[name=group]').fill('Review');
+  await form.locator('[name=operation]').selectOption('revoke');
+  await form.locator('[name=future]').check();
+  assert.ok(await form.locator('[name=operation]').isHidden());
+  assert.equal(await form.locator('#bulk-live-change input').inputValue(),'Add a live rule');
+  await form.locator('[name=future]').uncheck();
+  assert.equal(await form.locator('[name=operation]').inputValue(),'revoke');
   await form.locator('[name=future]').check();
   assert.match(await form.locator('#bulk-warning').innerText(),/join groups themselves/);
   await form.locator('[data-scope=launched] [data-permission-all]').check();
@@ -411,9 +478,15 @@ test('bulk permissions preview current and future recipients and invalidate on e
     if(process.env.ACOM_UI_SCREENSHOT_DIR)await page.screenshot({path:path.join(process.env.ACOM_UI_SCREENSHOT_DIR,'bulk-'+width+'.png')});
     assert.ok(await form.evaluate(n=>n.scrollWidth<=n.clientWidth+1));
   }
-  await form.locator('#bulk-preview').click();await form.locator('#bulk-save').waitFor();
+  await form.locator('#bulk-preview').click();await form.locator('#bulk-save:enabled').waitFor();
+  await Promise.all([
+    page.waitForResponse(r=>r.url().endsWith('/permission-rules/preview')),
+    form.locator('[name=group]').press('Enter')
+  ]);
+  await form.locator('#bulk-save:enabled').waitFor();
+  assert.equal(saved,undefined,'Enter in an input must not commit a preview');
   await form.locator('[name=notify]').check();
-  assert.ok(await form.locator('#bulk-save').isHidden());
+  assert.ok(await form.locator('#bulk-save').isDisabled());
   await form.locator('#bulk-preview').click();await form.locator('#bulk-save').click();
   await page.locator('#permission-bulk-dialog').waitFor({state:'hidden'});
   assert.equal(saved.version,'version');assert.equal(saved.notify,true);

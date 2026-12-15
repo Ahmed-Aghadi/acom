@@ -12,7 +12,7 @@ const { scoped, projectHome } = require('./fixture-workspace.cjs');
 
 const binary = fs.realpathSync(process.env.ACOM_BINARY || path.resolve(__dirname, '../target/debug/acom'));
 
-async function fixture(run) {
+async function fixture(run, {empty = false} = {}) {
   // The server adds its executable directory to PATH too.
   for (const client of ['claude', 'codex']) assert.ok(!fs.existsSync(path.join(path.dirname(binary), client)));
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'acom-controls-'));
@@ -60,7 +60,7 @@ async function fixture(run) {
     assert.equal(project.added, true, JSON.stringify(project));
     db = new DatabaseSync(path.join(projectHome(home, project.id), 'acom.db'));
     db.exec('PRAGMA busy_timeout=5000');
-    db.exec(`INSERT INTO agents(id,project,name,task,harness,model,effort,state,launched_by,launched_at)
+    if (!empty) db.exec(`INSERT INTO agents(id,project,name,task,harness,model,effort,state,launched_by,launched_at)
       VALUES(1,1,'Controller','Coordinate','claude','synthetic','high','working',0,0),
             (2,1,'Paused helper','Review','claude','synthetic','high','paused',1,0),
             (3,1,'Idle helper','Review','claude','synthetic','high','idle',1,0),
@@ -91,8 +91,10 @@ async function fixture(run) {
       assert.equal(result.code, 0, `${args.join(' ')}: ${result.stderr}`);
       return { ...result, value: JSON.parse(result.stdout) };
     };
-    grant();
-    await reset();
+    if (!empty) {
+      grant();
+      await reset();
+    }
     await run({ api, cli, execute, db, grant, reset, state, snapshot, projectUrl: base + "/p/" + project.id });
   } finally {
     db?.close();
@@ -208,6 +210,86 @@ test('bulk grants saved in Details authorize only the chosen scope', {skip: !pro
     await browser.close();
   }
 }));
+
+for (const empty of [true,false]) test('project permissions for all agents in '+(empty?'an empty':'a populated')+' project',
+  {skip: !process.env.ACOM_BROWSER_TEST}, async () => fixture(async ({projectUrl,db}) => {
+    const browser=await launchBrowser();
+    try {
+      if(!empty)db.exec("UPDATE agents SET state='closed' WHERE id=4");
+      const page=await browser.newPage(),url=new URL(projectUrl);
+      page.setDefaultTimeout(10000);
+      await page.goto(url.origin+'/?project='+url.pathname.split('/').pop());
+      await page.locator('[data-page=settings]').click();
+      await page.locator('#settings-jump-behavior').click();
+      const form=page.locator('#bulk-form'),save=form.locator('#bulk-save');
+      const preview=async()=>{
+        const [response]=await Promise.all([
+          page.waitForResponse(r=>r.url()===projectUrl+'/permission-rules/preview'),
+          form.locator('#bulk-preview').click()
+        ]);
+        assert.ok(response.ok());
+        return response.json();
+      };
+      const grants=()=>db.prepare('SELECT grants FROM control_grants ORDER BY agent').all().map(row=>JSON.parse(row.grants));
+      const rules=()=>db.prepare('SELECT rule FROM permission_rules').all().map(row=>JSON.parse(row.rule));
+      const before=grants();
+      await page.locator('#permission-bulk-open').click();
+      await form.locator('[name=audience]').selectOption('all');
+      const labels=['Edit its own guidance','Edit its own wake preferences'];
+      for(const name of labels){
+        await form.getByRole('checkbox',{name,exact:true}).check();
+      }
+      const direct=await preview();
+      assert.equal(direct.recipients,empty?0:4);
+      assert.equal(direct.changed,empty?0:4);
+      if(empty){
+        await form.locator('#bulk-status').filter({hasText:'Include future matching agents'}).waitFor();
+        assert.ok(await save.isVisible());
+        assert.ok(await save.isDisabled());
+        await form.locator('[name=future]').check();
+        const live=await preview();
+        assert.equal(live.recipients,0);
+        assert.equal(live.changed,0);
+        await form.locator('#bulk-status').filter({hasText:'future agents'}).waitFor();
+        for(const label of labels)assert.ok((await form.locator('#bulk-preview-rows').innerText()).includes(label));
+      }
+      await form.locator('#bulk-save:enabled').waitFor();
+      assert.deepEqual(grants(),before);
+      assert.deepEqual(rules(),[]);
+      await save.click();await form.waitFor({state:'hidden'});
+      const expected=['self-guidance','self-wake'].map(action=>({action,scope:'self',states:['working']}));
+      if(empty){
+        assert.deepEqual(grants(),[]);
+        assert.equal(rules().length,1);
+        assert.equal(rules()[0].recipients.type,'all');
+        assert.deepEqual(rules()[0].grants,expected);
+        assert.match(await page.locator('#toast').textContent(),/Live rule #1 saved/);
+        await page.locator('#permission-bulk-open').click();
+        await form.locator('#live-rules > summary').click();
+        await form.locator('[data-remove-rule="1"]').click();
+        await form.locator('#bulk-save:enabled').waitFor();
+        assert.match(await form.locator('#bulk-status').textContent(),/Remove live rule #1/);
+        // Adding the first agent invalidates the empty removal preview.
+        db.exec(`INSERT INTO agents(id,project,name,task,harness,model,effort,state,launched_by,launched_at)
+          VALUES(1,1,'New agent','Test','claude','synthetic','high','working',0,0)`);
+        await save.click();
+        await form.locator('#bulk-status').filter({hasText:/preview again/i}).waitFor();
+        assert.ok(await save.isDisabled());
+        assert.equal(rules().length,1);
+        const permissions=await (await fetch(projectUrl+'/agents/1/permissions')).json();
+        assert.deepEqual(permissions.grants,[]);
+        assert.deepEqual(permissions.effective,expected);
+        assert.equal(permissions.sources[0].id,1);
+        assert.equal((await preview()).recipients,1);
+        await save.click();await form.waitFor({state:'hidden'});
+        assert.deepEqual(rules(),[]);
+        assert.match(await page.locator('#toast').textContent(),/Live rule #1 removed/);
+      }else{
+        assert.deepEqual(rules(),[]);
+        assert.deepEqual(grants(),[[...before[0],...expected],expected,expected,expected]);
+      }
+    } finally {await browser.close();}
+  },{empty}));
 
 test('project lock grants in Launch and Details handle empty, paged and saved selections', {skip: !process.env.ACOM_BROWSER_TEST}, async () => fixture(async ({projectUrl}) => {
   const browser = await launchBrowser();

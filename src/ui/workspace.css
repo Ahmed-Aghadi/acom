@@ -887,12 +887,25 @@ dialog form { padding: 24px; }
   .cost-row strong {grid-column:1/-1}
   .cost-row span:before {display:block;content:attr(data-label);opacity:.8}
 }
-#permission-bulk-dialog { width:min(780px,calc(100% - 32px)); }
+#permission-bulk-dialog { width:min(780px,calc(100% - 32px)); overflow:hidden; }
+#bulk-form { --bulk-pad:clamp(12px,4vw,24px); display:flex; flex-direction:column; max-height:calc(88dvh - 2px); padding:0; }
+#bulk-form > .dialog-header { position:static; flex:none; margin:0; padding:12px var(--bulk-pad); }
+#bulk-body { min-height:0; overflow:auto; overscroll-behavior:contain; padding:16px var(--bulk-pad); scroll-padding:16px; }
+#bulk-form > .dialog-actions { flex:none; align-items:center; margin:0; padding:12px var(--bulk-pad); }
+#bulk-status { flex:1; min-width:0; margin:0; max-height:min(6em,16dvh); overflow:auto; color:var(--secondary); font-size:13px; }
+#bulk-save:disabled { color:var(--muted); border-color:var(--line); background:var(--surface); opacity:.8; }
+#bulk-reset { margin:12px 0; }
+@media (max-width:620px) {
+  #bulk-form > .dialog-actions { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); align-items:stretch; }
+  #bulk-form > .dialog-actions button { padding-inline:4px; font-size:13px; overflow-wrap:anywhere; }
+  #bulk-status { grid-column:1/-1; }
+}
 #bulk-fields { min-width:0; padding:0; margin:16px 0; border:0; }
-#bulk-fields legend, #bulk-fields h3 { font-size:15px; font-weight:600; margin:12px 0; }
+#bulk-fields legend, #bulk-form h3 { font-size:15px; font-weight:600; margin:12px 0; }
 #bulk-future { margin-top:12px; }
 #bulk-warning {margin:12px 0}
 #bulk-preview-rows, #live-items { margin:12px 0; }
+#bulk-preview-rows:not(:empty) { margin-top:20px; }
 .bulk-item { border-top:1px solid var(--line); padding:10px 0; overflow-wrap:anywhere; }
 .bulk-item .meta,#permission-bulk-dialog .bulk-item .meta {white-space:pre-line;}
 [data-pref-grants] > summary { margin:8px 0; cursor:pointer; }

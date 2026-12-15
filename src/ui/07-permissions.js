@@ -563,19 +563,29 @@
     const bulkDialog=$('#permission-bulk-dialog'),bulkForm=$('#bulk-form'),bulk=bulkForm.elements;
     let bulkDraft=null;
     function bulkCurrent(draft){return draft===bulkDraft&&bulkDialog.open&&state.selectedProject===draft.project;}
+    function bulkSaveReady(ready){
+      $('#bulk-save').disabled=!ready;
+      $('#bulk-save').classList.toggle('primary',ready);
+      $('#bulk-preview').classList.toggle('primary',!ready);
+    }
+    function bulkBusy(busy){
+      for(const control of [$('#bulk-fields'),bulk.notify,$('#bulk-preview'),$('#bulk-more'),$('#bulk-reset')])control.disabled=busy;
+    }
     function invalidateBulk(){
       if(!bulkDraft||bulkDraft.saving)return;
       bulkDraft.preview=null;bulkDraft.request++;
-      $('#bulk-save').hidden=$('#bulk-more').hidden=true;
-      $('#bulk-preview-rows').replaceChildren();
-      setText($('#bulk-status'),'');
+      bulkSaveReady(false);$('#bulk-more').hidden=true;
+      clearContent($('#bulk-preview-rows'));
+      clearContent($('#bulk-status'));
+      setText($('#bulk-status'),'Preview who will be affected before saving.');
     }
     function bulkMode(){
       const type=bulk.audience.value;
       $('#bulk-target').hidden=type!=='selected';$('#bulk-group').hidden=type!=='group';
       $('#bulk-future').hidden=type==='selected';
       if(type==='selected')bulk.future.checked=false;
-      bulk.operation.disabled=bulk.future.checked;
+      bulk.operation.closest('label').hidden=bulk.future.checked;
+      $('#bulk-live-change').hidden=!bulk.future.checked;
       setText($('#bulk-warning'),bulk.future.checked?
         (type==='group'?'Agents can join groups themselves or launch helpers into them. Anyone joining this group receives these rights until they leave. ':'New agents receive these rights automatically. ')+'A live rule adds access independently of direct grants. Exclusions follow replacements for this rule only.':
         'Apply once to current agents. Replacements keep their direct grants. Other new agents receive none from this change.');
@@ -599,21 +609,40 @@
       const r=rule.recipients;
       return (r.type==='group'?'Group '+r.name:'All agents')+(rule.exclude?.length?' except '+rule.exclude.map(id=>'#'+id).join(', '):'');
     }
+    function ruleSummary(rule){
+      return `<strong>${esc(describeRule(rule))}</strong><p class="meta">${esc(describeGrants(rule.grants))}</p>`;
+    }
     async function openBulk(){
       if(!state.selectedProject)return;
       if(!bulkDialog.open)openDialog(bulkDialog);
       bulkForm.reset();
       const draft=bulkDraft={...permissionSelection(),project:state.selectedProject,generation:(bulkDraft?.generation||0)+1,request:0};
-      $('#bulk-fields').hidden=false;$('#bulk-fields').disabled=false;bulk.notify.disabled=false;
-      $('#bulk-preview').disabled=false;$('#bulk-reset').hidden=true;$('#live-rules').open=false;
+      bulkBusy(false);$('#bulk-fields').hidden=false;$('#bulk-reset').hidden=true;$('#live-rules').open=false;
       bulkMode();renderBulkGrants();
-      const items=$('#live-items');items.textContent='Loading rules…';
+      $('#bulk-body').scrollTop=0;
+      const items=$('#live-items');clearContent(items);items.textContent='Loading rules…';
       try{
         const result=await record(projectPath('/permission-rules',draft.project),undefined,()=>bulkCurrent(draft));
         if(!bulkCurrent(draft))return;
         draft.rules=result.items;
-        items.innerHTML=result.items.map(({id,rule})=>`<div class="bulk-item"><strong>#${id} · ${esc(describeRule(rule))}</strong><p class="meta">${esc(describeGrants(rule.grants))}</p><button type="button" class="small" data-remove-rule="${id}">Preview removal</button></div>`).join('')||'<p class="meta">No live permission rules.</p>';
+        items.innerHTML=result.items.map(({id,rule})=>`<div class="bulk-item">#${id} · ${ruleSummary(rule)}<button type="button" class="small" data-remove-rule="${id}">Preview removal</button></div>`).join('')||'<p class="meta">No live permission rules.</p>';
       }catch(error){if(bulkCurrent(draft))items.textContent=error.message;}
+    }
+    function bulkPreviewStatus(change,{recipients,changed}){
+      const impact=recipients?`${changed} of ${recipients} current ${recipients===1?'agent':'agents'} affected.`:'No current agents match.';
+      if(change.operation==='remove')return `Remove live rule #${change.id}. ${impact}`;
+      if(change.operation==='live'){
+        if(recipients)return `Add one live rule. ${impact}`;
+        const audience=change.rule.recipients.type==='group'?'future group members':'future agents';
+        return `No current recipients. Saving creates one live rule for ${audience}.`;
+      }
+      if(changed)return impact;
+      if(recipients)return `${recipients} ${recipients===1?'agent':'agents'} matched. Direct permissions are unchanged. Nothing to save.`;
+      if(change.operation==='add'&&change.rule.recipients.type!=='selected'){
+        const empty=change.rule.recipients.type==='all'&&!change.rule.exclude.length;
+        return (empty?'No agents in this project yet. ':impact+' ')+'To save a rule, select “Include future matching agents”.';
+      }
+      return impact+' Check the recipients and exclusions.';
     }
     async function previewBulk(more=false){
       const draft=bulkDraft;
@@ -621,7 +650,7 @@
       if(!more)invalidateBulk();
       const request=++draft.request,current=()=>bulkCurrent(draft)&&request===draft.request;
       const status=$('#bulk-status'),list=$('#bulk-preview-rows');
-      status.textContent='Checking recipients and grants…';$('#bulk-save').hidden=$('#bulk-more').hidden=true;
+      status.textContent='Checking recipients and grants…';bulkSaveReady(false);$('#bulk-more').hidden=true;
       try{
         const body={change:bulkChange(),notify:bulk.notify.checked};
         const payload={...body,...(more?{after:draft.preview.next_after}:{})};
@@ -629,38 +658,55 @@
         if(!current())return;
         if(more&&result.version!==draft.preview.version)throw new Error('Recipients or permissions changed. Preview again.');
         draft.preview={...result,body};
-        const removing=draft.remove?`Remove rule #${draft.remove} · ${describeRule(result.rule)}. `:'';
-        status.textContent=removing+`Recipients · ${result.recipients}   Changes · ${result.changed}`;
+        const live=['remove','live'].includes(body.change.operation);
+        status.textContent=bulkPreviewStatus(body.change,result);
+        if(!more&&(live||result.items.length)){
+          list.innerHTML=live
+            ?`<h3>${draft.remove?'Remove live rule #'+draft.remove:'New live rule'}</h3><div class="bulk-item">${ruleSummary(result.rule)}</div>`
+            :'<h3>Review permissions</h3>';
+        }
         for(const row of result.items){
           const item=document.createElement('details');item.className='bulk-item';
           const keep=row.remaining_rules.map(n=>'#'+n).join(', ');
-          item.innerHTML=`<summary>#${row.id} ${esc(row.name)} · ${row.changed?'Change':'Unchanged'}</summary><strong>Direct grants before</strong><p class="meta">${esc(describeGrants(row.direct))}</p><strong>Direct grants after</strong><p class="meta">${esc(describeGrants(row.after))}</p>${['live','remove'].includes(body.change.operation)?`<strong>Live grants ${draft.remove?'removed':'added'}</strong><p class="meta">${esc(describeGrants(row.applicable))}</p>`:''}${keep?`<p>Also retained from live rules ${esc(keep)}</p>`:''}`;
+          item.innerHTML=`<summary>#${row.id} ${esc(row.name)} · ${row.changed?'Change':'Unchanged'}</summary><strong>Direct grants before</strong><p class="meta">${esc(describeGrants(row.direct))}</p><strong>Direct grants after</strong><p class="meta">${esc(describeGrants(row.after))}</p>${live?`<strong>Live grants ${draft.remove?'removed':'added'}</strong><p class="meta">${esc(describeGrants(row.applicable))}</p>`:''}${keep?`<p>Also retained from live rules ${esc(keep)}</p>`:''}`;
           list.append(item);
         }
         $('#bulk-more').hidden=!result.next_after;
-        $('#bulk-save').hidden=!result.changed&&!['remove','live'].includes(body.change.operation);
-        $('#bulk-save').disabled=false;
-        if(!more)status.scrollIntoView({block:'nearest'});
+        bulkSaveReady(live||result.changed>0);
+        if(!more){
+          if(list.childElementCount)list.scrollIntoView({block:'start'});
+          else if(body.change.operation==='add'&&!$('#bulk-future').hidden)$('#bulk-future').scrollIntoView({block:'center'});
+          else $('#bulk-fields').scrollIntoView({block:'start'});
+        }
       }catch(error){if(current())status.textContent=error.message;}
     }
     document.addEventListener('click',event=>{if(event.target.id==='permission-bulk-open')openBulk();});
-    $('#bulk-reset').onclick=openBulk;$('#bulk-preview').onclick=()=>previewBulk();$('#bulk-more').onclick=()=>previewBulk(true);
+    $('#bulk-reset').onclick=openBulk;$('#bulk-more').onclick=()=>previewBulk(true);
     $('#live-items').onclick=event=>{
       if(!event.target.dataset.removeRule||bulkDraft.saving)return;
       bulkDraft.remove=Number(event.target.dataset.removeRule);$('#bulk-fields').hidden=true;$('#bulk-reset').hidden=false;
       $('#live-rules').open=false;previewBulk();
     };
     bulkForm.oninput=()=>{bulkMode();invalidateBulk();};
-    bulkForm.onsubmit=async event=>{
-      event.preventDefault();const draft=bulkDraft,preview=draft.preview;
-      if(!preview||draft.saving||!bulkCurrent(draft)||$('#bulk-save').hidden)return;
-      draft.saving=true;$('#bulk-fields').disabled=bulk.notify.disabled=$('#bulk-save').disabled=$('#bulk-preview').disabled=true;
+    // Enter in a field can request a preview. Only the explicit save control applies it.
+    bulkForm.onsubmit=event=>{event.preventDefault();previewBulk();};
+    $('#bulk-save').onclick=async()=>{
+      const draft=bulkDraft,preview=draft.preview;
+      if(!preview||draft.saving||!bulkCurrent(draft)||$('#bulk-save').disabled)return;
+      draft.saving=true;bulkBusy(true);$('#bulk-save').disabled=true;
+      setText($('#bulk-status'),'Saving permissions…');
       try{
         const result=await api(projectPath('/permission-rules',draft.project),{method:'POST',body:JSON.stringify({...preview.body,version:preview.version})});
-        if(bulkCurrent(draft)){bulkDialog.close();toast(`Permissions saved · ${result.changed} changes`);}
+        if(bulkCurrent(draft)){
+          bulkDialog.close();
+          const operation=preview.body.change.operation;
+          if(operation==='live')toast(`Live rule #${result.source} saved for current and future matching agents.`);
+          else if(operation==='remove')toast(`Live rule #${result.source} removed.`);
+          else toast(`Permissions saved for ${result.changed} ${result.changed===1?'agent':'agents'}.`);
+        }
       }catch(error){
         if(!bulkCurrent(draft))return;
-        draft.saving=false;$('#bulk-fields').disabled=bulk.notify.disabled=$('#bulk-preview').disabled=false;
+        draft.saving=false;bulkBusy(false);
         bulkMode();invalidateBulk();setText($('#bulk-status'),error.message);
       }
     };

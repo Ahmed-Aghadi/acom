@@ -614,25 +614,32 @@
   </form></dialog>
   <dialog id="permission-bulk-dialog" aria-labelledby="bulk-title"><form id="bulk-form">
     <h2 id="bulk-title">Project permissions</h2>
-    <details id="live-rules"><summary>Live rules</summary><div id="live-items"></div></details>
-    <fieldset id="bulk-fields"><legend>Who receives access?</legend>
-      <div class="form-grid">
-        <label>Recipients<select name="audience"><option value="selected">Selected agents</option><option value="group">Group</option><option value="all">All agents</option></select></label>
-        <label id="bulk-target">Agent IDs<input name="recipients" placeholder="Comma-separated IDs"></label>
-        <label id="bulk-group" hidden>Group name<input name="group"></label>
-        <label>Exclude IDs<input name="exclude" placeholder="Optional"></label>
-        <label>Change<select name="operation"><option value="add">Add direct grants</option><option value="replace">Replace all direct grants</option><option value="revoke">Revoke matching direct grants</option></select></label>
-      </div>
-      <label class="inline-check" id="bulk-future" hidden><input type="checkbox" name="future"> Include future matching agents</label>
-      <p class="meta" id="bulk-warning"></p>
-      <h3>What can they control?</h3><div id="bulk-grants"></div>
-    </fieldset>
-    <label class="inline-check"><input name="notify" type="checkbox"> Notify changed agents immediately</label>
-    <p class="meta">By default, notices join the next update. Immediate notices can resolve waits and wake idle agents. Paused and closed agents stay stopped.</p>
-    <div class="actions"><button type="button" id="bulk-preview">Preview changes</button><button type="button" id="bulk-reset" hidden>New change</button></div>
-    <p id="bulk-status" class="meta" role="status"></p>
-    <div id="bulk-preview-rows"></div>
-    <div class="actions"><button type="button" id="bulk-more" hidden>More recipients</button><button type="submit" id="bulk-save" class="primary" hidden>Apply preview</button></div>
+    <div id="bulk-body">
+      <details id="live-rules"><summary>Live rules</summary><div id="live-items"></div></details>
+      <button type="button" id="bulk-reset" hidden>New change</button>
+      <fieldset id="bulk-fields"><legend>Who receives access?</legend>
+        <div class="form-grid">
+          <label>Recipients<select name="audience"><option value="selected">Selected agents</option><option value="group">Group</option><option value="all">All agents</option></select></label>
+          <label id="bulk-target">Agent IDs<input name="recipients" placeholder="Comma-separated IDs"></label>
+          <label id="bulk-group" hidden>Group name<input name="group"></label>
+          <label>Exclude IDs<input name="exclude" placeholder="Optional"></label>
+          <label>Change<select name="operation"><option value="add">Add direct grants</option><option value="replace">Replace all direct grants</option><option value="revoke">Revoke matching direct grants</option></select></label>
+          <label id="bulk-live-change" hidden>Change<input value="Add a live rule" disabled></label>
+        </div>
+        <label class="inline-check" id="bulk-future" hidden><input type="checkbox" name="future"> Include future matching agents</label>
+        <p class="meta" id="bulk-warning"></p>
+        <h3>What can they control?</h3><div id="bulk-grants"></div>
+      </fieldset>
+      <label class="inline-check"><input name="notify" type="checkbox"> Notify changed agents immediately</label>
+      <p class="meta">By default, notices join the next update. Immediate notices can resolve waits and wake idle agents. Paused and closed agents stay stopped.</p>
+      <div id="bulk-preview-rows"></div>
+      <button type="button" id="bulk-more" hidden>More recipients</button>
+    </div>
+    <div class="dialog-actions">
+      <p id="bulk-status" class="meta" role="status"></p>
+      <button type="submit" id="bulk-preview" class="primary">Preview changes</button>
+      <button type="button" id="bulk-save" aria-describedby="bulk-status" disabled>Save permissions</button>
+    </div>
   </form></dialog>
   <dialog id="preferences-dialog" aria-labelledby="peer-preferences-title"><form id="preferences-form">
     <h2 id="peer-preferences-title"></h2>

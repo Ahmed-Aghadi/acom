@@ -208,9 +208,12 @@ Use `acom permissions RECIPIENT_ID` as owner to confirm the preserved grant on i
 
 ### Project permissions
 
-Open **Project settings → Locks & behavior → Project permissions**. Choose who receives access, then choose the use permissions and their scopes. Preview changes before applying. Direct grants can be added, replaced in full or revoked by matching action, scope, states and any limits. Revoking a selected set matches that exact set of IDs. Overlapping rules remain in force. To give an agent permission to issue grants, use the individual editor. Exclude agents with direct issuing authority from a bulk replacement and edit them individually.
+Open **Project settings → Locks & behavior → Project permissions**. Choose the recipients, permissions and scopes. Select **Preview changes**, review the result, then select **Save permissions**. Editing the draft requires a new preview. Closing the dialog before saving discards the draft.
 
-**Include future matching agents** creates a separate live rule. Agents can change their group or choose one for a helper, so a group rule can give them access without your review. Exclusions apply only to that rule and follow replacements. A live rule follows the current group. A one-time change affects current recipients and their true successors. Remove live rules in the same dialog.
+- **One-time change.** By default, **All agents** means the agents already in this project. Saving stays disabled if no agents match or their direct permissions would stay the same. Replacements keep their predecessor’s direct grants.
+- **Include future matching agents.** Save a live rule for all agents or a group, even before launching the first agent. The preview shows the rule separately from its effect on current agents. Reopen **Live rules** in the same dialog to check or remove a saved rule. Exclusions apply only to that rule and follow replacements. Group access follows current membership. Agents can change their group or choose one for a helper, so a group rule can give them access without your review.
+
+You can add direct grants, replace them in full or revoke grants matching the action, scope, states and any limits. Revoking a selected set matches that exact set of IDs. Overlapping rules remain in force. To give an agent permission to issue grants, use the individual editor. Exclude agents with direct issuing authority from a bulk replacement and edit them individually.
 
 `acom permission-rules` lists live rules. Preview a file with `acom permission-rules --file change.json`, page with `--after ID` and apply the same request with `--apply VERSION`. Use `--notify` on both steps for immediate notices. For example,
 
