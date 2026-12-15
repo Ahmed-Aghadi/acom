@@ -908,8 +908,6 @@ dialog form { padding: 24px; }
 #bulk-preview-rows:not(:empty) { margin-top:20px; }
 .bulk-item { border-top:1px solid var(--line); padding:10px 0; overflow-wrap:anywhere; }
 .bulk-item .meta,#permission-bulk-dialog .bulk-item .meta {white-space:pre-line;}
-[data-pref-grants] > summary { margin:8px 0; cursor:pointer; }
-[data-pref-grants] .permission-action {grid-template-columns:116px minmax(0,1fr);}
 #preferences-dialog .meta, #permission-bulk-dialog .meta { white-space:normal; overflow-wrap:anywhere; }
 #preferences-body, #prompt-rule-form fieldset { min-width:0; margin:12px 0; padding:0; border:0; }
 #preferences-body legend, #preference-guidance h3 { font-size:15px; font-weight:600; padding:0; margin:12px 0 6px; }
@@ -958,12 +956,18 @@ button.copy-button { display: inline-grid; place-items: center; flex: none; widt
 .permission-head > span { padding:6px 0; }
 .permission-head > :last-child, .permission-states { border-left:1px solid var(--line); padding-left:10px; }
 .permission-body .inline-check { margin:0; padding:3px 0; min-height:30px; }
-.permission-body > p.meta, .permission-body [role=status] { white-space:normal; overflow-wrap:anywhere; }
+.permission-body p.meta, .permission-body [role=status] { white-space:normal; overflow-wrap:anywhere; }
 .lock-grant-row { display:grid; grid-template-columns:minmax(0,1fr) repeat(2,3.5rem); gap:4px; align-items:center; padding:4px 0; border-bottom:1px solid var(--line); }
 .lock-grant-row > :first-child { overflow-wrap:anywhere; }
 .lock-grant-row > :not(:first-child) { justify-self:center; }
 .permission-action-label { font-weight:600; }
 .permission-states { display:flex; flex-wrap:wrap; gap:0 12px; }
+[data-pref-grants] > summary { margin:8px 0; cursor:pointer; }
+[data-pref-grants] .permission-action { grid-template-columns:144px minmax(0,1fr); }
+@media (max-width:480px) {
+  [data-pref-grants] .permission-action { grid-template-columns:minmax(0,1fr); }
+  [data-pref-grants] .permission-states { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(90px,100%),1fr)); column-gap:8px; border:0; padding-left:12px; }
+}
 .permission-group .member-list { max-height:180px; }
 .permission-picker { margin:8px 0; }
 .permission-picker summary { cursor:pointer; }

@@ -235,11 +235,25 @@ test('late launch completion preserves newly edited permission rules',async()=>f
   } finally {held.release();await held.remove();}
 }));
 
-for(const width of [1440,390])test(`launch permissions remain readable at ${width}px`,async()=>fixture(async(page)=>{
+async function checkPreferenceHelp(group){
+  const section=group.locator('[data-pref-grants]');
+  if(!await section.evaluate(el=>el.open))await section.locator('summary').click();
+  const hint=section.locator('p.meta');
+  const text=await hint.innerText();
+  assert.match(text,/Owner instructions take priority/);
+  assert.ok(await hint.evaluate(el=>el.clientWidth>0&&el.scrollWidth<=el.clientWidth+1&&el.scrollHeight<=el.clientHeight+1),
+    'the full guidance and wake explanation must fit without an ellipsis');
+  assert.ok(await section.evaluate(el=>el.scrollWidth<=el.clientWidth+1),'preference controls must fit');
+  assert.equal(text.includes('Initial permissions'),await section.locator('[data-action-row=initial-guidance]').isVisible());
+}
+
+for(const width of [1440,390,320])test(`launch permissions remain readable at ${width}px`,async()=>fixture(async(page)=>{
   await page.setViewportSize({width,height:1000});
   await page.evaluate(()=>applyTheme('dark'));await openLaunch(page);
   if(process.env.ACOM_UI_SCREENSHOT_DIR){fs.mkdirSync(process.env.ACOM_UI_SCREENSHOT_DIR,{recursive:true});await page.screenshot({path:path.join(process.env.ACOM_UI_SCREENSHOT_DIR,`launch-empty-${width}.png`)});}
   await addLaunchGrant(page,'selected');await grantScope(page,'selected',true).locator('[data-permission-targets]').fill('1, 2');
+  await checkPreferenceHelp(grantScope(page,'launched',true));
+  await checkPreferenceHelp(grantScope(page,'selected',true));
   await page.locator('#launch-permissions').scrollIntoViewIfNeeded();
   assert.equal(await page.locator('#launch-dialog').evaluate(node=>node.scrollWidth<=node.clientWidth),true);
   if(process.env.ACOM_UI_SCREENSHOT_DIR)await page.screenshot({path:path.join(process.env.ACOM_UI_SCREENSHOT_DIR,`launch-grants-${width}.png`)});
@@ -325,6 +339,8 @@ for(const launch of [false,true])test(`permission grids save different states fo
   await locks.getByLabel('Enable · All current and future project locks').check();
   for(const width of [390,1280]){
     await page.setViewportSize({width,height:850});
+    await checkPreferenceHelp(launched);
+    await checkPreferenceHelp(project);
     assert.ok(await launched.evaluate(el=>el.scrollWidth<=el.clientWidth+1),'the grid fits the dialog');
     if(process.env.ACOM_UI_SCREENSHOT_DIR){
       fs.mkdirSync(process.env.ACOM_UI_SCREENSHOT_DIR,{recursive:true});
@@ -475,6 +491,7 @@ test('bulk permissions preview current and future recipients and invalidate on e
   await form.locator('[data-scope=launched] [data-permission-all]').check();
   for(const width of [1280,375]){
     await page.setViewportSize({width,height:860});
+    await checkPreferenceHelp(form.locator('[data-scope=launched]'));
     if(process.env.ACOM_UI_SCREENSHOT_DIR)await page.screenshot({path:path.join(process.env.ACOM_UI_SCREENSHOT_DIR,'bulk-'+width+'.png')});
     assert.ok(await form.evaluate(n=>n.scrollWidth<=n.clientWidth+1));
   }

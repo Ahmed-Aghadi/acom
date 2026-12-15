@@ -135,7 +135,11 @@
           <summary>${name}${selected?'<span class="meta" data-target-preview></span>':''}<span class="meta" data-permission-count></span></summary><div class="permission-body">
           ${selected?permissionTargets(group,agents,more):''}
           <label class="inline-check permission-all"><input type="checkbox" data-permission-all> All lifecycle actions and states</label><div class="permission-head" aria-hidden="true"><span>Allowed action</span><span>When the target agent is</span></div>${rows(permissionStates)}
-          <details data-pref-grants${Object.keys(group.actions).some(a=>prefStates[a])?' open':''}><summary>Guidance and wake permissions</summary><p class="meta">Initial permissions apply to a new helper. Edit permissions allow later changes in the checked states. Owner instructions take priority.</p>${rows(prefStates)}</details>
+          <details data-pref-grants${Object.keys(group.actions).some(a=>prefStates[a])?' open':''}>
+            <summary>Guidance and wake permissions</summary>
+            <p class="meta">${group.scope==='launched'?'Initial permissions let this agent set a helper’s preferences at launch. ':''}Edit permissions allow changes when the target agent is in a checked state. Owner instructions take priority.</p>
+            ${rows(prefStates)}
+          </details>
           ${selected&&entry.groups.length>3?'<button type="button" class="small" data-remove-target-set>Remove this set</button>':''}
           ${selected&&index===entry.groups.length-1&&index<65?'<button type="button" class="small" data-add-target-set>Another set of agents</button>':''}
           </div></details>`;
