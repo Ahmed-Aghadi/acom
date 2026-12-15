@@ -40,46 +40,65 @@
     }
 
     async function browseFolder(path, more = false) {
-      const request = ++state.folderRequest;
-      const previous = more ? state.folder : null;
-      if (!more) state.folder = null;
-      $('#folder-use').disabled = true; $('#folder-error').textContent = '';
-      $('#folder-more').disabled = true;
+      const previous = more ? state.folder : null, button = $('#folder-more'), list = $('#folder-list');
+      if (more && (!previous?.has_more || button.disabled)) return;
+      // Paging does not navigate or invalidate a creation in this directory.
+      if (!more) state.folderLocation = {path};
+      const location = state.folderLocation;
+      const current = () => location === state.folderLocation && $('#folder-dialog').open;
+      if (!more) {
+        state.folder = null;
+        clearContent(list);
+        setText($('#folder-path'), path || '');
+        $('#folder-up').disabled = $('#folder-use').disabled = true;
+        button.hidden = true;
+      }
+      setText($('#folder-error'), '');
+      button.disabled = true;
+      const read = page => api(query('/folders', {hidden:$('#folder-hidden').checked ? 1 : 0, path, limit:pageSize, max_bytes:pageBytes,
+        ...(page ? {after:page.next_after, revision:page.revision} : {})}));
       try {
-        const folder = await api(query('/folders', {hidden:$('#folder-hidden').checked ? 1 : 0, path, limit:pageSize, max_bytes:pageBytes,
-          ...(previous ? {after:previous.next_after, revision:previous.revision} : {})}));
-        if (request !== state.folderRequest) return;
-        if (previous) folder.entries = [...previous.entries, ...folder.entries];
-        state.folder = folder; $('#folder-path').textContent = folder.path;
+        let folder, changed = false;
+        try { folder = await read(previous); }
+        catch (error) {
+          if (!more || error.status !== 409 || !current()) throw error;
+          folder = await read();
+          changed = true;
+        }
+        if (!current()) return;
+        if (changed) {
+          clearContent(list);
+          setText($('#folder-error'), 'Folder contents changed. Reloaded its first page.');
+        } else if (previous) folder.entries = [...previous.entries, ...folder.entries];
+        state.folder = folder;
+        location.path = folder.path;
+        setText($('#folder-path'), folder.path);
         $('#folder-up').disabled = !folder.parent;
-        $('#folder-list').innerHTML = folder.entries.map(e=>e.directory
+        syncScrollList(list, folder.entries.map(e => [e.name, e.directory
           ? `<button type="button" class="folder-row" data-folder="${esc(e.path)}"><strong>▸</strong>${esc(e.name)}<span>Folder</span></button>`
-          : `<div class="folder-row">${esc(e.name)}<span>File</span></div>`).join('') || '<div class="empty">Empty folder</div>';
-        $('#folder-more').hidden = !folder.has_more;
+          : `<div class="folder-row">${esc(e.name)}<span>File</span></div>`]), '<div class="empty">Empty folder</div>');
+        button.hidden = !folder.has_more;
         $('#folder-use').disabled = false;
       } catch (error) {
-        if (request === state.folderRequest) {
-          if (error.status === 409 && more) { await browseFolder(path); $('#folder-error').textContent = 'Folder contents changed. Reloaded its first page.'; }
-          else $('#folder-error').textContent = error.message;
-        }
-      } finally { if (request === state.folderRequest) $('#folder-more').disabled = false; }
+        if (current()) setText($('#folder-error'), error.message);
+      } finally { if (current()) button.disabled = false; }
     }
-    function memberPicker(root, existing = [], includeUser = false) {
+    function memberPicker(root, existing = []) {
       root._existingMembers = existing;
-      const agents = state.agents.filter(a=>!existing.includes(a.id)).sort((a,b) => a.id - b.id);
-      const sameProject = root.dataset.project===String(state.selectedProject);
-      const previous = sameProject ? checked(root,'member') : [];
-      const search = sameProject ? $('[data-member-search]', root)?.value || '' : '';
-      const userSelected = sameProject ? ($('[name=include_user]',root)?.checked ?? true) : true;
-      root.dataset.project=state.selectedProject;
-      root.innerHTML = `<label>Find members <input type="search" data-member-search placeholder="Name, ID or group"></label>
-        ${includeUser ? '<label class="inline-check" style="margin:12px 0"><input type="checkbox" name="include_user" checked> Include me in this thread</label>' : ''}
-        <div class="filter-actions"><button type="button" class="small" data-member-pick="active">Active agents</button><button type="button" class="small" data-member-pick="all">All agents</button><button type="button" class="small" data-member-pick="none">Clear</button></div>
-        <div class="member-list">${agents.map(a=>`<label data-member-row data-search="${esc(`${a.name || ''} ${a.id} ${a.group || ''}`.toLowerCase())}"><input type="checkbox" name="member" value="${a.id}" data-state="${esc(a.state)}"><span><strong>${esc(a.name || `Agent #${a.id}`)}</strong><br><span class="meta">#${a.id} · ${esc(a.state || 'State unavailable')} · ${a.harness && a.model ? `${esc(a.harness)} / ${esc(a.model)}` : 'Details exceed the preview budget'}${a.group ? ` · ${esc(a.group)}` : ''}</span></span></label>`).join('') || '<div class="empty">No agents to add yet</div>'}</div><button type="button" class="small" data-more="agents" hidden>Load more agents</button>`;
-      root.querySelectorAll('[name=member]').forEach(input=>input.checked=previous.includes(input.value));
-      $('[data-member-search]', root).value = search;
-      root.querySelectorAll('[data-member-row]').forEach(row => row.hidden = !row.dataset.search.includes(search.toLowerCase()));
-      if (includeUser) $('[name=include_user]',root).checked=userSelected;
+      if (root.dataset.project !== String(state.selectedProject) || !$('[data-member-pick]', root)) {
+        root.dataset.project = state.selectedProject;
+        clearContent(root);
+        root.innerHTML = `<label>Find members <input type="search" data-member-search placeholder="Name, ID or group"></label>
+          <div class="filter-actions"><button type="button" class="small" data-member-pick="active">Active agents</button><button type="button" class="small" data-member-pick="all">All agents</button><button type="button" class="small" data-member-pick="none">Clear</button></div>
+          <div class="member-list" role="region" aria-label="Available thread members" tabindex="0"></div><button type="button" class="small" data-more="agents" hidden>Load more agents</button>`;
+        bindPageScroll($('.member-list',root), $('[data-more=agents]',root), () => state.pages.agents?.next_before);
+      }
+      const previous = new Set(checked(root, 'member')), excluded = new Set(existing);
+      const search = $('[data-member-search]', root).value.toLowerCase();
+      const agents = state.agents.filter(a => !excluded.has(a.id));
+      syncScrollList($('.member-list',root), agents.map(a => [String(a.id), `<label data-member-row data-search="${esc(`${a.name || ''} ${a.id} ${a.group || ''}`.toLowerCase())}"><input type="checkbox" name="member" value="${a.id}" data-state="${esc(a.state)}"><span><strong>${esc(a.name || `Agent #${a.id}`)}</strong><br><span class="meta">#${a.id} · ${esc(a.state || 'State unavailable')} · ${a.harness && a.model ? `${esc(a.harness)} / ${esc(a.model)}` : 'Details exceed the preview budget'}${a.group ? ` · ${esc(a.group)}` : ''}</span></span></label>`]), '<div class="empty">No agents to add yet</div>');
+      root.querySelectorAll('[name=member]').forEach(input => input.checked = previous.has(input.value));
+      root.querySelectorAll('[data-member-row]').forEach(row => row.hidden = !row.dataset.search.includes(search));
       updatePaging();
     }
     function selectedMemberPicker(root, members) {

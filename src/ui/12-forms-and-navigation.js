@@ -191,6 +191,7 @@
     });
     $('#agent-subscriptions').insertAdjacentHTML('beforebegin','<details id="agent-threads"><summary>Threads <span id="agent-threads-count"></span></summary><div id="agent-threads-items" role="region" aria-label="Agent thread memberships" tabindex="0"></div><p class="inline-error" id="agent-threads-error" hidden role="status"></p><div class="actions"><button type="button" class="small" id="agent-threads-more" hidden>More threads</button><button type="button" class="small" id="agent-threads-view-all">View all in Threads</button></div></details>');
     $('#agent-threads').addEventListener('toggle',()=>{if($('#agent-threads').open)void loadAgentThreads();});
+    bindPageScroll($('#folder-list'), $('#folder-more'), () => state.folder?.next_after);
     bindPageScroll($('#thread-filter-members-picker'), $('#thread-filter-members-more'), () => threadMemberPage?.next_before);
     bindPageScroll($('#agent-lifecycle-items'), $('#lifecycle-older'), () => agentLifecycle?.events.at(-1)?.id);
     bindPageScroll($('#agent-diagnostics-items'), $('#diagnostics-older'), () => agentDiagnostics?.events.at(-1)?.id);

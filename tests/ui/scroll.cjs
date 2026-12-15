@@ -1,6 +1,6 @@
 const {
   test, assert, fixture, projectId, conversation, openAgentPanel, visibleControl,
-  manualPolling, reloadPage, selectText, holdRequest, incoming
+  manualPolling, reloadPage, selectText, holdRequest, openGrantScope, incoming
 } = require('./helpers.cjs');
 
 async function scrollNearEnd(box, gap = 48) {
@@ -187,6 +187,77 @@ test('agent thread membership keeps loaded pages, focus and position when a late
   assert.equal(await page.locator('#agent-threads-more').isVisible(), true);
 }));
 
+test('the folder browser appends entries on scroll and keeps the chosen folder available after a paging error', async () => fixture(async (page, data) => {
+  data.pageLimit = 14;
+  data.folders['/home/example'].entries = Array.from({ length: 33 }, (_, i) => ({
+    name: 'folder-' + i, path: '/home/example/folder-' + i, directory: true,
+  }));
+  await manualPolling(page); await reloadPage(page);
+  await page.locator('[data-open=project-dialog]:visible').click();
+  await page.locator('#browse-project').click();
+  const box = page.locator('#folder-list');
+  await box.locator('[data-folder]').nth(13).waitFor();
+  const first = box.locator('[data-folder]').nth(6);
+  await first.focus();
+  await scrollNearEnd(box);
+  await box.locator('[data-folder]').nth(27).waitFor();
+  assert.ok(await first.evaluate(el => el === document.activeElement));
+  await page.route(url => url.pathname === '/folders' && url.searchParams.has('after'),
+    route => route.fulfill({ status: 503, json: { error: 'Page unavailable' } }), { times: 1 });
+  await scrollNearEnd(box);
+  await page.locator('#folder-error').filter({ hasText: 'Page unavailable' }).waitFor();
+  assert.ok(await page.locator('#folder-use').isEnabled());
+  assert.equal(await box.locator('[data-folder]').count(), 28);
+  await page.locator('#folder-more').click();
+  await box.locator('[data-folder]').nth(32).waitFor();
+  assert.ok(await page.locator('#folder-more').isHidden());
+}));
+
+test('scrolling the thread member filter and the new thread picker preserves choices and the draft', async () => fixture(async (page, data) => {
+  data.pageLimit = 12;
+  data.agents = Array.from({ length: 35 }, (_, i) => ({ id: i + 1, project: projectId(1), name: 'Worker ' + (i + 1), state: 'idle' }));
+  await manualPolling(page); await reloadPage(page); await page.locator('[data-page=threads]').click();
+  await page.locator('#thread-search-filters > summary').click();
+  const filter = page.locator('#thread-filter-members-picker');
+  await filter.locator('[data-thread-member="35"]').check();
+  await scrollNearEnd(filter);
+  await filter.locator('[data-thread-member="12"]').waitFor();
+  assert.ok(await filter.locator('[data-thread-member="35"]').isChecked());
+  assert.equal(await page.locator('#thread-member-filter').inputValue(), '35');
+  await page.locator('[data-open=thread-dialog]').click();
+  const picker = page.locator('#thread-member-picker');
+  await page.locator('#thread-form [name=title]').fill('Release');
+  await picker.locator('[name=member][value="35"]').check();
+  await picker.locator('[data-member-search]').fill('Worker');
+  await scrollNearEnd(picker.locator('.member-list'));
+  await picker.locator('[name=member][value="12"]').waitFor();
+  assert.ok(await picker.locator('[name=member][value="35"]').isChecked());
+  assert.equal(await picker.locator('[data-member-search]').inputValue(), 'Worker');
+  assert.equal(await page.locator('#thread-form [name=title]').inputValue(), 'Release');
+  assert.equal(data.requests.length, 0);
+}));
+
+test('paging a permission target picker keeps the draft, search, focused checkbox and scroll', async () => fixture(async (page, data) => {
+  data.pageLimit = 12;
+  data.agents = Array.from({ length: 35 }, (_, i) => ({ id: i + 1, project: projectId(1), name: 'Worker ' + (i + 1), state: 'idle' }));
+  await manualPolling(page); await reloadPage(page); await openAgentPanel(page, 'permissions', 35);
+  const group = await openGrantScope(page, 'selected');
+  const picker = group.locator('.permission-picker'), box = picker.locator('.member-list');
+  await picker.locator('summary').click();
+  await picker.locator('[data-permission-search]').fill('Worker');
+  const checked = picker.locator('[data-permission-target="31"]');
+  await checked.check();
+  await checked.focus();
+  await scrollNearEnd(box);
+  const position = await box.evaluate(el => el.scrollTop);
+  await box.locator('[data-permission-target="12"]').waitFor();
+  assert.equal(await group.locator('[data-permission-targets]').inputValue(), '31');
+  assert.equal(await picker.locator('[data-permission-search]').inputValue(), 'Worker');
+  assert.ok(await checked.evaluate(el => el.checked && el === document.activeElement));
+  assert.equal(await box.evaluate(el => el.scrollTop), position);
+  assert.equal(data.requests.length, 0);
+}));
+
 test('scrolling forward from a message reference extends its snapshot without marking it read on a phone', async () => fixture(async (page, data) => {
   data.pageLimit = 12;
   data.threads = [conversation(Array.from({length:60}, (_, i) => incoming(i + 1, 'Historical message ' + (i + 1))))];
@@ -239,6 +310,31 @@ test('an Overview activity page requested during polling waits for the new curso
   assert.equal(new URL(older[0], 'http://fixture').searchParams.get('before'), '31');
   assert.equal(await box.locator('.event').count(), 80);
   assert.equal(data.requests.length, 0);
+}));
+
+test('paging the same folder while creating a child keeps the creation result', async () => fixture(async (page, data) => {
+  data.pageLimit = 12;
+  data.folders['/home/example'].entries = Array.from({length:18}, (_, i) => ({
+    name:'project-' + i, path:'/home/example/project-' + i, directory:true,
+  }));
+  await manualPolling(page); await reloadPage(page);
+  await page.locator('[data-open=project-dialog]:visible').click();
+  await page.locator('#browse-project').click();
+  await page.locator('#folder-more').waitFor();
+  const creating = await holdRequest(page, url => url.pathname === '/folders');
+  try {
+    await page.locator('#folder-form [name=name]').fill('new project');
+    await page.locator('#folder-form [type=submit]').click();
+    await creating.started;
+    await scrollNearEnd(page.locator('#folder-list'));
+    await page.locator('#folder-list [data-folder]').nth(17).waitFor();
+  } finally {
+    creating.release(); await creating.remove();
+  }
+  await page.waitForFunction(() => !document.querySelector('#folder-form [type=submit]').disabled);
+  assert.equal(await page.locator('#folder-path').textContent(), '/home/example/new project');
+  assert.equal(await page.locator('#folder-form [name=name]').inputValue(), '');
+  assert.equal(data.requests.filter(request => request.url === '/folders').length, 1);
 }));
 
 test('nested dialog feedback follows the topmost open dialog even when focus is lost', async () => fixture(async page => {

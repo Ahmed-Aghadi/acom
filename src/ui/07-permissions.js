@@ -112,14 +112,23 @@
       $('#permission-status').classList.toggle('inline-error',!!entry.error||!!entry.conflict);
     }
     const expandedPermissionGroups=new WeakMap();
-    function permissionTargets(group,agents,more) {
-      const selected=new Set(permissionTargetParts(group.targets));
+    function permissionTargets(group) {
       return `<p class="meta">Selected workers keep their place in this grant when replaced.</p><label>Agent IDs <input data-permission-targets value="${esc(group.targets)}" placeholder="IDs separated by commas or spaces"></label>
         <details class="permission-picker"><summary>Choose from loaded agents</summary><label>Find agents <input type="search" data-permission-search placeholder="Name, ID or group"></label>
-        <div class="member-list">${agents.map(agent=>`<label data-permission-candidate data-search="${esc(`${agent.id} ${agent.name||''} ${agent.group||''}`.toLowerCase())}"><input type="checkbox" data-permission-target="${agent.id}"${selected.has(String(agent.id))?' checked':''}><span>#${agent.id} ${esc(agent.name||'')}<span class="meta"> · ${esc(agent.state)}</span></span></label>`).join('')||'<p class="meta">No other loaded agents.</p>'}</div>
-        ${more?'<button type="button" class="small" data-permission-more>Load more agents</button>':''}</details>`;
+        <div class="member-list" role="region" aria-label="Permission targets" tabindex="0"></div>
+        <button type="button" class="small" data-permission-more hidden>Load more agents</button></details>`;
     }
-    function permissionMarkup(entry,agents,more) {
+    function renderPermissionCandidates(node, agents, more) {
+      const list = $('.member-list',node), button = $('[data-permission-more]',node);
+      const selected = new Set(permissionTargetParts($('[data-permission-targets]',node).value));
+      const search = $('[data-permission-search]',node).value.toLowerCase();
+      syncScrollList(list, agents.map(agent => [String(agent.id), `<label data-permission-candidate data-search="${esc(`${agent.id} ${agent.name||''} ${agent.group||''}`.toLowerCase())}"><input type="checkbox" data-permission-target="${agent.id}"><span>#${agent.id} ${esc(agent.name||'')}<span class="meta"> · ${esc(agent.state)}</span></span></label>`]), '<p class="meta">No other loaded agents.</p>');
+      list.querySelectorAll('[data-permission-target]').forEach(input => input.checked = selected.has(input.dataset.permissionTarget));
+      list.querySelectorAll('[data-permission-candidate]').forEach(row => row.hidden = !row.dataset.search.includes(search));
+      button.hidden = !more;
+      if (list._timelineTop == null) bindPageScroll(list, button, () => state.pages.agents?.next_before);
+    }
+    function permissionMarkup(entry) {
       return entry.groups.map((group,index)=>{
         const selected=group.scope==='selected', count=Object.keys(group.actions).length;
         const open=expandedPermissionGroups.get(group)??(group.scope==='launched'||count>0&&(!selected||entry.groups.length===3));
@@ -133,7 +142,7 @@
         }).join('');
         return `<details class="permission-group" data-permission-group="${index}" data-scope="${group.scope}" data-generation="${entry.generation}"${open?' open':''}>
           <summary>${name}${selected?'<span class="meta" data-target-preview></span>':''}<span class="meta" data-permission-count></span></summary><div class="permission-body">
-          ${selected?permissionTargets(group,agents,more):''}
+          ${selected?permissionTargets(group):''}
           <label class="inline-check permission-all"><input type="checkbox" data-permission-all> All lifecycle actions and states</label><div class="permission-head" aria-hidden="true"><span>Allowed action</span><span>When the target agent is</span></div>${rows(permissionStates)}
           <details data-pref-grants${Object.keys(group.actions).some(a=>prefStates[a])?' open':''}>
             <summary>Guidance and wake permissions</summary>
@@ -204,7 +213,7 @@
     }
     function renderPermissionGroups(root,entry,agents,more) {
       setHTML(root,'<fieldset class="grant-tools" data-presets></fieldset><div data-agent-grants></div><details class="permission-group" data-lock-grants><summary>Project locks <span class="meta"></span></summary><div class="permission-body"></div></details><fieldset class="grant-tools" data-advanced></fieldset>');
-      setHTML($('[data-agent-grants]',root),permissionMarkup(entry,agents,more));
+      setHTML($('[data-agent-grants]',root),permissionMarkup(entry));
       const panel=$('[data-lock-grants]',root);
       panel.open=entry.lockGrants.open;
       renderLockGrants(panel,entry);
@@ -229,7 +238,10 @@
       }
       for (const group of root.querySelectorAll('[data-permission-group]')) {
         syncPermissionChecks(group);
-        if (group.dataset.scope==='selected') targetPreview(group);
+        if (group.dataset.scope==='selected') {
+          targetPreview(group);
+          renderPermissionCandidates(group,agents,more);
+        }
       }
     }
     function renderLockGrants(panel,entry) {
@@ -255,7 +267,7 @@
     }
     function renderPermissionEditor() {
       const entry=permissionEntry();if (!entry) return;
-      const agents=state.agents.filter(agent=>agent.id!==entry.id).sort((a,b)=>a.id-b.id);
+      const agents=state.agents.filter(agent=>agent.id!==entry.id);
       renderPermissionGroups($('#permission-rules'),entry,agents,state.pages.agents?.has_more);
       permissionControls();
     }
@@ -389,19 +401,24 @@
         const button=event.target.closest('button'), node=button?.closest('[data-permission-group]'), entry=current(node);
         if (!entry||entry.saving||entry.readOnly||entry.loaded===false) return;
         if (button.hasAttribute('data-permission-more')) {
-          const group=entry.groups[Number(node.dataset.permissionGroup)];
-          try { await loadCollection('agents',true); } catch(error) {toast(error.message,true);return;}
-          const index=entry.groups.indexOf(group);
-          if (getEntry()===entry && state.selectedProject===entry.project && index>=0 && node.isConnected) {
-            const wasOpen=$('.permission-picker',node).open, search=$('[data-permission-search]',node).value;
-            const restoreFocus=node.contains(document.activeElement);
-            render();
-            if (!wasOpen) return;
-            const picker=$(`[data-permission-group="${index}"] .permission-picker`,root);
-            picker.open=true;
-            const field=$('[data-permission-search]',picker);
-            field.value=search;field.dispatchEvent(new Event('input',{bubbles:true}));
-            if (restoreFocus) field.focus({preventScroll:true});
+          if (button.disabled || entry.project !== state.selectedProject) return;
+          const dialog = root.closest('dialog'), session = dialog._session;
+          const restoreSearch = button === document.activeElement;
+          const active = () => dialog.open && dialog._session === session && current(node) === entry && node.isConnected && state.selectedProject === entry.project;
+          button.disabled = true;
+          button.dataset.loading = '';
+          try {
+            await loadCollection('agents', true);
+            if (!active() || entry.saving || entry.readOnly) return;
+            const agents = state.agents.filter(agent => agent.id !== entry.id);
+            for (const group of root.querySelectorAll('[data-scope="selected"]')) {
+              renderPermissionCandidates(group, agents, state.pages.agents?.has_more);
+            }
+            if (restoreSearch && (document.activeElement === button || document.activeElement === document.body)) $('[data-permission-search]',node).focus({preventScroll:true});
+          } catch (error) { if (active()) toast(error.message, true); }
+          finally {
+            delete button.dataset.loading;
+            if (node.isConnected && !entry.saving && !entry.readOnly) button.disabled = false;
           }
           return;
         }

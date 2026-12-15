@@ -445,7 +445,7 @@ test('paged project, config and member selectors expose omitted choices and All 
   await page.locator('#thread-member-picker [data-member-pick=all]').click();
   await page.waitForFunction(()=>document.querySelectorAll('#thread-member-picker [name=member]:checked').length===6);
   await page.locator('#thread-member-picker [data-member-pick=active]').click();
-  assert.deepEqual(await page.locator('#thread-member-picker [name=member]:checked').evaluateAll(nodes=>nodes.map(n=>Number(n.value))),[1,3,5]);
+  assert.deepEqual(await page.locator('#thread-member-picker [name=member]:checked').evaluateAll(nodes=>nodes.map(n=>Number(n.value))),[5,3,1], 'member choices follow the paged agent directory order');
 }));
 
 test('live thread reordering preserves retained row nodes, selected metadata and a scrolled list anchor',async()=>fixture(async(page,data)=>{

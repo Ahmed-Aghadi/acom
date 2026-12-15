@@ -385,7 +385,7 @@
       const data = new FormData(form);
       if (button) button.disabled = true;
       try {
-        const membership = $('#thread-mode').value === 'live' ? {watch:[...data.getAll('watch_state'), ...splitList(data.get('watch_groups') || '').map(group => `group:${group}`)]} : {members:[...data.getAll('member'),...splitList(data.get('members') || '')]};
+        const membership = $('#thread-mode').value === 'live' ? {watch:[...data.getAll('watch_state'), ...splitList(data.get('watch_groups') || '').map(group => `group:${group}`)]} : {members:[...data.getAll('member').sort((a,b)=>a-b),...splitList(data.get('members') || '')]};
         if (membership.watch && !membership.watch.length) throw new Error('Choose at least one state or group for live filters.');
         const access = data.get('access');
         const result = await mutate('/threads', { project, title: data.get('title'), ...membership, include_user: data.has('include_user'), private:access === 'private', joinable:access === 'open' });
@@ -418,23 +418,23 @@
     $('#thread-access').addEventListener('change', syncThreadAccess);
     $('#thread-mode').addEventListener('change', syncThreadMode);
 
-    $('#folder-hidden').addEventListener('change',()=>browseFolder(state.folder?.path));
+    $('#folder-hidden').addEventListener('change',()=>browseFolder(state.folderLocation?.path));
     $('#folder-form').addEventListener('submit', async event=> {
       event.preventDefault(); const form=event.currentTarget, button=event.submitter;
       if (!state.folder) return;
-      const submission = dialogSubmission(form), parent = state.folder.path, request = state.folderRequest;
+      const submission = dialogSubmission(form), parent = state.folder.path, location = state.folderLocation;
       if (button) button.disabled=true;
       try {
         const result=await api('/folders',{method:'POST',body:JSON.stringify({parent,name:new FormData(form).get('name')})});
-        if (submission.current() && request === state.folderRequest && parent === state.folder?.path) {
+        if (submission.current() && location === state.folderLocation && parent === state.folder?.path) {
           $('[name=name]',form).value=''; await browseFolder(result.path);
         }
-      } catch(error) { if (submission.current() && request === state.folderRequest && parent === state.folder?.path) $('#folder-error').textContent=error.message; }
+      } catch(error) { if (submission.current() && location === state.folderLocation && parent === state.folder?.path) $('#folder-error').textContent=error.message; }
       finally {if(button && submission.latest()) button.disabled=false;}
     });
     $('#members-form').addEventListener('submit',async event=> {
       event.preventDefault(); const form = event.currentTarget, button = event.submitter, submission = dialogSubmission(form);
-      const members=new FormData(form).getAll('member'), thread = Number(form.dataset.memberThread), project = form.dataset.memberProject;
+      const members=new FormData(form).getAll('member').sort((a,b)=>a-b), thread = Number(form.dataset.memberThread), project = form.dataset.memberProject;
       if (thread !== state.selectedThread || project !== state.selectedProject) return;
       if(!members.length) {toast('Choose at least one member.',true);return;}
       if (button) button.disabled = true;
