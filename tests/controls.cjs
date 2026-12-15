@@ -45,15 +45,19 @@ async function fixture(run) {
   });
   try {
     const deadline = Date.now() + 10000;
+    // The port probe releases its socket before spawn. Wait for our own server
+    // to confirm the bind before sending any requests to the chosen port.
+    const portFile = path.join(home, 'port');
     for (;;) {
-      if (server.exitCode !== null) throw Error(`Fixture exited: ${errors}`);
-      try { if ((await fetch(base + '/catalog', { signal: AbortSignal.timeout(500) })).ok) break; } catch {}
+      if (server.exitCode !== null || server.signalCode !== null) throw Error(`Fixture exited: ${errors}`);
+      if (fs.existsSync(portFile) && fs.readFileSync(portFile, 'utf8') === String(port)) break;
       assert.ok(Date.now() < deadline, `Fixture startup timed out: ${errors}`);
       await new Promise(resolve => setTimeout(resolve, 25));
     }
-    const response = await fetch(base + '/projects', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: projectDir }) });
+    const response = await fetch(base + '/projects', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: projectDir }), signal: AbortSignal.timeout(10000) });
     project = await response.json();
     assert.ok(response.ok, JSON.stringify(project));
+    assert.equal(project.added, true, JSON.stringify(project));
     db = new DatabaseSync(path.join(projectHome(home, project.id), 'acom.db'));
     db.exec('PRAGMA busy_timeout=5000');
     db.exec(`INSERT INTO agents(id,project,name,task,harness,model,effort,state,launched_by,launched_at)
