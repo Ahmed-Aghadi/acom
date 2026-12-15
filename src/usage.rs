@@ -465,6 +465,53 @@ pub fn finish(app: &Arc<App>, provider: &str, result: Result<Vec<Window>, String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn usage_incidents_count_failed_checks_until_that_provider_recovers() {
+        let home =
+            std::env::temp_dir().join(format!("acom-usage-test-{}", crate::harness::new_uuid()));
+        let app = App::open(home.clone(), "http://127.0.0.1:0".into()).unwrap();
+        let fail = |provider| finish(&app, provider, Err("unavailable".into())).unwrap();
+        let succeed = |provider| {
+            finish(
+                &app,
+                provider,
+                Ok(vec![Window {
+                    name: "five_hour".into(),
+                    used: 42.0,
+                    reset: None,
+                }]),
+            )
+            .unwrap()
+        };
+        fail("codex");
+        assert_eq!(app.issues.counts(Default::default()).unwrap()["all"], 0);
+        succeed("codex");
+        fail("codex");
+        let first = app.issues.read(1).unwrap();
+        assert_eq!(first["code"], "usage.check");
+        assert_eq!(first["details"]["provider"], "codex");
+        app.issues
+            .acknowledge(1, first["version"].as_i64().unwrap(), true)
+            .unwrap();
+        succeed("claude");
+        for _ in 0..4 {
+            fail("codex");
+        }
+        assert_eq!(app.issues.read(1).unwrap()["occurrences"], 5);
+        assert_eq!(
+            app.issues.counts(Default::default()).unwrap()["acknowledged"],
+            1
+        );
+        succeed("codex");
+        fail("codex");
+        assert!(app.issues.read(1).unwrap()["resolved_at"].is_number());
+        assert_eq!(app.issues.read(2).unwrap()["occurrences"], 1);
+        assert_eq!(app.issues.counts(Default::default()).unwrap()["open"], 1);
+        drop(app);
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
     #[test]
     fn failed_completion_releases_its_reservation_when_storage_recovers() {
         let home =

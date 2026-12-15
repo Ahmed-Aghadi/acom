@@ -51,6 +51,8 @@
     .acom-issues .is-empty strong{display:block;color:var(--ink);font-size:16px;margin-bottom:4px}
     .acom-issues .is-page{padding:12px 18px;border-top:1px solid var(--line)}
     .acom-issues .is-detail{padding:20px;position:sticky;top:20px}
+    .acom-issues .is-detail-head{display:flex;align-items:center;justify-content:space-between;gap:12px}
+    .acom-issues .is-close{width:36px;padding:0;font-size:24px;line-height:1}
     .acom-issues .is-detail h2{font-size:19px;line-height:1.3;margin:10px 0;overflow-wrap:anywhere}
     .acom-issues .is-detail h3{font-size:13px;margin:22px 0 6px}
     .acom-issues .is-detail p{margin:5px 0 0;color:var(--secondary);overflow-wrap:anywhere}
@@ -70,6 +72,7 @@
       .acom-issues .is-detail{position:static}
       .acom-issues .is-layout[data-selected=false] .is-detail,.acom-issues .is-layout[data-selected=true] .is-list{display:none}
       .acom-issues .is-back{display:block;margin-bottom:16px}
+      .acom-issues .is-close{display:none}
       .acom-issues:has(.is-layout[data-selected=true]) :is(.is-tabs,.is-filters,.is-description,.is-filter-error){display:none}
     }
     @media(max-width:520px){.acom-issues .is-head{align-items:start}.acom-issues .is-head button{padding:7px 9px}.acom-issues .is-tabs button{padding:7px 9px}.acom-issues .is-filters{gap:9px}.acom-issues .is-project{flex-basis:100%;max-width:none}.acom-issues .is-detail{padding:17px}}
@@ -84,6 +87,11 @@
   const stateOf = row => row.resolved_at != null ? 'resolved' : row.acknowledged_at != null ? 'acknowledged' : 'open';
   const date = seconds => seconds == null ? '—' : new Date(seconds * 1000).toLocaleString();
   const label = key => key.replaceAll('_', ' ').replace(/\b\w/g, character => character.toUpperCase());
+  const occurrences = row => {
+    const count = row.occurrences || 1;
+    const unit = row.code === 'usage.check' ? 'failed check' : 'occurrence';
+    return `${count} ${unit}${count === 1 ? '' : 's'}`;
+  };
   const safeDetails = ['revision', 'previous', 'before_revision', 'changes', 'first_difference', 'kind',
     'status','operation','phase','provider','cause','stage','expected_bytes','observed_bytes',
     'identity_changed','skipped_bytes','previous_offset','streaming','last_success','io_kind','consecutive','resource',
@@ -98,7 +106,7 @@
     root.append(style);
     const head = el('header', 'is-head');
     const titleBox = el('div');
-    titleBox.append(el('p', 'is-eyebrow', 'Operations'), el('h1', '', 'Issues'), el('p', 'is-description', 'Review failures and changes across projects. Acknowledging an issue keeps its history.'));
+    titleBox.append(el('p', 'is-eyebrow', 'Operations'), el('h1', '', 'Issues'), el('p', 'is-description', 'Review failures and changes across projects.'));
     const refreshButton = el('button', '', 'Refresh'); refreshButton.type = 'button';
     head.append(titleBox, refreshButton);
     const tabs = el('div', 'is-tabs'); tabs.setAttribute('role', 'group'); tabs.setAttribute('aria-label', 'Issue status');
@@ -134,6 +142,15 @@
     const older = el('button', '', 'Load older issues'); older.type = 'button'; pageBar.append(older); pageBar.hidden = true;
     list.append(listHead, listBody, pageBar);
     const detail = el('aside', 'is-detail'); detail.setAttribute('aria-label', 'Issue details');
+    const back = el('button', 'is-back', 'Back to issues');
+    const close = el('button', 'is-close', '×');
+    close.setAttribute('aria-label', 'Close issue details');
+    close.title = 'Close issue details (Esc)';
+    for (const button of [back, close]) {
+      button.type = 'button';
+      button.setAttribute('aria-keyshortcuts', 'Escape');
+      button.addEventListener('click', dismissDetail);
+    }
     layout.append(list, detail);
     root.append(head, tabs, filters, filterError, notice, layout);
     host.replaceChildren(root);
@@ -200,15 +217,21 @@
           top.append(severity, el('span', 'is-row-title', row.title || row.code || `Issue #${row.id}`));
           button.append(top, el('span', 'is-row-message', row.message || ''));
           const meta = el('span', 'is-row-meta');
-          meta.append(el('span','',projectName(row)+(row.agent==null?'':` · Agent #${row.agent}`)));
-          meta.append(el('span', '', `#${row.id}`), el('span', '', label(stateOf(row))), el('span', '', `${row.occurrences || 1} occurrence${row.occurrences === 1 ? '' : 's'}`), el('span', '', `Last seen ${date(row.last_at)}`));
+          const scope = [projectName(row)];
+          if (row.agent != null) scope.push(`Agent #${row.agent}`);
+          if (row.code === 'usage.check' && typeof row.details?.provider === 'string') scope.push(label(row.details.provider));
+          meta.append(el('span', '', scope.join(' · ')));
+          meta.append(el('span', '', `#${row.id}`), el('span', '', label(stateOf(row))), el('span', '', occurrences(row)), el('span', '', `Last seen ${date(row.last_at)}`));
           button.append(meta);
-          button.addEventListener('click', () => {
-            selected=row;renderRows();renderDetail();
-            const back=detail.querySelector('.is-back');
-            if(back?.getClientRects().length){
-              back.focus({preventScroll:true});detail.scrollIntoView({block:'start'});
-            }
+          button.addEventListener('click', event => {
+            listBody.querySelector('[aria-current=true]')?.setAttribute('aria-current', 'false');
+            button.setAttribute('aria-current', 'true');
+            selected = row;
+            renderDetail();
+            if (back.getClientRects().length) {
+              back.focus({ preventScroll: true });
+              detail.scrollIntoView({ block: 'start' });
+            } else if (event.detail === 0) close.focus();
           });
           li.append(button); contents.append(li);
         }
@@ -220,28 +243,38 @@
       older.textContent = paging ? 'Loading…' : 'Load older issues';
       renderCounts();
     }
+    function dismissDetail() {
+      const origin = listBody.querySelector('[aria-current=true]');
+      origin?.setAttribute('aria-current', 'false');
+      selected = null;
+      renderDetail();
+      origin?.focus();
+    }
+    function onKeydown(event) {
+      if (event.key !== 'Escape' || event.defaultPrevented || event.repeat || event.isComposing || !selected || !visible()) return;
+      if (document.querySelector('dialog[open]') || (event.target !== document.body && !layout.contains(event.target))) return;
+      event.preventDefault();
+      dismissDetail();
+    }
     function renderDetail() {
-      layout.dataset.selected=String(Boolean(selected));
-      detail.hidden=!rows.length && !selected;
+      layout.dataset.selected = String(Boolean(selected));
+      detail.hidden = !selected;
       const focused = detail.contains(document.activeElement) ? document.activeElement?.textContent : null;
       if (!selected) {
-        detail.replaceChildren(el('h2', '', 'Select an issue'), el('p', '', 'Choose a row to see its impact, next step and evidence.'));
+        detail.replaceChildren();
         return;
       }
       const row = selected;
       const severity = el('span', 'is-severity', row.severity || 'info'); severity.dataset.severity = row.severity || 'info';
-      const back=el('button','is-back','Back to issues');back.type='button';
-      back.addEventListener('click',()=>{
-        selected=null;renderRows();renderDetail();
-        listBody.querySelector(`[data-issue-id="${CSS.escape(String(row.id))}"]`)?.focus();
-      });
-      detail.replaceChildren(back, severity, el('h2', '', row.title || row.code || `Issue #${row.id}`), el('p', '', row.message || ''));
+      const header = el('div', 'is-detail-head');
+      header.append(severity, close);
+      detail.replaceChildren(back, header, el('h2', '', row.title || row.code || `Issue #${row.id}`), el('p', '', row.message || ''));
       detail.append(el('h3', '', 'Suggested next step'), el('p', 'is-action', row.action || 'Inspect this issue.'));
       const facts = [
         ['Status', label(stateOf(row))], ['Code', row.code], ['Project',projectName(row)],
         ['Session', row.session], ['Agent', row.agent == null ? null : `#${row.agent}`],
         ['Turn', row.turn == null ? null : `#${row.turn}`],
-        ['First seen', date(row.first_at)], ['Last seen', date(row.last_at)], ['Occurrences', row.occurrences],
+        ['First seen', date(row.first_at)], ['Last seen', date(row.last_at)], ['Occurrences', row.code === 'usage.check' ? occurrences(row) : row.occurrences],
         ['Acknowledged', row.acknowledged_at && date(row.acknowledged_at)],
         ['Resolved', row.resolved_at && date(row.resolved_at)],
       ];
@@ -257,6 +290,7 @@
           const evidenceList = el('dl');
           for (const key of evidence) evidenceList.append(el('dt', '', label(key)), el('dd', '', key==='last_success'?date(row.details[key]):row.details[key]));
           detail.append(evidenceList);
+          if (row.code === 'usage.check') detail.append(el('p', 'is-detail-hint', 'A successful check resolves this issue. A later failure starts a new issue.'));
         }
       }
       const actions = el('div', 'is-detail-actions');
@@ -274,6 +308,9 @@
         button.disabled = pending; button.addEventListener('click', () => mutate(row, action)); actions.append(button);
       }
       detail.insertBefore(actions,dl);
+      if (stateOf(row) !== 'resolved') actions.after(el('p', 'is-detail-hint', stateOf(row) === 'open'
+        ? 'Acknowledging moves this issue out of Open without resolving it.'
+        : 'Reopen returns this issue to Open.'));
       if(focused)[...detail.querySelectorAll('button')].find(x=>x.textContent===focused)?.focus({preventScroll:true});
       if (stateOf(row) === 'resolved') detail.append(el('p', 'is-detail-hint', 'Resolved issues are read only.'));
     }
@@ -358,6 +395,7 @@
     apply.addEventListener('click', applyFilters);
     clear.addEventListener('click', () => { projectSelect.value = ''; agentInput.value = ''; applyFilters(); });
     document.addEventListener('selectionchange', applyDeferred);
+    document.addEventListener('keydown', onKeydown);
     syncProjects(); renderRows(); renderDetail(); load({ force: true });
     return {
       showAgent(project, agent) {
@@ -372,7 +410,12 @@
         filterChanged();
       },
       refresh() { if (visible()) { syncProjects(); applyDeferred(); load(); } },
-      destroy() { destroyed = true; generation++; document.removeEventListener('selectionchange', applyDeferred); root.remove(); },
+      destroy() {
+        destroyed = true; generation++;
+        document.removeEventListener('selectionchange', applyDeferred);
+        document.removeEventListener('keydown', onKeydown);
+        root.remove();
+      },
     };
   }
 

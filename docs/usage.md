@@ -379,7 +379,13 @@ A partial scan gives lower bounds. Unavailable means the store could not be read
 
 Open **Issues** in the sidebar or under **More** on a phone. The badge counts open issues across the installation. Use **Agent Details → Review issues** to start with the project and agent selected. Agent numbers are local to a project. Use **Clear** to see the installation again.
 
-Select an issue for its impact, first and last observation, repeat count and latest evidence. **Inspect context** opens the affected agent when available. For a changed native session, **Inspect revision** opens the linked version. Only **Compare revision** requests an excerpt. A skipped stretch of native output can make usage incomplete. A verified change to saved content is a separate error with [backup evidence](#recover-a-provider-conversation). A change tells you which bytes differed, without identifying who changed them or why.
+Select an issue for its impact, first and last observation, occurrence count and latest evidence. Close the details pane with **×** or press **Escape** while reading the list or pane. On a phone, choose **Back to issues**. Closing preserves your filters and leaves the issue unchanged.
+
+**Acknowledge** moves an issue from Open to Acknowledged and removes it from the open badge. It stays unresolved and further occurrences still count. **Reopen** returns it to Open. Neither action retries the operation or deletes evidence.
+
+For **Usage check failed**, check the provider and last successful reading under **Evidence**. An occurrence count of five means five failed checks for that provider, including the first. The next successful check resolves the issue. A later failure starts a new row, so **All** can show several past incidents with the same title.
+
+**Inspect context** opens the affected agent when available. For a changed native session, **Inspect revision** opens the linked version. Only **Compare revision** requests an excerpt. A skipped stretch of native output can make usage incomplete. A verified change to saved content is a separate error with [backup evidence](#recover-a-provider-conversation). A change tells you which bytes differed, without identifying who changed them or why.
 
 ```sh
 acom issues list
@@ -389,9 +395,9 @@ acom issues acknowledge ID --version VERSION
 acom issues reopen ID --version VERSION
 ```
 
-Use the current version from **read** for each action. Refresh after a conflict. Acknowledged issues stay in history and continue to count repeats. **Reopen** returns one to Open. A successful retry can mark a failure resolved when acom can confirm recovery. Acknowledgement never retries an operation, deletes a backup or marks a failure fixed.
+Use the current version from **read** for each action. Refresh after a conflict. A successful retry can mark a failure resolved when acom can confirm recovery.
 
-The local journal includes project, agent, validated session identifiers where available and a small set of operational facts. It excludes transcript excerpts. The journal persists across restarts and project removal, stays outside project exports and has no automatic expiry. A link can outlive its project or retained version. If recording an issue fails, check server diagnostics. A backup may be present even if an issue was never written.
+acom writes structured issues directly to a local SQLite journal at `$ACOM_HOME/global/issues.db`, created on the first incident. It does not parse logs to build the list. The journal includes project, agent, validated session identifiers where available and a small set of operational facts. It excludes transcript excerpts. The journal persists across restarts and project removal, stays outside project exports and has no automatic expiry. A link can outlive its project or retained version. If recording an issue fails, check server diagnostics. A backup may be present even if an issue was never written.
 
 ## Dashboard and controls
 

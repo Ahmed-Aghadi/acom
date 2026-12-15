@@ -3,6 +3,12 @@ const assert = require('node:assert/strict');
 const path = require('node:path');
 const { launchBrowser } = require('./browser.cjs');
 
+async function capture(page, name) {
+  if (process.env.ACOM_UI_SCREENSHOT_DIR) {
+    await page.screenshot({ path: path.join(process.env.ACOM_UI_SCREENSHOT_DIR, name + '.png'), fullPage: true });
+  }
+}
+
 const project = n => `10000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const issue = (id, extra = {}) => ({
   id, version: 1, first_at: 1700000000, last_at: 1700000400, occurrences: 2,
@@ -76,9 +82,82 @@ test('filters, details, safe text and accessible controls survive refresh', asyn
   assert.match(await page.locator('.is-filter-error').innerText(),/project/i);
   await page.getByRole('combobox', {name:'Project'}).selectOption(project(1));
   assert.ok((await page.evaluate(() => window.fixture.calls)).some(x => x.url.includes('agent_id=7') && x.url.includes('project=')));
-  await page.screenshot({ path: `${process.env.ACOM_UI_SCREENSHOT_DIR}/issues-desktop-light.png`, fullPage: true });
+  await capture(page, 'issues-desktop-light');
   await page.evaluate(() => { document.documentElement.dataset.theme = 'dark'; });
-  await page.screenshot({ path: `${process.env.ACOM_UI_SCREENSHOT_DIR}/issues-desktop-dark.png`, fullPage: true });
+  await capture(page, 'issues-desktop-dark');
+});
+
+test('closing issue details restores the full filtered list without changing the issue', async t => {
+  const page = await pageFixture(t);
+  const list = page.locator('.is-list'), detail = page.locator('.is-detail');
+  assert.ok(await detail.isHidden());
+  const projectFilter = page.getByRole('combobox', { name: 'Project' });
+  await projectFilter.selectOption(project(1));
+  await page.getByRole('button', { name: 'Load older issues' }).click();
+  const row = page.locator('[data-issue-id="1"]');
+  await row.click();
+  const close = page.getByRole('button', { name: 'Close issue details' });
+  assert.ok(await close.isVisible());
+  assert.ok(await detail.isVisible());
+  const splitWidth = (await list.boundingBox()).width;
+  const before = await page.evaluate(() => window.fixture.calls.length);
+  await close.click();
+  assert.ok(await detail.isHidden());
+  assert.ok((await list.boundingBox()).width > splitWidth);
+  assert.equal(await page.locator('.is-row').count(), 3);
+  assert.equal(await page.locator('.is-row[aria-current=true]').count(), 0);
+  assert.equal(await projectFilter.inputValue(), project(1));
+  assert.ok(await row.evaluate(el => el === document.activeElement));
+  assert.equal(await page.evaluate(() => window.fixture.calls.length), before);
+  await capture(page, 'issues-dismissed');
+
+  await row.press('Enter');
+  assert.ok(await detail.isVisible());
+  assert.ok(await close.evaluate(el => el === document.activeElement));
+  await capture(page, 'issues-selected');
+  const agent = page.getByRole('textbox', { name: 'Agent ID' });
+  await agent.fill('7');
+  await agent.press('Escape');
+  assert.ok(await detail.isVisible(), 'Escape in a filter belongs to the filter');
+  await page.locator('[data-issue-id="3"]').click();
+  await page.evaluate(() => {
+    window.fixture.holdNext = true;
+    window.fixture.items[0].version++;
+    window.fixture.items[0].title = 'Updated while open';
+    window.screen.refresh();
+  });
+  await page.waitForFunction(() => typeof window.fixture.release === 'function');
+  await page.keyboard.press('Escape');
+  assert.ok(await detail.isHidden());
+  await page.evaluate(() => window.fixture.release());
+  await page.getByText('Updated while open').waitFor();
+  assert.ok(await detail.isHidden(), 'a refresh must not reopen a dismissed pane');
+  assert.equal(await page.evaluate(() => document.activeElement.dataset.issueId), '3');
+  assert.equal(await agent.inputValue(), '7');
+  assert.ok(await page.evaluate(() => window.fixture.calls.every(call => !call.options.method)));
+});
+
+test('usage incidents distinguish providers, failed checks and acknowledgement', async t => {
+  const usage = (id, provider, occurrences) => issue(id, {
+    project: null, agent: null, turn: null, session: null, code: 'usage.check',
+    title: 'Usage check failed', message: 'Account readings may be stale and automatic resume may be delayed.',
+    action: 'Check the provider’s usage status and next scheduled check.',
+    occurrences, details: { provider, last_success: 1699999999 },
+  });
+  const page = await pageFixture(t, [usage(21, 'claude', 5), usage(20, 'codex', 1)]);
+  const row = page.locator('[data-issue-id="21"]'), detail = page.locator('.is-detail');
+  assert.match(await row.innerText(), /Claude.*5 failed checks/s);
+  assert.match(await page.locator('[data-issue-id="20"]').innerText(), /Codex.*1 failed check\b/s);
+  await row.click();
+  assert.match(await detail.innerText(), /Occurrences\s+5 failed checks/);
+  assert.match(await detail.innerText(), /A successful check resolves this issue/);
+  assert.match(await detail.innerText(), /without resolving it/);
+  await capture(page, 'usage-issue');
+  await detail.getByRole('button', { name: 'Acknowledge' }).click();
+  await page.locator('.is-tabs [data-state=acknowledged]').click();
+  await row.click();
+  assert.match(await detail.innerText(), /Reopen returns this issue to Open/);
+  assert.match(await detail.innerText(), /5 failed checks/);
 });
 
 test('pagination, stale continuation, acknowledge and reopen use versions', async t => {
@@ -107,9 +186,9 @@ test('narrow dark layout, missing project, read-only failure, hidden refresh', a
   await page.getByRole('button', { name: /backup changed 1/i }).click();
   assert.equal(await page.getByRole('button', { name: 'Acknowledge', exact: true }).count(), 0);
   assert.ok((await page.evaluate(() => document.documentElement.scrollWidth)) <= 375);
-  await page.screenshot({ path: `${process.env.ACOM_UI_SCREENSHOT_DIR}/issues-narrow-dark.png`, fullPage: true });
+  await capture(page, 'issues-narrow-dark');
   await page.evaluate(() => { document.documentElement.dataset.theme = 'light'; });
-  await page.screenshot({ path: `${process.env.ACOM_UI_SCREENSHOT_DIR}/issues-narrow-light.png`, fullPage: true });
+  await capture(page, 'issues-narrow-light');
   await page.evaluate(() => { window.fixture.fail = { status: 403, message: 'Read only' }; });
   await page.getByRole('button', { name: /refresh/i }).click();
   assert.match(await page.locator('#host').innerText(), /Read only/);
@@ -129,7 +208,7 @@ test('stale filter response is ignored and a changed continuation restarts', asy
   assert.equal(await page.locator('.is-list-head strong').innerText(), 'Resolved issues');
   assert.equal(await page.locator('.is-row').count(), 0);
   await page.setViewportSize({ width: 375, height: 780 });
-  await page.screenshot({ path: `${process.env.ACOM_UI_SCREENSHOT_DIR}/issues-narrow-empty.png`, fullPage: true });
+  await capture(page, 'issues-narrow-empty');
   await page.locator('.is-tabs [data-state="open"]').click();
   await page.evaluate(() => { window.fixture.items[0].version++; });
   await page.getByRole('button', { name: /load older/i }).click();
@@ -174,6 +253,7 @@ test('a phone shows scoped incident evidence immediately and returns focus to it
   assert.match(await row.innerText(),/Alpha.*#7/);
   await row.click();
   assert.equal(await row.isVisible(),false);
+  assert.ok(await page.locator('.is-close').isHidden());
   assert.equal(await page.locator('.is-filters').isVisible(),false);
   assert.equal(await page.locator('.is-tabs').isVisible(),false);
   assert.ok(await page.locator('.is-detail-actions').evaluate(el=>el.getBoundingClientRect().bottom <= innerHeight-64));
@@ -184,6 +264,10 @@ test('a phone shows scoped incident evidence immediately and returns focus to it
   await page.getByRole('button',{name:'Back to issues'}).click();
   assert.equal(await page.locator('.is-filters').isVisible(),true);
   assert.equal(await row.evaluate(node=>node===document.activeElement),true);
+  await row.press('Enter');
+  await page.keyboard.press('Escape');
+  assert.ok(await page.locator('.is-detail').isHidden());
+  assert.ok(await row.evaluate(node=>node===document.activeElement));
 });
 
 test('installation recovery shows the checks completed without exposing unrelated details',async t=>{
@@ -202,13 +286,13 @@ test('installation recovery shows the checks completed without exposing unrelate
   for(const width of [1200,360]){
     await page.setViewportSize({width,height:820});
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
-    if(process.env.ACOM_UI_SCREENSHOT_DIR)await page.screenshot({path:path.join(process.env.ACOM_UI_SCREENSHOT_DIR,'recovery-'+width+'.png'),fullPage:true});
+    await capture(page, 'recovery-'+width);
   }
   await page.setViewportSize({width:1200,height:820});
   await page.getByRole('button',{name:/^Resolved/i}).click();
   await page.getByText('No resolved issues').waitFor();
   assert.equal(await detail.isVisible(),false);
-  if(process.env.ACOM_UI_SCREENSHOT_DIR)await page.screenshot({path:path.join(process.env.ACOM_UI_SCREENSHOT_DIR,'recovery-empty.png'),fullPage:true});
+  await capture(page, 'recovery-empty');
   await page.getByRole('button',{name:/^Open/i}).click();
   await page.locator('[data-issue-id="1"]').click();
   assert.equal(await detail.isVisible(),true);
