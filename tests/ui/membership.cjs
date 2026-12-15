@@ -309,8 +309,11 @@ test('a delayed agent membership page is revalidated after the project thread re
 
 test('visual member selections clear with the CSV filter and never carry a checked user into another project',async()=>fixture(async(page,data)=>{
   data.threads=[conversation([],{members:[0]}),conversation([],{project:projectId(2),members:[0]})];
+  data.agents=[1,2].map(n=>({id:1,project:projectId(n),name:'Worker in project '+n,state:'idle'}));
   await manualPolling(page);await reloadPage(page);await page.locator('[data-page=threads]').click();await page.locator('#thread-search-filters > summary').click();
   await page.waitForFunction(()=>threadMemberPage&&!threadMemberPage.pending);
+  const picker=page.locator('#thread-filter-members-picker');
+  assert.match(await picker.textContent(),/Worker in project 1/);
   const user=page.locator('#thread-filter-members-picker [data-thread-member="0"]');
   await user.check();assert.equal(await page.locator('#thread-member-filter').inputValue(),'0');
   await page.locator('#thread-member-filter').fill('');await page.waitForFunction(()=>!document.querySelector('#thread-filter-members-picker [data-thread-member="0"]').checked);
@@ -318,6 +321,9 @@ test('visual member selections clear with the CSV filter and never carry a check
   await user.check();assert.equal(await page.locator('#thread-member-filter').inputValue(),'0');
   await page.locator('#project-select').selectOption(projectId(2));await page.waitForFunction(()=>state.selectedProject===projectId(2)&&refreshPending===0);
   assert.equal(await page.locator('#thread-member-filter').inputValue(),'');assert.equal(await user.isChecked(),false);
+  await page.waitForFunction(()=>!threadMemberPage?.pending);
+  assert.match(await picker.textContent(),/Worker in project 2/);
+  assert.doesNotMatch(await picker.textContent(),/Worker in project 1/);
   assert.equal(data.requests.length,0);
 }));
 

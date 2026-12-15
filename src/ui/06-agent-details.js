@@ -195,28 +195,54 @@
     async function loadAgentHistory(id, request, older, diagnostics) {
       const project=state.selectedProject;
       const key = diagnostics ? 'diagnostics' : 'lifecycle', kind = diagnostics ? 'coordination.suspected-loop' : 'agent.state';
-      const current = () => id === selectedAgent && request === agentRequest && $('#agent-dialog').open && agentPanelOpen(key);
-      if (!current() || (diagnostics ? diagnosticsLoading : lifecycleLoading)?.request === request) return;
-      const flight = {id,request}; if (diagnostics) diagnosticsLoading=flight; else lifecycleLoading=flight;
-      $(`#${key}-older`).disabled = true;
+      const current = () => project === state.selectedProject && id === selectedAgent && request === agentRequest && $('#agent-dialog').open && agentPanelOpen(key);
+      const cached = diagnostics ? agentDiagnostics : agentLifecycle, previous = cached?.id === id ? cached : null;
+      if (!current() || (older && !previous?.has_more)) return;
+      const flight = startPageRequest($(`#${key}-older`), request, older);
+      if (!flight) return;
+      if (diagnostics) diagnosticsLoading=flight; else lifecycleLoading=flight;
       try {
-        const cached = diagnostics ? agentDiagnostics : agentLifecycle, previous = cached?.id === id ? cached : null;
         const cursor = previous?.events.length ? older ? {before:previous.events.at(-1).id} : {after:previous.events[0].id} : {};
-        let page = await api(query('/history',{agent:id,kind,limit:30,max_bytes:pageBytes,...cursor}),{project});
+        const read = position => api(query('/history',{agent:id,kind,limit:30,max_bytes:pageBytes,...position}),{project});
+        let page = await read(cursor);
         if (!current()) return;
+        if (!older && previous && !page.events.length && !page.has_more) {
+          $(`#agent-${key}-error`).hidden = true;
+          return;
+        }
         let replace = !previous?.events.length;
-        // A burst beyond one page restarts at the latest window; never leave a hidden gap.
-        if (!older && cursor.after && page.has_more) {page=await api(query('/history',{agent:id,kind,limit:30,max_bytes:pageBytes}),{project});replace=true;}
-        if (!current()) return;
+        // After a burst, read back from the newest event to fill just the
+        // window already opened. Never splice a partial delta onto old rows.
+        if (cursor.after && page.has_more) {
+          const fresh = await window.acomNavigation.readPages({
+            page:{items:previous.events}, current,
+            read:async ({before}) => {
+              const data = await read({before});
+              return {...data, items:data.events};
+            }
+          });
+          if (!current() || !fresh) return;
+          page = {events:fresh.items, has_more:fresh.next.has_more};
+          replace = true;
+        }
         let events = [...new Map([...(replace ? [] : previous.events),...page.events].map(event=>[event.id,event])).values()].sort((a,b)=>b.id-a.id);
         const windowSize = Math.max(30,previous?.events.length || 0), trimmed = !older && events.length>windowSize;
         if (trimmed) events=events.slice(0,windowSize);
-        const next = {id,events,has_more:older || replace ? page.has_more : previous.has_more || trimmed};
+        const next = {id,events,has_more:trimmed || (older || replace ? page.has_more : previous.has_more)};
         if (diagnostics) agentDiagnostics=next; else agentLifecycle=next;
-        setHTML($(`#agent-${key}-items`),events.length ? events.map(event=>`<div class="event"><time>${when(event.at)}</time><div>#${event.id} · ${event.truncated ? `<button type="button" class="small" data-record="history" data-record-id="${event.id}">Load ${diagnostics ? 'warning' : 'state change'}</button>` : diagnostics ? `${esc(event.details?.summary || 'Suspected coordination loop')}<div class="meta">${[['agents',event.details?.agents],['subscriptions',event.details?.subscriptions],['events',event.details?.events]].filter(([,ids])=>ids?.length).map(([label,ids])=>`${label}: ${ids.map(id=>`#${esc(id)}`).join(', ')}`).join(' · ')}</div>` : `${esc(event.details?.from || '—')} → ${esc(event.details?.to || '—')}`}</div></div>`).join('') : `<p class="meta">No ${diagnostics ? 'coordination warnings' : 'lifecycle changes'} recorded.</p>`);
+        syncScrollList($(`#agent-${key}-items`), events.map(event => [String(event.id), `<div class="event"><time>${when(event.at)}</time><div>#${event.id} · ${event.truncated ? `<button type="button" class="small" data-record="history" data-record-id="${event.id}">Load ${diagnostics ? 'warning' : 'state change'}</button>` : diagnostics ? `${esc(event.details?.summary || 'Suspected coordination loop')}<div class="meta">${[['agents',event.details?.agents],['subscriptions',event.details?.subscriptions],['events',event.details?.events]].filter(([,ids])=>ids?.length).map(([label,ids])=>`${label}: ${ids.map(id=>`#${esc(id)}`).join(', ')}`).join(' · ')}</div>` : `${esc(event.details?.from || '—')} → ${esc(event.details?.to || '—')}`}</div></div>`]), `<p class="meta">No ${diagnostics ? 'coordination warnings' : 'lifecycle changes'} recorded.</p>`);
         $(`#${key}-older`).hidden=!next.has_more; $(`#agent-${key}-error`).hidden=true;
-      } catch(error) {if(current()) {setText($(`#agent-${key}-error`),`${diagnostics ? 'Coordination' : 'Lifecycle'} updates unavailable: ${error.message}. Retrying automatically.`);$(`#agent-${key}-error`).hidden=false;}}
-      finally {if(diagnosticsLoading===flight)diagnosticsLoading=null;if(lifecycleLoading===flight)lifecycleLoading=null;if(current())$(`#${key}-older`).disabled=false;}
+      } catch (error) {
+        if (current()) {
+          const hint = older ? 'Use the button below to retry.' : 'Retrying automatically.';
+          setText($(`#agent-${key}-error`), `${diagnostics ? 'Coordination' : 'Lifecycle'} updates unavailable: ${error.message}. ${hint}`);
+          $(`#agent-${key}-error`).hidden = false;
+        }
+      } finally {
+        if (diagnosticsLoading === flight) diagnosticsLoading = null;
+        if (lifecycleLoading === flight) lifecycleLoading = null;
+        finishPageRequest(flight, current);
+      }
     }
     $('#agent-lifecycle').addEventListener('toggle',()=>{if($('#agent-lifecycle').open&&selectedAgent!=null)loadAgentLifecycle(selectedAgent,agentRequest);});
     $('#agent-diagnostics').addEventListener('toggle',()=>{if($('#agent-diagnostics').open&&selectedAgent!=null)loadAgentDiagnostics(selectedAgent,agentRequest);});
@@ -235,37 +261,35 @@
     }
     function renderAgentSubscriptions() {
       if (!agentSubscriptions || agentSubscriptions.id !== selectedAgent) return;
-      setHTML($('#agent-subscription-items'), agentSubscriptions.items.length ? agentSubscriptions.items.map(item=>`<div class="event" data-subscription="${esc(item.id)}"><time>${esc(when(item.created_at))}</time><div><strong>${item.mode === 'once' ? 'Deferred wait' : 'Subscription'} #${esc(item.id)}</strong> · ${esc(item.state || 'details required')}<div>${item.truncated ? `<button type="button" class="small" data-record="subscriptions" data-record-id="${esc(item.id)}">Load full subscription</button>` : esc(subscriptionCondition(item))}</div>${item.deadline ? `<div class="meta">${item.state === 'active' ? 'Deadline' : 'Original deadline'}: ${esc(when(item.deadline))}</div>` : ''}${item.completion ? `<div>${esc(subscriptionCompletion(item))}${item.completed_at ? ` · ${esc(when(item.completed_at))}` : ''}</div>` : ''}${item.state === 'active' ? `<button type="button" class="small" data-cancel-subscription="${esc(item.id)}" aria-label="Cancel ${item.mode === 'once' ? 'deferred wait' : 'subscription'} #${esc(item.id)}"${cancelingSubscriptions.has(localKey(item.id)) ? ' disabled' : ''}>${cancelingSubscriptions.has(localKey(item.id)) ? 'Canceling…' : 'Cancel'}</button>` : ''}</div></div>`).join('') : '<p class="meta">No subscriptions or deferred waits.</p>');
+      syncScrollList($('#agent-subscription-items'), agentSubscriptions.items.map(item => [String(item.id), `<div class="event" data-subscription="${esc(item.id)}"><time>${esc(when(item.created_at))}</time><div><strong>${item.mode === 'once' ? 'Deferred wait' : 'Subscription'} #${esc(item.id)}</strong> · ${esc(item.state || 'details required')}<div>${item.truncated ? `<button type="button" class="small" data-record="subscriptions" data-record-id="${esc(item.id)}">Load full subscription</button>` : esc(subscriptionCondition(item))}</div>${item.deadline ? `<div class="meta">${item.state === 'active' ? 'Deadline' : 'Original deadline'}: ${esc(when(item.deadline))}</div>` : ''}${item.completion ? `<div>${esc(subscriptionCompletion(item))}${item.completed_at ? ` · ${esc(when(item.completed_at))}` : ''}</div>` : ''}${item.state === 'active' ? `<button type="button" class="small" data-cancel-subscription="${esc(item.id)}" aria-label="Cancel ${item.mode === 'once' ? 'deferred wait' : 'subscription'} #${esc(item.id)}"${cancelingSubscriptions.has(localKey(item.id)) ? ' disabled' : ''}>${cancelingSubscriptions.has(localKey(item.id)) ? 'Canceling…' : 'Cancel'}</button>` : ''}</div></div>`]), '<p class="meta">No subscriptions or deferred waits.</p>');
       $('#subscriptions-more').hidden=!agentSubscriptions.has_more;
     }
     async function loadAgentSubscriptions(id, request, more = false) {
       const project=state.selectedProject;
-      const current = () => id === selectedAgent && request === agentRequest && $('#agent-dialog').open && agentPanelOpen('subscriptions');
-      if (!current() || subscriptionsLoading?.request === request) return;
-      const flight = {id,request}; subscriptionsLoading=flight; $('#subscriptions-more').disabled=true;
+      const current = () => project === state.selectedProject && id === selectedAgent && request === agentRequest && $('#agent-dialog').open && agentPanelOpen('subscriptions');
+      const previous = agentSubscriptions?.id === id ? agentSubscriptions : null;
+      if (!current() || (more && !previous?.has_more)) return;
+      const flight = startPageRequest($('#subscriptions-more'), request, more);
+      if (!flight) return;
+      subscriptionsLoading = flight;
       try {
-        const previous = agentSubscriptions?.id === id ? agentSubscriptions : null;
-        for (let attempt=0;attempt<3;attempt++) {
-          try {
-            const direct=more && previous?.has_more && attempt===0;
-            let page=await api(query('/subscriptions',{agent:id,limit:30,max_bytes:pageBytes,...(direct ? {before:previous.next_before,through:previous.through,revision:previous.revision} : {since:!more ? previous?.revision : null})}),{project});
-            if (!current()) return;
-            if (page.unchanged) {$('#agent-subscriptions-error').hidden=true;return;}
-            let items=direct ? [...previous.items,...page.items] : [...page.items];
-            const target=direct ? items.length : Math.max(previous?.items.length || 0,more ? (previous?.items.length || 0)+30 : 0);
-            while(page.has_more && items.length<target) {
-              const before=page.next_before;
-              if (before==null) throw new Error('Missing subscription cursor');
-              page=await api(query('/subscriptions',{agent:id,limit:30,max_bytes:pageBytes,before,through:page.through,revision:page.revision}),{project});
-              if (!current()) return;
-              if(page.has_more && page.next_before===before)throw new Error('Subscription cursor did not advance');
-              items.push(...page.items);
-            }
-            agentSubscriptions={...page,id,items:[...new Map(items.map(item=>[item.id,item])).values()]};
-            renderAgentSubscriptions(); $('#agent-subscriptions-error').hidden=true; return;
-          } catch(error) {if(!current())return;if(error.status!==409 || attempt===2)throw error;}
+        const scope = projectPath(query('/subscriptions', {agent:id}), project);
+        const result = await readListWindow(scope, previous, more, current, {limit:30});
+        if (!current() || !result) return;
+        if (!result.unchanged) {
+          agentSubscriptions = {...result.next, id, items:result.items};
+          renderAgentSubscriptions();
         }
-      } catch(error) {if(current()){setText($('#agent-subscriptions-error'),`Subscriptions unavailable: ${error.message}. Retrying automatically.`);$('#agent-subscriptions-error').hidden=false;}}
-      finally {if(subscriptionsLoading===flight)subscriptionsLoading=null;if(current())$('#subscriptions-more').disabled=false;}
+        $('#agent-subscriptions-error').hidden = true;
+      } catch (error) {
+        if (current()) {
+          const hint = more ? 'Use the button below to retry.' : 'Retrying automatically.';
+          setText($('#agent-subscriptions-error'), `Subscriptions unavailable: ${error.message}. ${hint}`);
+          $('#agent-subscriptions-error').hidden = false;
+        }
+      } finally {
+        if (subscriptionsLoading === flight) subscriptionsLoading = null;
+        finishPageRequest(flight, current);
+      }
     }
     $('#agent-subscriptions').addEventListener('toggle',()=>{if($('#agent-subscriptions').open&&selectedAgent!=null)loadAgentSubscriptions(selectedAgent,agentRequest);});

@@ -14,6 +14,7 @@ require('./ui/messaging.cjs');
 require('./ui/navigation.cjs');
 require('./ui/permissions.cjs');
 require('./ui/projects.cjs');
+require('./ui/scroll.cjs');
 require('./ui/search.cjs');
 require('./ui/settings.cjs');
 require('./ui/storage-details.cjs');

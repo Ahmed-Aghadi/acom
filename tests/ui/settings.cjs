@@ -840,7 +840,8 @@ test('Keep paused converts only a limit pause and stays available during worker 
   await hold.click();
   assert.equal(data.requests.length,0);
   await hold.click();
-  await page.waitForFunction(()=>state.agents.find(a=>a.id===1)?.pause_reason==='user');
+  // The directory may update before the filtered agent cards have rendered.
+  await page.waitForFunction(()=>refreshPending===0 && state.agents.find(a=>a.id===1)?.pause_reason==='user');
   assert.equal(await hold.count(),0);
   assert.equal(await page.locator('[data-agent="1"] [data-action=resume]').isDisabled(),true);
   assert.match(dialogs[0],/Keep .*#1.*paused after usage recovers/);

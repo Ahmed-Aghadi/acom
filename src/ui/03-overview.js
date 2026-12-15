@@ -49,12 +49,15 @@
         storageView.select(project); state.configLoading = null;
         deferredContent.clear();deferredRemovals.clear();
         getSelection()?.removeAllRanges();
+        clearContent($('#activity'));
         resetBackups();selectedAgent=null;agentRequest++;
         if ($('#agent-dialog').open) $('#agent-dialog').close('cancel');
         if ($('#record-dialog').open) $('#record-dialog').close('cancel');
         if ($('#global-lock-dialog').open) $('#global-lock-dialog').close('cancel');
+        state.selectedProject = project;
+        messageSearch.reset();
+        resetThreadFilters();
       }
-      state.selectedProject = project;
     }
 
     let pinnedStat=null;

@@ -91,6 +91,13 @@
       state.threads = page.items;
       clearContent($('#thread-list'));
     }
+    function readListWindow(scope, page, more, current, {cursorPage = false, limit = pageSize, batch = null} = {}) {
+      return window.acomNavigation.readPages({
+        page, more, current, cursorPage, limit,
+        read:position => api(query(scope, {limit, max_bytes:pageBytes, ...position})),
+        progress:batch && ((size, total) => setText($('#agent-load-progress'), `Loading ${fmt(size)} of ${fmt(total)}…`))
+      });
+    }
     async function loadCollection(key, more = false, batch = null) {
       const scope = collectionPath(key);
       if (key === 'agentBrowser' && (!await agentQuery() || scope !== collectionPath(key))) return;
@@ -105,7 +112,15 @@
       const cursorPage=['threads','projects','configs'].includes(key) || (key === 'agentBrowser' && !!agentOrderQuery());
       if (!more && !page.revalidate && !page.error && !page.retrying && page.revision && sourceRevision!=null && sourceRevision === (['agents','agentBrowser'].includes(key)||cursorPage ? page.sourceRevision : page.revision)) return;
       const current = () => state.pages[key] === page && collectionPath(key) === scope && (!batch || batch === allAgentPages);
-      if (page.pending) { try { await page.pending; } catch (error) { if (current() && error.status !== 409) throw error; } return more && current() ? loadCollection(key, true, batch) : undefined; }
+      if (page.pending) {
+        const queued = more && !page.loadingMore;
+        if (queued) page.loadingMore = true;
+        try { await page.pending; }
+        catch (error) { if (current() && error.status !== 409) throw error; }
+        if (queued && current() && page.has_more) return loadCollection(key, true, batch);
+        return;
+      }
+      page.loadingMore = more;
       page.pending = (async () => {
         if (key === 'activity' && page.revision && !more) {
           let after = page.next_after || 0, through = null, revision = null, incoming = [], next;
@@ -137,45 +152,24 @@
           state.activity = items; return;
         }
         const limit = key === 'installationLocks' ? 5 : pageSize;
-        for (let attempt = 0; attempt < 3; attempt++) {
-          try {
-            const direct = more && page.has_more && attempt === 0;
-            let next = await api(query(scope, {limit, max_bytes:pageBytes,
-              ...(direct ? cursorPage ? {cursor:page.next_cursor,revision:page.revision} : {before:page.next_before, through:page.through, revision:page.revision} : {since:!more ? page.revision : null})}));
-            if (!current()) return;
-            if (next.unchanged) {
-              page.sourceRevision = sourceRevision;
-              return;
-            }
-            const first = next;
-            let items = direct ? [...page.items, ...next.items] : [...next.items];
-            const target = batch ? Infinity : direct ? items.length : Math.max(page.loaded, more ? page.loaded + limit : 0);
-            while (next.has_more && items.length < target) {
-              if (batch) setText($('#agent-load-progress'), `Loading ${fmt(items.length)} of ${fmt(next.total)}…`);
-              const before = cursorPage ? next.next_cursor : next.next_before;
-              if (before == null) throw new Error('Missing collection cursor');
-              next = await api(query(scope, {...(cursorPage ? {cursor:before} : {before,through:next.through}), revision:next.revision, limit, max_bytes:pageBytes}));
-              if (!current()) return;
-              if (next.has_more && (cursorPage ? next.next_cursor : next.next_before) === before) throw new Error('Collection cursor did not advance');
-              items.push(...next.items);
-            }
-            items = [...new Map(items.map(item => [item.id, item])).values()];
-            const changed = page.revision !== next.revision;
-            Object.assign(page, next, {items, loaded:items.length, sourceRevision});
-            if (key === 'threads' && !direct) rememberThreadList(scope, first);
-            if (key === 'activity') { page.next_after = Math.max(0, ...items.map(item => item.id)); page.next_before = items.at(-1)?.id; }
-            if (key === 'configs') {
-              const wanted = [state.editor?.config, state.project?.config];
-              for (const config of state.configs) if (wanted.includes(config.id) && !items.some(item => item.id === config.id)) {
-                const retained = {...config}; if (changed) delete retained.settings;
-                items = [...items, retained];
-              }
-            }
-            state[key] = items;
-            if (key === 'agents' || key === 'agentBrowser') items.forEach(rememberWaiting);
-            return;
-          } catch (error) { if (!current()) return; if (error.status !== 409 || attempt === 2) throw error; }
+        const result = await readListWindow(scope, page, more, current, {cursorPage, limit, batch});
+        if (!current() || !result) return;
+        if (result.unchanged) { page.sourceRevision = sourceRevision; return; }
+        const {first, next, direct} = result;
+        let {items} = result;
+        const changed = page.revision !== next.revision;
+        Object.assign(page, next, {items, loaded:items.length, sourceRevision});
+        if (key === 'threads' && !direct) rememberThreadList(scope, first);
+        if (key === 'activity') { page.next_after = Math.max(0, ...items.map(item => item.id)); page.next_before = items.at(-1)?.id; }
+        if (key === 'configs') {
+          const wanted = [state.editor?.config, state.project?.config];
+          for (const config of state.configs) if (wanted.includes(config.id) && !items.some(item => item.id === config.id)) {
+            const retained = {...config}; if (changed) delete retained.settings;
+            items = [...items, retained];
+          }
         }
+        state[key] = items;
+        if (key === 'agents' || key === 'agentBrowser') items.forEach(rememberWaiting);
       })();
       try { await page.pending; page.retrying = false; page.error = null; page.revalidate = false; }
       catch (error) {
@@ -187,12 +181,14 @@
         }
         else { page.error = error.message; throw error; }
       }
-      finally { page.pending = null; updatePaging(); if (key === 'threads' && current() && $('#page-threads').classList.contains('active')) renderThreads(); }
+      finally { page.pending = null; page.loadingMore = false; updatePaging(); if (key === 'threads' && current() && $('#page-threads').classList.contains('active')) renderThreads(); }
     }
     function updatePaging() {
       document.querySelectorAll('[data-more]').forEach(button => {
         const page = state.pages[button.dataset.more];
-        button.hidden = !page?.has_more || (button.dataset.more === 'agentBrowser' && (page.scope !== collectionPath('agentBrowser') || !currentAgentQuery()?.value)); button.disabled = !!page?.pending || !!page?.revalidate;
+        button.hidden = !page?.has_more || (button.dataset.more === 'agentBrowser' && (page.scope !== collectionPath('agentBrowser') || !currentAgentQuery()?.value));
+        const canQueue = ['activity','threads','agents'].includes(button.dataset.more);
+        button.disabled = !!page?.revalidate || (canQueue ? !!page?.loadingMore : !!page?.pending);
       });
       const more = $('[data-more="agentBrowser"]'), all = $('#load-all-agents');
       all.hidden = !allAgentPages && more.hidden;
@@ -214,7 +210,7 @@
 
     function toast(message, error = false) {
       const el = $('#toast');
-      ([...document.querySelectorAll('dialog[open]')].at(-1) || document.body).append(el);
+      (activeDialog() || document.body).append(el);
       el.textContent = message;
       el.className = `toast show${error ? ' error' : ''}`;
       clearTimeout(toast.timer);

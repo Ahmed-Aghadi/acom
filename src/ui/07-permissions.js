@@ -727,13 +727,3 @@
       launchPermissionControls();
     }
     bindPermissionGroups($('#launch-permission-rules'),()=>launchPermissions,renderLaunchPermissions,launchPermissionControls);
-    function preserveTimeline(box, list, update, follow = false) {
-      const top = box.scrollTop;
-      const edge = box.getBoundingClientRect().top;
-      const anchor = follow ? null : [...list.children].find(node=>node.getBoundingClientRect().bottom>edge);
-      const position = anchor?.getBoundingClientRect().top;
-      update();
-      if (follow) box.scrollTop=box.scrollHeight;
-      else if (anchor?.isConnected) box.scrollTop=top+anchor.getBoundingClientRect().top-position;
-      box._timelineTop=box.scrollTop;
-    }

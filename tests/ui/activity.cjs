@@ -321,13 +321,15 @@ test('Details subscriptions replace changed records and isolate identical local 
 }));
 
 test('Details reopening ignores subscription responses from the previous opening',async()=>fixture(async(page,data)=>{
-  seedDetailPanels(data);await manualPolling(page);await reloadPage(page);await openAgentPanel(page,'subscriptions');
+  seedDetailPanels(data);data.pageLimit=2;
+  await manualPolling(page);await reloadPage(page);await openAgentPanel(page,'subscriptions');
   let release,entered;
   const gate=new Promise(resolve=>release=resolve),started=new Promise(resolve=>entered=resolve);
   const matcher=url=>url.pathname.endsWith('/subscriptions');
   const handler=async route=>{const response=await route.fetch();entered();await gate;await route.fulfill({response}).catch(()=>{});};
   await page.route(matcher,handler,{times:1});
   try {
+    assert.ok(await page.locator('#subscriptions-more').isVisible());
     await page.evaluate(()=>{window.staleSubscriptions=loadAgentSubscriptions(selectedAgent,agentRequest,true);});await started;
     await page.locator('#agent-dialog .dialog-close').click();
     data.subscriptions=[{id:4,agent:1,mode:'persistent',state:'active',created_at:104,watch:{agents:[8],states:['done']}}];

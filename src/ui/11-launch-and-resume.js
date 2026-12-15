@@ -243,10 +243,6 @@
       if (compactNavigation.matches) applySidebar(true);
       clearEntryHash(); state.editor = null;
       filterContextRevision++; setSelectedProject(event.target.value);
-      messageSearch.reset();
-      state.threadListFilter={};state.threadFilterError=null;threadMemberPage=null;
-      for(const selector of ['#thread-search','#thread-search-id','#thread-member-filter','#thread-filter-member-search'])$(selector).value='';
-      $('#thread-member-match').value='all';renderThreadMemberPicker();
       state.projectActions = null;
       state.overviewRevision = null; state.settingsRevision = null;
       state.project = state.projects.find(p => p.id === state.selectedProject);

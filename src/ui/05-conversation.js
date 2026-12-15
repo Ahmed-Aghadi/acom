@@ -82,7 +82,7 @@
         view=box._history={rows:new Map(latest.map(e=>[e.id,e])),more:!!t.events_more,project:t.project,thread:t.id};
         const older=()=>loadThreadEvents(box,true);
         $('#thread-events-older').addEventListener('click',older);
-        bindOlderScroll(box,$('#thread-events-older'),()=>list.firstElementChild?.dataset.viewKey,older);
+        bindPageScroll(box, $('#thread-events-older'), () => list.firstElementChild?.dataset.viewKey, { fromTop: true });
         const onOpen=()=>{
           if (!threadHistoryOpen(box)||state.thread?.id!==view.thread||state.thread.project!==view.project)return;
           showThreadEvents(state.thread);
@@ -117,19 +117,22 @@
     }
     async function loadThreadEvents(box,older) {
       const view=box._history,button=$('#thread-events-older',box),errorNode=$('#thread-events-error',box);
-      if(!threadHistoryOpen(box)||view.loading || !view.rows.size || (older&&!view.more))return;
-      view.loading=true;button.disabled=true;
+      const current = () => threadHistoryOpen(box) && view.project === state.selectedProject && view.thread === state.selectedThread;
+      if (!current() || !view.rows.size || (older && !view.more)) return;
+      const flight = startPageRequest(button, view, older);
+      if (!flight) return;
+      view.loading = true;
       if(older)setText(button,'Loading older changes…');
       try {
         const rows=$('#thread-event-rows',box);
         const cursor=Number((older?rows.firstElementChild:rows.lastElementChild).dataset.viewKey);
         const page=await api(query(`/threads/${view.thread}/events`,{[older?'before':'after']:cursor,limit:50,max_bytes:pageBytes}),{project:view.project});
-        if (!threadHistoryOpen(box)||view.project!==state.selectedProject||view.thread!==state.selectedThread)return;
+        if (!current()) return;
         if (page.has_more && !page.items.some(e=>older?e.id<cursor:e.id>cursor))throw new Error('History cursor did not advance.');
         page.items.forEach(e=>view.rows.set(e.id,e));if(older)view.more=page.has_more;
         renderThreadEvents(box,false,older);errorNode.hidden=true;
       }catch(error){if(threadHistoryOpen(box)){setText(errorNode,error.message);errorNode.hidden=false;}}
-      finally{view.loading=false;button.disabled=false;setText(button,'Load older changes');}
+      finally { view.loading=false; setText(button,'Load older changes'); finishPageRequest(flight, current); }
     }
 
     function threadEventHtml(event) {
@@ -147,6 +150,14 @@
       if(ids.length>64)throw new Error('Select at most 64 IDs.');
       return ids.sort((a,b)=>a-b).join(',');
     }
+    function resetThreadFilters() {
+      clearTimeout(threadSearchTimer); clearTimeout(memberSearchTimer);
+      state.threadListFilter = {}; state.threadFilterError = null; threadMemberPage = null;
+      for (const selector of ['#thread-search','#thread-search-id','#thread-member-filter','#thread-filter-member-search']) $(selector).value = '';
+      $('#thread-member-match').value = 'all';
+      if (state.selectedProject && $('#thread-search-filters').open) void loadThreadMemberPicker();
+      else clearContent($('#thread-filter-members-picker'));
+    }
     async function applyThreadFilters() {
       try {
         if(!$('#thread-search-id').checkValidity())throw new Error('Enter a positive whole thread ID.');
@@ -161,21 +172,34 @@
     function renderThreadMemberPicker() {
       let selected;try{selected=new Set((idList($('#thread-member-filter').value)||'').split(',').filter(Boolean).map(Number));}catch(_){selected=new Set();}
       const agents=threadMemberPage?.project===state.selectedProject?threadMemberPage.items:[];
-      setHTML($('#thread-filter-members-picker'),[{id:0,name:'You'},...agents].map(agent=>`<label><input type="checkbox" data-thread-member="${agent.id}"${selected.has(agent.id)?' checked':''}>${esc(agent.name)} · #${agent.id}</label>`).join(''));
-      $('#thread-filter-members-more').hidden=!threadMemberPage?.has_more;
+      const list = $('#thread-filter-members-picker');
+      syncScrollList(list, [{id:0,name:'You'},...agents].map(agent => [String(agent.id), `<label><input type="checkbox" data-thread-member="${agent.id}">${esc(agent.name)} · #${agent.id}</label>`]));
+      list.querySelectorAll('[data-thread-member]').forEach(input => input.checked = selected.has(Number(input.dataset.threadMember)));
+      $('#thread-filter-members-more').hidden = !threadMemberPage?.has_more;
     }
-    async function loadThreadMemberPicker(more=false) {
-      const project=state.selectedProject,search=$('#thread-filter-member-search').value;
-      if(!project)return;
-      const page=more&&threadMemberPage?.project===project&&threadMemberPage.search===search?threadMemberPage:{project,search,items:[]};
-      threadMemberPage=page;if(page.pending)return;
-      page.pending=true;
-      try{
-        const result=await api(query('/agents',{search:search?`"${search.replaceAll('\\','\\\\').replaceAll('"','\\"')}"`:null,limit:pageSize,max_bytes:pageBytes,...(more?{before:page.next_before,through:page.through,revision:page.revision}:{})}),{project});
-        if(threadMemberPage!==page||project!==state.selectedProject||search!==$('#thread-filter-member-search').value)return;
-        Object.assign(page,result,{items:more?[...page.items,...result.items]:result.items});renderThreadMemberPicker();
-      }catch(error){if(threadMemberPage===page){if(error.status===409){threadMemberPage=null;void loadThreadMemberPicker();}else toast(error.message,true);}}
-      finally{page.pending=false;}
+    async function loadThreadMemberPicker(more = false) {
+      const project = state.selectedProject, search = $('#thread-filter-member-search').value;
+      const same = threadMemberPage?.project === project && threadMemberPage.search === search;
+      if (!project || (more && (!same || !threadMemberPage.has_more)) || (same && threadMemberPage.pending)) return;
+      const page = threadMemberPage = same ? threadMemberPage : {project, search, items:[]};
+      const current = () => threadMemberPage === page && project === state.selectedProject && search === $('#thread-filter-member-search').value;
+      if (!same) {
+        clearContent($('#thread-filter-members-picker'));
+        renderThreadMemberPicker();
+      }
+      page.pending = $('#thread-filter-members-more').disabled = true;
+      try {
+        const scope = projectPath(query('/agents', {search:search?`"${search.replaceAll('\\','\\\\').replaceAll('"','\\"')}"`:null}), project);
+        const result = await readListWindow(scope, page, more, current);
+        if (!current() || !result || result.unchanged) return;
+        Object.assign(page, result.next, {items:result.items});
+        renderThreadMemberPicker();
+      } catch (error) {
+        if (current()) toast(error.message, true);
+      } finally {
+        page.pending = false;
+        if (threadMemberPage === page) $('#thread-filter-members-more').disabled = false;
+      }
     }
     function referenceLink(thread,message,project=state.selectedProject) {
       const url=new URL('/',location.href);url.searchParams.set('project',project);url.searchParams.set('thread',thread);
@@ -199,22 +223,36 @@
       renderThreads();
     }
     async function loadAgentThreads(more=false) {
-      const id=selectedAgent,request=agentRequest,project=state.selectedProject;
-      if(id==null||!$('#agent-threads').open)return;
-      const same=agentThreads?.id===id&&agentThreads.project===project;
-      if(same&&agentThreads.pending)return;
-      if(!more&&same&&agentThreads.source===state.revisions?.threads)return;
-      const page=more&&same?agentThreads:{id,project,items:[]};agentThreads=page;page.pending=true;
-      const sourceRevision=state.revisions?.threads;
-      try{
-        const result=await api(query('/threads',{members:id,sort:'latest_message',...(more?{cursor:page.next_cursor,revision:page.revision}:{}),limit:pageSize,max_bytes:pageBytes}),{project});
-        if(agentThreads!==page||id!==selectedAgent||request!==agentRequest||project!==state.selectedProject)return;
-        Object.assign(page,result,{items:more?[...page.items,...result.items]:result.items,source:sourceRevision});
-        setText($('#agent-threads-count'),`(${fmt(result.total)})`);
-        setHTML($('#agent-threads-items'),page.items.map(thread=>`<button type="button" class="small" data-agent-thread="${thread.id}">Thread #${thread.id} · ${esc(thread.title||'Title unavailable')}</button>`).join('')||'<p class="meta">Not currently a member of any threads.</p>');
-        $('#agent-threads-more').hidden=!result.has_more;$('#agent-threads-error').hidden=true;
-      }catch(error){if(agentThreads===page){if(error.status===409){agentThreads=null;void loadAgentThreads();}else{setText($('#agent-threads-error'),error.message);$('#agent-threads-error').hidden=false;}}}
-      finally{page.pending=false;}
+      const id = selectedAgent, request = agentRequest, project = state.selectedProject;
+      const current = () => id != null && project === state.selectedProject && id === selectedAgent && request === agentRequest && $('#agent-dialog').open && agentPanelOpen('threads');
+      const previous = agentThreads?.id === id && agentThreads.project === project ? agentThreads : null;
+      const source = state.revisions?.threads;
+      if (!current() || (more && !previous?.has_more) || (!more && source != null && previous?.source === source)) return;
+      const flight = startPageRequest($('#agent-threads-more'), request, more);
+      if (!flight) return;
+      const page = agentThreads = previous || {id, project, items:[]};
+      page.pending = true;
+      try {
+        const scope = projectPath(query('/threads', {members:id, sort:'latest_message'}), project);
+        const result = await readListWindow(scope, page, more, current, {cursorPage:true});
+        if (!current() || !result) return;
+        if (!result.unchanged) {
+          Object.assign(page, result.next, {items:result.items});
+          setText($('#agent-threads-count'), `(${fmt(page.total)})`);
+          syncScrollList($('#agent-threads-items'), page.items.map(thread => [String(thread.id), `<button type="button" class="small" data-agent-thread="${thread.id}">Thread #${thread.id} · ${esc(thread.title||'Title unavailable')}</button>`]), '<p class="meta">Not currently a member of any threads.</p>');
+          $('#agent-threads-more').hidden = !page.has_more;
+        }
+        page.source = source;
+        $('#agent-threads-error').hidden = true;
+      } catch (error) {
+        if (current()) {
+          setText($('#agent-threads-error'), error.message);
+          $('#agent-threads-error').hidden = false;
+        }
+      } finally {
+        page.pending = false;
+        finishPageRequest(flight, current);
+      }
     }
     const messageMarkdown = (() => {
       try {
@@ -382,7 +420,7 @@
         else if (message.serverId) byId.set(message.serverId, {...message,id:message.serverId,delivery:null,localId:message.id});
       }
       const visible = !!messages.getClientRects().length;
-      const atBottom = visible ? messages.scrollHeight - messages.scrollTop - messages.clientHeight < 36 : messages._followLatest;
+      const atBottom = visible ? followsLatest(messages, thread) : messages._followLatest;
       const anchor = visible && !atBottom ? readingAnchor(messages,messages.getBoundingClientRect().top) : null;
       const top = anchor?.getBoundingClientRect().top;
       $('#thread-older').hidden = thread.oldestReached || thread.total <= thread.messages.length;
@@ -532,21 +570,17 @@
           renderDraftStatus(draft);void loadServerDraft(draft,true);
           const messages = $('#messages');
           messages.scrollTop = messages.scrollHeight;
-          messages._followLatest = true;
+          messages._followLatest = !t.messageWindow;
           messages.addEventListener('scroll', () => {
             if (!messages.getClientRects().length) return;
             const top = Math.max(0, messages.scrollTop);
-            const bottomGap = messages.scrollHeight - messages.clientHeight - top;
-            // Removing the unread button or “Sending…” can lower scrollTop
-            // while the reader is still at the bottom, within rounding error.
-            const movingUp = top < messages._lastScrollTop && bottomGap > 1;
+            const previous = messages._lastScrollTop;
             messages._lastScrollTop = top;
-            messages._followLatest = bottomGap < 36;
-            if (top > Math.min(320, messages.clientHeight / 2)) {
-              delete messages._olderAttempt;
-            } else if (movingUp && !document.hidden && !document.querySelector('dialog[open]') &&
-                       messages._olderAttempt !== state.thread?.messages[0]?.id) {
-              void olderMessages();
+            messages._followLatest = followsLatest(messages);
+            const thread = state.thread;
+            pageNearEdge(messages, $('#thread-older'), thread?.messages[0]?.id, top, previous, true);
+            if (thread?.messageWindow && thread.windowNewer) {
+              pageNearEdge(messages, $('#thread-newer'), thread.messages.at(-1)?.id, top, previous);
             }
             markThreadRead();
           });
@@ -640,7 +674,7 @@
       const before = t?.messages[0]?.id;
       if (!before || !messages || !button || button.hidden || button.getAttribute('aria-busy') === 'true') return;
       const current = () => state.thread?.id === t.id && state.selectedThread === t.id && state.selectedProject === t.project && messages === $('#messages');
-      messages._olderAttempt = before;
+      messages._olderCursor = before;
       button.setAttribute('aria-busy', 'true');
       setText(button, 'Loading history…');
       try {
@@ -681,12 +715,15 @@
 
     async function newerMessages() {
       const t=state.thread,messages=$('#messages'),button=$('#thread-newer');
-      if(!t?.messageWindow||!messages||button.disabled)return;
+      if(!t?.messageWindow||!t.windowNewer||!messages||button.disabled)return;
       const current=()=>state.thread?.id===t.id&&state.thread.messageWindow&&messages===$('#messages')&&t.project===state.selectedProject;
+      const after = t.messages.at(-1)?.id || 0;
+      messages._nextCursor = after;
       button.disabled=true;
       try{
-        const page=await api(query(`/threads/${t.id}/messages`,{after:t.messages.at(-1)?.id||0,through:t.windowThrough,limit:pageSize,max_bytes:pageBytes}),{project:t.project});
+        const page=await api(query(`/threads/${t.id}/messages`,{after,through:t.windowThrough,limit:pageSize,max_bytes:pageBytes}),{project:t.project});
         if(!current())return;
+        if (page.has_more && !page.items.some(message => message.id > after)) throw new Error('Newer message cursor did not advance');
         const incoming=[];
         for(const item of page.items){incoming.push(item.truncated?await record(projectPath(`/messages/${item.id}?agent=0`,t.project),item,current):item);if(!current())return;}
         const latest=state.thread;

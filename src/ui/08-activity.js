@@ -1,15 +1,3 @@
-    function bindOlderScroll(box, button, cursor, load) {
-      box.addEventListener('scroll',()=>{
-        const top=Math.max(0,box.scrollTop), previous=box._timelineTop;
-        box._timelineTop=top;
-        if (top>Math.min(240,box.clientHeight/2)) { delete box._olderCursor; return; }
-        const key=cursor();
-        if (top<previous && !document.hidden && (!document.querySelector('dialog[open]')||box.closest('dialog[open]')) && box.getClientRects().length && !button.hidden && !button.disabled && key!=null && box._olderCursor!==key) {
-          box._olderCursor=key;
-          void load();
-        }
-      });
-    }
     function resetAgentLog() {
       agentLog=null;
       clearContent($('#log-rows')); clearContent($('#log-error')); $('#log-error').hidden=true;
@@ -136,7 +124,7 @@
     }
     const olderActivity=()=>loadAgentLog(selectedAgent,agentRequest,true);
     $('#log-older').addEventListener('click',olderActivity);
-    bindOlderScroll($('#agent-log'),$('#log-older'),()=>agentLog?.before,olderActivity);
+    bindPageScroll($('#agent-log'), $('#log-older'), () => agentLog?.before, { fromTop: true });
     $('#log-rows').addEventListener('click',async event=>{
       const button=event.target.closest('button'),node=button?.closest('[data-activity-id]');
       if (!node||!agentLog) return;
@@ -244,7 +232,7 @@
     $('#agent-dialog').addEventListener('keydown',event=>{if(event.key==='Enter'&&event.target.matches('input:not([type=checkbox])'))event.preventDefault();});
     document.addEventListener('close', event => {
       const feedback = $('#toast');
-      if (event.target.contains(feedback)) ([...document.querySelectorAll('dialog[open]')].at(-1) || document.body).append(feedback);
+      if (event.target.contains(feedback)) (activeDialog() || document.body).append(feedback);
       markThreadRead();
     }, true);
     document.addEventListener('visibilitychange', markThreadRead);

@@ -28,11 +28,6 @@
       const region = document.getElementById(id);
       region.tabIndex = 0; region.setAttribute('role', 'region'); region.setAttribute('aria-label', label);
     }
-    function openDialog(dialog) {
-      dialog._session = (dialog._session || 0) + 1;
-      dialog.showModal();
-      dialog.scrollTop = 0;
-    }
     function dialogSubmission(form, extra=()=>null) {
       const dialog = form.closest('dialog'), session = dialog._session;
       const snapshot=()=>JSON.stringify([[...new FormData(form)],extra()]);
@@ -236,6 +231,8 @@
         try {
           await loadCollection(more.dataset.more, true);
           if (more.dataset.more === 'installationLocks') { renderSharedLocks(); return; }
+          if (more.dataset.more === 'threads') return;
+          if (more.dataset.more === 'activity') { renderActivity(); return; }
           render();
           if (more.dataset.more === 'projects' && $('#launch-dialog').open) {
             const select = $('#launch-project-select'), selected = select.value;

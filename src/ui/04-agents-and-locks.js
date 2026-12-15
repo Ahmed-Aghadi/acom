@@ -523,6 +523,12 @@
         return;
       }
       if (renderedActivity === state.activity) return;
+      // Loading older rows can append below a selection. Live entries above it
+      // wait for the selection to clear, then paint only the latest snapshot.
+      if (renderedActivity?.[0]?.id !== state.activity[0]?.id && hasSelectedText($('#activity'))) {
+        deferredContent.set($('#activity'), {render:renderActivity});
+        return;
+      }
       renderedActivity = state.activity;
       const entries = state.activity.map(event => {
         const date = new Date(event.at * 1000);
@@ -532,7 +538,7 @@
         const description = event.truncated
           ? `<button type="button" class="small" data-record="activity" data-record-id="${event.id}">Load activity #${event.id}</button> · Details exceed the preview budget.`
           : `<span class="actor">${esc(event.actor)}</span> ${esc(event.what)}`;
-        return `<div class="event">${time}<div>${description}</div></div>`;
+        return [String(event.id), `<div class="event">${time}<div>${description}</div></div>`];
       });
-      setHTML($('#activity'), entries.join('') || emptyState('overview', 'No activity yet', 'Agent launches, messages and coordination events will appear here.'));
+      syncScrollList($('#activity'), entries, emptyState('overview', 'No activity yet', 'Agent launches, messages and coordination events will appear here.'));
     }

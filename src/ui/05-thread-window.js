@@ -95,12 +95,17 @@
       while (low < rows.length && !rows[low].matches('[data-message],[data-pending-message]')) low++;
       return rows[low];
     }
+    // The bottom of a history page is a continuation point, even when a
+    // fast scroll reaches it before the next page has finished loading.
+    function followsLatest(messages, thread = state.thread) {
+      return !thread?.messageWindow && messages.scrollHeight - messages.scrollTop - messages.clientHeight < 36;
+    }
     function rememberThreadScroll() {
       const messages = $('#messages');
       if (!messages?.getClientRects().length) return;
       const bounds = messages.getBoundingClientRect();
       const anchor = readingAnchor(messages,bounds.top);
-      messages._followLatest = messages.scrollHeight - messages.scrollTop - messages.clientHeight < 36;
+      messages._followLatest = followsLatest(messages);
       messages._hiddenScroll = {top:messages.scrollTop, id:anchor?.dataset.message, offset:anchor ? anchor.getBoundingClientRect().top - bounds.top : 0};
     }
     function restoreThreadScroll() {

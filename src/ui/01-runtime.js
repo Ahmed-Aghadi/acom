@@ -356,6 +356,10 @@
       // after its children are gone. It must not defer the new subject.
       if (hasSelectedText(node)) getSelection().removeAllRanges();
       deferredContent.delete(node);delete node._renderedHTML;node.replaceChildren();
+      if (node._timelineTop != null) {
+        delete node._olderCursor; delete node._nextCursor;
+        node._timelineTop = node.scrollTop = 0;
+      }
     }
     const viewKey = node => node.nodeType === Node.ELEMENT_NODE ? node.dataset.part || (node.dataset.action && `action:${node.dataset.action}:${node.dataset.id}`) : null;
     function patchView(node, next) {
@@ -417,12 +421,43 @@
         } else {deferredRemovals.delete(node);node.remove();}
       }
     }
-    function keepThreadListReading(update) {
-      const root=$('#thread-list'), scroll=root.closest('.thread-list'), bounds=scroll.getBoundingClientRect();
-      const anchor=scroll.scrollTop>0 ? [...root.children].find(node=>node.getBoundingClientRect().bottom>bounds.top) : null;
-      const top=anchor?.getBoundingClientRect().top;
+    // An explicit page request during a refresh runs once with the refreshed
+    // cursor. Repeated clicks or scrolls while that page is loading coalesce.
+    function startPageRequest(button, request, more) {
+      const pending = button._pageRequest;
+      if (pending && pending.request === request) {
+        if (more && !pending.more) { pending.queued = true; button.disabled = true; }
+        return null;
+      }
+      button.disabled = more;
+      return button._pageRequest = {button, request, more};
+    }
+    function finishPageRequest(flight, current) {
+      const {button} = flight;
+      if (button._pageRequest !== flight) return;
+      delete button._pageRequest;
+      button.disabled = false;
+      if (flight.queued && current() && !button.hidden) button.click();
+    }
+    const {openDialog, activeDialog, bindPageScroll, pageNearEdge} = window.acomNavigation;
+    function preserveTimeline(box, list, update, follow = false) {
+      const edge = box.getBoundingClientRect().top;
+      const anchor = follow ? null : [...list.children].find(node => node.getBoundingClientRect().bottom > edge);
+      const position = anchor?.getBoundingClientRect().top;
       update();
-      if (anchor?.isConnected) scroll.scrollTop+=anchor.getBoundingClientRect().top-top;
+      if (follow) box.scrollTop = box.scrollHeight;
+      else if (anchor?.isConnected) box.scrollTop += anchor.getBoundingClientRect().top - position;
+      box._timelineTop = box.scrollTop;
+    }
+    function syncScrollList(root, entries, empty) {
+      const update = () => entries.length ? syncViews(root, entries) : setHTML(root, empty);
+      if (root.scrollTop > 0) preserveTimeline(root, root, update);
+      else update();
+    }
+    function keepThreadListReading(update) {
+      const root = $('#thread-list'), scroll = root.closest('.thread-list');
+      if (scroll.scrollTop > 0) preserveTimeline(scroll, root, update);
+      else update();
     }
     function keepReading(root, update) {
       const visible = root.getClientRects().length && !document.querySelector('dialog[open]');
@@ -434,8 +469,11 @@
     document.addEventListener('selectionchange', () => {
       if (!deferredContent.size&&!deferredRemovals.size) return;
       keepReading($('#agents'),()=>keepThreadListReading(()=>{
-        for (const [node, {value, html}] of deferredContent) {
+        for (const [node, {value, html, render}] of deferredContent) {
           if (!node.isConnected) deferredContent.delete(node);
+          else if (render) {
+            if (!hasSelectedText(node)) { deferredContent.delete(node); render(); }
+          }
           else setContent(node, value, html);
         }
         for (const [key,pair] of deferredRemovals) {

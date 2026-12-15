@@ -359,7 +359,7 @@ test('thread identifiers are visible and copyable for references in another conv
   await page.locator('[data-thread="2"]').click();
   await page.locator('#message-form textarea').fill('See thread #1');
   await page.locator('#message-form button').click();
-  await page.locator('.message-text').waitFor();
+  await page.locator('[data-message] .message-text').waitFor();
   assert.equal(data.threads[1].messages[0].text, 'See thread #1');
 }));
 
@@ -545,8 +545,12 @@ test('thread ordering is server-paged, stable across ties and never limited to t
   await manualPolling(page);await reloadPage(page);await page.locator('[data-page=threads]').click();
   assert.equal(await page.locator('#thread-sort').inputValue(),'latest_message');
   assert.deepEqual(await page.evaluate(()=>state.threads.map(thread=>thread.id)),[5,3]);
-  await page.locator('[data-more=threads]').click();await page.waitForFunction(()=>state.threads.length===4);
-  await page.locator('[data-more=threads]').click();await page.waitForFunction(()=>state.threads.length===5);
+  // Activate without scrolling, which can itself load the next page.
+  for (const count of [4,5]) {
+    await page.locator('[data-more=threads]').evaluate(button => button.focus({preventScroll:true}));
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(count => state.threads.length === count, count);
+  }
   assert.deepEqual(await page.evaluate(()=>state.threads.map(thread=>thread.id)),[5,3,2,1,4]);
   assert.equal(new Set(await page.evaluate(()=>state.threads.map(thread=>thread.id))).size,5);
   assert.ok(data.getRequests.filter(url=>url.startsWith('/threads?')).some(url=>new URL(url,'http://test').searchParams.has('cursor')));
