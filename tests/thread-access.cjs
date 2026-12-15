@@ -1301,6 +1301,57 @@ test('scheduled initial guidance is reauthorized when the launcher has gone idle
 const selfGrant = kind => ({action:'self-'+kind,scope:'self',states:['working']});
 const delegation = (grant,depth=1) => ({action:'delegate',grant,depth});
 
+test('live grants prompt matching new agents to check permissions once', async () => isolated(async ({ api, cli, db, denied, root, home }) => {
+  fs.writeFileSync(path.join(root, 'bin', 'codex'), `#!/bin/sh
+[ "$1" = app-server ] && exit 0
+/bin/cat > "$ACOM_HOME/prompt-$ACOM_ID"
+echo '{"type":"turn.completed"}'
+`, { mode: 0o700 });
+  const live = async (recipients, grant) => {
+    const change = { operation: 'live', rule: { recipients, grants: [grant] } };
+    const { version } = await api('POST', '/permission-rules/preview', { change });
+    await api('POST', '/permission-rules', { change, version });
+  };
+  const task = { task: 'Review', harness: 'codex' };
+  const launch = async (extra, expected) => {
+    const { id } = await api('POST', '/agents', { ...task, ...extra });
+    const deadline = Date.now() + 10000;
+    while ((await api('GET', '/agents/' + id)).state === 'working') {
+      assert.ok(Date.now() < deadline, 'fixture did not finish');
+      await new Promise(resolve => setTimeout(resolve, 30));
+    }
+    const prompt = fs.readFileSync(path.join(home, 'prompt-' + id), 'utf8');
+    assert.ok(prompt.includes('{"wake":{"tags":["review"]}}'));
+    const notices = db(c => c.prepare("SELECT text,shown FROM notices WHERE agent_id=? AND text LIKE '%acom permissions%'").all(id));
+    assert.equal(notices.length, expected);
+    for (const notice of notices) {
+      assert.equal(notice.shown, 1);
+      assert.ok(prompt.includes(notice.text));
+    }
+    return id;
+  };
+  await live({ type: 'group', name: 'Review' }, selfGrant('guidance'));
+  const noticeCount = () => db(c => c.prepare('SELECT count(*) AS n FROM notices').get().n);
+  const before = noticeCount();
+  await denied('POST', '/agents', { ...task, group: 'Review', preferences: { guidance: { text: '' } } });
+  await api('POST', '/agents', { ...task, group: 'Review', not_before: Math.floor(Date.now() / 1000) + 3600 });
+  assert.equal(noticeCount(), before, 'rejected and previewed launches must not leave notices');
+  await launch({ group: 'Other' }, 0);
+  db(c => c.exec("UPDATE agents SET state='working' WHERE id=1"));
+  const id = await launch({ agent: 1, group: 'Review' }, 1);
+  const result = cli(['--json', 'permissions'], id);
+  assert.equal(result.status, 0, result.stderr);
+  const { grants, effective } = JSON.parse(result.stdout);
+  assert.deepEqual(grants, []);
+  assert.deepEqual(effective, [selfGrant('guidance')]);
+  await live({ type: 'all' }, selfGrant('wake'));
+  await launch({ group: 'Review', grants: [] }, 1);
+  await launch({ grants: [selfGrant('guidance')] }, 1);
+  const { version } = await api('GET', '/agents/1/permissions');
+  await api('PUT', '/agents/1/permissions', { version, grants: [delegation(selfGrant('guidance'))] });
+  await launch({ agent: 1, grants: [selfGrant('guidance')] }, 1);
+}));
+
 test('self preference grants are independent, versioned, field-limited and subordinate to the owner',async()=>isolated(async({api,db,denied,cli,project,stop,start})=>{
   db(c=>c.exec("UPDATE agents SET state='working' WHERE id=1"));
   const path='/agents/1/preferences', permissions='/agents/1/permissions';

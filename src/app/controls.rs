@@ -318,9 +318,10 @@ fn parse_grants(stored: Option<String>) -> R<Vec<PermissionGrant>> {
 }
 
 pub(super) fn initial_grants(st: &St, id: i64, rules: Vec<PermissionGrant>) -> R<()> {
-    let project = st.agent(id)?.project;
-    let rules = normalize_rules(&st.db, id, project, rules)?;
+    let agent = st.agent(id)?;
+    let project = agent.project;
     if !rules.is_empty() {
+        let rules = normalize_rules(&st.db, id, project, rules)?;
         st.db.execute(
             "INSERT INTO control_grants(agent,grants) VALUES(?1,?2)",
             params![id, json!(rules).to_string()],
@@ -338,6 +339,15 @@ pub(super) fn initial_grants(st: &St, id: i64, rules: Vec<PermissionGrant>) -> R
             id,
             "The user granted delegated controls at launch; read acom permissions.",
         )?;
+    } else {
+        for (_, rule) in bulk::live_rules(&st.db, project)? {
+            if rule.matches(st, &agent)? && !bulk::for_recipient(&rule.grants, id).is_empty() {
+                return st.notice(
+                    id,
+                    "You have permissions through a live rule. Read acom permissions.",
+                );
+            }
+        }
     }
     Ok(())
 }

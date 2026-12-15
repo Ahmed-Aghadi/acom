@@ -118,6 +118,8 @@ Every launched agent has subagents turned off (Claude Code: no `Agent`, `Workflo
 
 An ordinary launch accepts optional `grants` (`--grants-file`). The owner can assign direct grants. An agent can issue a nonempty list covered by its current [delegation authority](#delegated-controls), using its own launcher identity. Replacement requests inherit authority and reject explicit grants. Identity, initial grants, preferences, events and notices commit together before worker preparation. Validation failures leave none behind. Startup failure keeps the visible crashed identity and grants.
 
+An ordinary launch with direct, issued or applicable live grants produces one notice to read `acom permissions`, even when several sources apply. For scheduled launches the live rules at assignment determine the notice. Live grants remain tied to their rules.
+
 ## Configuration, continuations and replacement
 
 `acom configure [ID] --model <ID> --effort <level>` accepts either setting or both, applies next turn within the same provider/session, and never interrupts current tools or schedules a turn by itself. Agents may only configure themselves while working, with independent model/effort permissions (off by default), supported choices and allowed lists. The user can configure any non-replaced agent. Current-turn checks use its actual running model/effort, not a queued choice. `acom models` and `--catalog` provide selection guidance and supported catalog choices; account/client support is not guaranteed.

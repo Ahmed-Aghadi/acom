@@ -62,12 +62,11 @@ impl LaunchOptions {
             launch_guidance,
             preferences,
         } = self;
-        if let Some(grants) = grants {
-            if by == 0 {
-                controls::initial_grants(st, id, grants)?;
-            } else {
+        match grants {
+            Some(grants) if by != 0 => {
                 controls::delegation::issue(st, by, id, grants, true, &who(by))?;
             }
+            grants => controls::initial_grants(st, id, grants.unwrap_or_default())?,
         }
         if let Some(prefs) = preferences {
             if via.is_some_and(|v| v > 0) {
