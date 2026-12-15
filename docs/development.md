@@ -83,6 +83,8 @@ node --test tests/release-rehearsal.cjs
 
 The test freezes the stopped earlier installation and runs the candidate on a copy under startup hold. It checks isolation between projects with overlapping IDs, messages, drafts, a closed agent with a waiting message and recovery before and after a synthetic session rewrite. The old export must fail the candidate’s exact schema check. The candidate’s own export must import into a fresh home with both revisions intact. Rollback starts the earlier executable against another copy of the frozen installation and compares the original file digests. This covers the named starting revision only.
 
+The rehearsal passed on 15 December 2026 with `c02dacd` and `723a9b6` built in separate target directories. All database integrity checks passed and the frozen installation remained byte-identical. Keep the old executable with its stopped data and archives for rollback.
+
 ```sh
 cargo test
 cargo test --locked --offline -p tiny_http --lib
@@ -187,6 +189,10 @@ Each model gets an isolated project, a medium-effort turn, then a same-session R
 After major guide or lifecycle changes, give the agent an outcome without command examples. Use a fresh temporary project and separate acom data per scenario. Agree on models, efforts, attempts, turn limits, runtime and concurrency in advance. Disable retries, fallback models and unneeded helpers. Keep these checks out of CI.
 
 For the clarification check, require two small files. Have the agent create the first, ask a question in a private thread and end its turn idle. Edit only compaction guidance and verify it stays idle. For compaction runs, supply a unique reference only through that hook. Reply without tags, adding a second question. Verify both files, a lock around the second write, one complete reply in the same thread, the work mark on the incoming message and the final state. Check receipts and session continuity independently of the agent's claims.
+
+For [quota recovery](providers.md#automatic-compaction-and-quota-recovery-on-15-december-2026), distinguish a simulated rejection from a service refusal. A low-cost rehearsal can replay the installed client's terminal error events from a local HTTP 429 when a message wakes the agent between two live turns. Use a fresh client profile with no real credentials for the local endpoint. Leave account checks and the two model turns on their normal service connections. Verify the limit pause, a successful usage check started after the rejection, one automatic resume and recall of a random code in the original session.
+
+To verify a genuine cutoff, collect the same evidence when ordinary work reaches the provider limit. Record the provider rejection, any unavailable or still-exhausted readings and the first confirmed recovery. A configured percentage threshold, a reset time or an operator resuming the agent cannot establish that the provider restored access and acom resumed it automatically.
 
 Keep a private record per attempt with the revision, prompt hash, timing, requested and observed settings, usage and evidence paths. Preserve partial results, skipped checks and failures. Publish only [sanitized findings](providers.md#recorded-checks).
 

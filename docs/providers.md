@@ -34,6 +34,23 @@ Record the UTC start and finish, acom commit and dirty state, scenario or script
 
 ### Recorded checks
 
+#### Automatic compaction and quota recovery on 15 December 2026
+
+**Live replies and account checks, simulated quota rejection.** On clean commit `723a9b6`, each installed client first received an HTTP 429 from a local fixture using a disposable profile. A test launcher replayed only the resulting error events when a message woke the idle agent between two live turns. Both projects had automatic resume enabled, a 15-second usage polling interval on their isolated servers, and no percentage cutoffs, crash retries or helpers.
+
+| UTC interval | Client and observed model | Quota pause and automatic resume | Cumulative tokens after each live turn |
+|---|---|---|---:|
+| 10:32:52.383–10:33:40.923 | Claude Code 2.1.346, Haiku 4.5 (`claude-haiku-4-5-20251001`, fixed effort) | Paused at 10:33:04. A check started at 10:33:05 confirmed availability. Resumed at 10:33:06. | 19,595 → 52,835 |
+| 10:33:54.665–10:34:34.575 | Codex CLI 0.177.3, `gpt-6-luna`, low effort | Paused at 10:34:11. A same-second check left the pause in place. A new check started at 10:34:27 and the agent resumed at 10:34:28. | 18,612 → 37,979 |
+
+Each model passed on its first live run. The client session IDs matched across both turns, acom recorded one automatic resume per agent, and each model recalled its first-turn code. Counts include cache traffic. **Recovery after a provider actually exhausts and restores the subscription remains unverified** for both services. Neither account ran out during the test.
+
+**Live Claude automatic compaction passed.** The test set the context limit to 100,000 and lowered the resumed client's automatic compaction threshold with `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=6`. Claude initially reported `too_few_groups`. After one inbox read it recorded one automatic boundary at 20,903 tokens. A second code came only from the compact hook. The native history showed no occurrence before the boundary, one additional-context entry and exactly one reference to the code-bearing message in the first subsequent request. The answer contained both codes.
+
+The preliminary runs used local model replies and live subscription checks. One test incorrectly expected a manual operator on a quota pause, and one supplied an unsupported Codex retry flag. After correcting the test setup both rehearsals passed. The four isolated [compaction protocol checks](../tests/compaction.cjs) also passed.
+
+#### Earlier checks
+
 On 14 December 2026 UTC (20:09:38.131–20:10:05.328), the [first conversation](usage.md#start-here) passed once on clean build `cfe8ef3`. Claude Code 2.1.346 used the live service and reported `claude-haiku-4-5-20251001` on both turns (requested Haiku 4.5, fixed effort, configured as medium). The agent opened a private thread with the user, asked for the city and became idle. The user's message woke the same session. The agent replied in that thread with the requested city, marked the incoming message handled and closed. Both initialization events, the saved membership, messages, fetch receipt and mark were checked. The disposable project stayed empty. No helpers or retries ran. Cumulative token counts of 114,473 and 331,735 matched the two provider results, including cache reads and writes.
 
 During the preceding local rehearsal, a synthetic client omitted Claude's initialization event and repeated the first turn. The rehearsal passed after the fixture emitted that event. The live check compared the session ID in each initialization event with the saved session. A preallocated ID alone would not prove a resume.
@@ -88,7 +105,7 @@ These compaction checks used the in-development changes based on `89a2ff0` on 20
 
 On the same worktree, the four CLI-loopback cases were repeated with 9,800 UTF-8 bytes of guidance (19,292 serialized JSON bytes). Each passed with the complete text and end marker in the first post-compaction request, including quotes, backslash, tabs, newlines and Unicode. On 2026-12-11 UTC the intervals were 09:01:41.303–41.981 (Claude automatic), 09:01:41.995–42.447 (Claude manual), 09:01:42.461–42.919 (Codex automatic), and 09:01:42.929–43.357 (Codex manual).
 
-During initial fixture setup, the manual Codex check failed: its standalone app-server had not trusted the synthetic session hook, and the automatic threshold also triggered a second compaction. The manual fixture now trusts only its generated hook and isolates the manual threshold. Live automatic compaction and a controlled live quota-stop-to-auto-resume cycle across both services remain unverified. See the [development evidence](development.md#development) for earlier native recovery, failure and accounting observations.
+During initial fixture setup, the manual Codex check failed because its standalone app-server had not trusted the synthetic session hook. The automatic threshold also triggered a second compaction. The manual fixture now trusts only its generated hook and isolates the manual threshold. See the [development evidence](development.md#development) for earlier native recovery, failure and accounting observations.
 
 Live manual checks at clean commit `9dd16ea` on 2026-12-12 UTC used disposable sessions and the built hook against a synthetic project endpoint. Each client completed three operations in one attempt, recalled the fictional assignment and returned the fresh hook code on its first reply after compaction. These checks do not measure long-term adherence.
 
