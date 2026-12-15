@@ -100,7 +100,7 @@
   function mount(host, { request, inspect, projects, current, onChange = () => {}, moreProjects, loadProjects }) {
     if (!(host instanceof Element)) throw new TypeError('Issues host is required');
     let destroyed = false, generation = 0, activeState = 'open', activeProject = '', activeAgent = '';
-    let page = null, rows = [], selected = null, pending = false, loading = false, paging = false, deferred = null;
+    let page = null, rows = [], selected = null, pending = false, loading = null, deferred = null;
     const root = el('section', 'acom-issues');
     const style = el('style'); style.textContent = css;
     root.append(style);
@@ -163,20 +163,16 @@
     const applyDeferred = () => {
       if (!deferred || hasSelectedText() || !visible()) return;
       const saved = deferred; deferred = null;
-      if (saved.generation === generation) applyPage(saved.data, false);
+      if (saved.generation === generation) applyPage(saved.data);
     };
     const report = (message, error = false) => { notice.textContent = message; notice.dataset.error = String(error); notice.hidden = !message; };
     const call = (path, options) => request(path, { ...options, global: true });
-    const query = (olderPage = false, useSince = false) => {
+    const read = position => {
       const params = new URLSearchParams({ state: activeState, limit: '50', max_bytes: '16000' });
       if (activeProject) params.set('project', activeProject);
       if (activeAgent) params.set('agent_id', activeAgent);
-      if (olderPage && page) {
-        params.set('before', String(page.next_before));
-        params.set('through', String(page.through));
-        params.set('revision', page.revision);
-      } else if (useSince && page?.revision) params.set('since', page.revision);
-      return `/issues?${params}`;
+      for (const [key, value] of Object.entries(position)) if (value != null) params.set(key, value);
+      return call(`/issues?${params}`);
     };
     const projectName = row => row.project ? (projects() || []).find(x => x.id === row.project)?.name || row.project : 'Installation';
     function syncProjects() {
@@ -201,15 +197,15 @@
       listTitle.textContent = `${label(activeState)} issues`;
       listTotal.textContent = page?.total == null ? '' : `${rows.length} of ${page.total}`;
     }
-    function renderRows() {
+    function renderRows(appendFrom = 0) {
       const focused = document.activeElement?.closest?.('.is-row')?.dataset.issueId;
-      const contents = el('ul', 'is-rows');
+      const contents = appendFrom ? listBody.querySelector('.is-rows') : el('ul', 'is-rows');
       if (!rows.length) {
         const empty = el('div', 'is-empty');
         empty.append(el('strong', '', `No ${activeState === 'all' ? '' : `${activeState} `}issues`), el('span', '', 'Adjust the filters or refresh to check for new issues.'));
         listBody.replaceChildren(empty);
       } else {
-        for (const row of rows) {
+        for (const row of rows.slice(appendFrom)) {
           const li = el('li'); const button = el('button', 'is-row'); button.type = 'button'; button.dataset.issueId = String(row.id);
           button.setAttribute('aria-current', String(selected?.id === row.id));
           const top = el('span', 'is-row-top');
@@ -235,12 +231,12 @@
           });
           li.append(button); contents.append(li);
         }
-        listBody.replaceChildren(contents);
+        if (!appendFrom) listBody.replaceChildren(contents);
       }
-      if (focused) listBody.querySelector(`[data-issue-id="${CSS.escape(focused)}"]`)?.focus();
+      if (!appendFrom && focused) listBody.querySelector(`[data-issue-id="${CSS.escape(focused)}"]`)?.focus({preventScroll:true});
       pageBar.hidden = !page?.has_more;
-      older.disabled = paging;
-      older.textContent = paging ? 'Loading…' : 'Load older issues';
+      older.disabled = !!loading?.more || pending;
+      older.textContent = loading?.more ? 'Loading…' : 'Load older issues';
       renderCounts();
     }
     function dismissDetail() {
@@ -249,6 +245,7 @@
       selected = null;
       renderDetail();
       origin?.focus();
+      document.scrollingElement._timelineTop = window.scrollY;
     }
     function onKeydown(event) {
       if (event.key !== 'Escape' || event.defaultPrevented || event.repeat || event.isComposing || !selected || !visible()) return;
@@ -314,44 +311,59 @@
       if(focused)[...detail.querySelectorAll('button')].find(x=>x.textContent===focused)?.focus({preventScroll:true});
       if (stateOf(row) === 'resolved') detail.append(el('p', 'is-detail-hint', 'Resolved issues are read only.'));
     }
-    function applyPage(data, append) {
-      if (append) rows = [...rows, ...(data.items || []).filter(row => !rows.some(existing => existing.id === row.id))];
-      else rows = data.items || [];
-      page = data;
+    function applyPage({ next, items, direct }) {
+      const appendFrom = direct ? rows.length : 0;
+      const anchor = !direct && window.scrollY > 0 && [...listBody.querySelectorAll('.is-row')].find(row => row.getBoundingClientRect().bottom > 0);
+      const top = anchor && anchor.getBoundingClientRect().top;
+      page = { ...next, items };
+      rows = items;
       if (selected) selected = rows.find(row => row.id === selected.id) || null;
-      renderRows(); renderDetail();
+      renderRows(appendFrom);
+      if (!direct) renderDetail();
+      if (anchor) {
+        const row = listBody.querySelector(`[data-issue-id="${CSS.escape(anchor.dataset.issueId)}"]`);
+        if (row) window.scrollBy(0, row.getBoundingClientRect().top - top);
+        document.scrollingElement._timelineTop = window.scrollY;
+      }
     }
     async function load({ olderPage = false, force = false } = {}) {
-      if (!visible() || (pending && !force) || loading || paging || (olderPage && !page?.has_more)) return;
+      if (!visible() || (pending && !force) || (olderPage && !page?.has_more)) return;
+      if (loading) {
+        if (olderPage && !loading.more) { loading.queued = true; older.disabled = true; }
+        return;
+      }
       syncProjects();
       const token = generation;
-      if (olderPage) paging = true; else loading = true;
-      refreshButton.disabled = true; older.disabled = true;
-      const path = query(olderPage, !olderPage && !force);
+      const active = () => token === generation && visible();
+      const flight = loading = { more:olderPage };
+      refreshButton.disabled = true;
+      older.disabled = olderPage || pending;
+      if (olderPage) older.textContent = 'Loading…';
       try {
-        const data = await call(path);
-        if (destroyed || token !== generation || !visible()) return;
+        const data = await window.acomNavigation.readPages({
+          page:force && page ? {...page, revision:null} : page,
+          more:olderPage, current:active, limit:50, read,
+        });
+        if (!active() || !data) return;
         if (!data.unchanged) {
-          if (!olderPage && hasSelectedText()) deferred = { generation, data };
-          else applyPage(data, olderPage);
-          report('');
+          if (!data.direct && hasSelectedText()) deferred = { generation, data };
+          else { deferred = null; applyPage(data); }
         }
+        report('');
       } catch (error) {
-        if (destroyed || token !== generation) return;
-        if (olderPage && error.status === 409) {
-          report('The issue list changed. Showing the latest page.');
-          page = null; rows = []; selected = null; generation++;
-          loading = false; paging = false;
-          await load({ force: true });
-          return;
-        }
+        if (!active()) return;
         report(error.status === 403 ? `Issues are unavailable: ${error.message || 'access denied'}.` : `Issues unavailable: ${error.message || 'Request failed'}`, true);
       } finally {
-        if (token === generation) { loading = false; paging = false; refreshButton.disabled = false; older.disabled = false; }
+        if (loading === flight) {
+          loading = null;
+          refreshButton.disabled = older.disabled = pending;
+          older.textContent = 'Load older issues';
+          if (flight.queued && active()) void load({ olderPage:true });
+        }
       }
     }
     function filterChanged() {
-      generation++; page = null; rows = []; selected = null; deferred = null; loading = false; paging = false;
+      generation++; page = null; rows = []; selected = null; deferred = null; loading = null;
       renderRows(); renderDetail(); onChange(); load({ force: true });
     }
     function applyFilters() {
@@ -370,26 +382,28 @@
     }
     async function mutate(row, action) {
       if (pending || stateOf(row) === 'resolved' || !visible()) return;
-      const token=++generation;loading=false;paging=false;deferred=null;pending = true; renderDetail();
+      const token=++generation;loading=null;deferred=null;pending = true; renderDetail();
       try {
         const updated = await call(`/issues/${row.id}/${action}`, { method: 'POST', body: JSON.stringify({ version: row.version }) });
         if (destroyed) return;
         if (token!==generation){onChange();return;}
         if (selected?.id === row.id) selected = updated;
         report(action === 'acknowledge' ? 'Issue acknowledged.' : 'Issue reopened.');
-        onChange(); generation++; page = null; rows = []; deferred = null; loading = false; paging = false;
+        onChange(); generation++;
         await load({ force: true });
       } catch (error) {
         if (destroyed || token!==generation) return;
         report(error.status === 409 ? 'This issue changed. Refreshing the latest state.' : `Could not ${action} issue: ${error.message || 'Request failed'}`, true);
-        if (error.status === 409) { generation++; page = null; rows = []; loading = false; await load({ force: true }); }
+        if (error.status === 409) { generation++; await load({ force: true }); }
       } finally {
         pending = false;
-        if (!destroyed){renderDetail();refreshButton.disabled=older.disabled=loading||paging;}
+        if (!destroyed){renderDetail();refreshButton.disabled=older.disabled=!!loading;}
       }
     }
     refreshButton.addEventListener('click', () => load({ force: true }));
     older.addEventListener('click', () => load({ olderPage: true }));
+    const unbindScroll = window.acomNavigation.bindPageScroll(document.scrollingElement, older,
+      () => visible() && page?.has_more && !pending ? `${generation}:${page.next_before}` : null);
     projectSelect.addEventListener('change', applyFilters);
     agentInput.addEventListener('keydown', event => { if (event.key === 'Enter') applyFilters(); });
     apply.addEventListener('click', applyFilters);
@@ -411,7 +425,7 @@
       },
       refresh() { if (visible()) { syncProjects(); applyDeferred(); load(); } },
       destroy() {
-        destroyed = true; generation++;
+        destroyed = true; generation++; unbindScroll();
         document.removeEventListener('selectionchange', applyDeferred);
         document.removeEventListener('keydown', onKeydown);
         root.remove();

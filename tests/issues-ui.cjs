@@ -25,7 +25,9 @@ async function pageFixture(t, items = [issue(3), issue(2), issue(1)]) {
   t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 1200, height: 800 } });
   await page.setContent('<!doctype html><html data-theme="light"><head><style>:root{--bg:#f7f8f8;--panel:#fff;--surface:#eff2f2;--ink:#172328;--secondary:#3f5055;--muted:#55666c;--line:#dce3e4;--accent:#00675e;--accent-soft:#dcf3ed;--primary:#006e61;--on-primary:#fff;--warn:#89500b;--danger:#b32c41;--success:#126b4a;--info:#3c56a4;--shadow:0 1px 2px #122c3010;--overlay-shadow:0 12px 48px #07181f26} :root[data-theme=dark]{--bg:#101213;--panel:#191c1e;--surface:#23282b;--ink:#f0f5f6;--secondary:#c5cfd1;--muted:#a1afb4;--line:#30383b;--accent:#76dfc8;--accent-soft:#183b35;--primary:#73dfc1;--on-primary:#062f29;--warn:#f1be74;--danger:#ff959c;--success:#78dfaa;--info:#abbdff;--shadow:none;--overlay-shadow:0 16px 56px #0006}body{margin:0;background:var(--bg);color:var(--ink);font:14px system-ui}*{box-sizing:border-box}button,input,select{font:inherit}#host{padding:24px;max-width:1300px;margin:auto}</style></head><body><main id="host"></main></body></html>');
-  await page.addScriptTag({ path: path.join(__dirname, '../src/issues.js') });
+  for (const script of ['ui-navigation.js','issues.js']) {
+    await page.addScriptTag({ path: path.join(__dirname, '../src',script) });
+  }
   await page.evaluate(({ items, p1, p2 }) => {
     window.fixture = { items, calls: [], changes: 0, inspections: [], projects: [{ id: p1, name: 'Alpha' }, { id: p2, name: 'A very long project name that should wrap safely within its control instead of widening the entire screen' }], active: true, fail: null };
     const counts = () => ({ open: window.fixture.items.filter(x => !x.acknowledged_at && !x.resolved_at).length, acknowledged: window.fixture.items.filter(x => x.acknowledged_at && !x.resolved_at).length, resolved: window.fixture.items.filter(x => x.resolved_at).length, all: window.fixture.items.length });
@@ -212,7 +214,8 @@ test('stale filter response is ignored and a changed continuation restarts', asy
   await page.locator('.is-tabs [data-state="open"]').click();
   await page.evaluate(() => { window.fixture.items[0].version++; });
   await page.getByRole('button', { name: /load older/i }).click();
-  await page.waitForFunction(() => document.querySelectorAll('.is-row').length === 2 && window.fixture.calls.filter(x => x.url.startsWith('/issues?')).length >= 5);
+  await page.waitForFunction(() => document.querySelectorAll('.is-row').length === 3 && window.fixture.calls.filter(x => x.url.startsWith('/issues?')).length >= 5);
+  assert.deepEqual(await page.locator('.is-row').evaluateAll(rows => rows.map(row => row.dataset.issueId)), ['3','2','1']);
   assert.equal(await page.locator('.is-list-head strong').innerText(), 'Open issues');
 });
 
@@ -296,4 +299,60 @@ test('installation recovery shows the checks completed without exposing unrelate
   await page.getByRole('button',{name:/^Open/i}).click();
   await page.locator('[data-issue-id="1"]').click();
   assert.equal(await detail.isVisible(),true);
+});
+
+test('polling keeps an older issue and its open detail while rebuilding changed pages', async t => {
+  const page = await pageFixture(t, [issue(4), issue(3), issue(2), issue(1)]);
+  await page.getByRole('button', { name: 'Load older issues' }).click();
+  await page.locator('[data-issue-id="2"]').click();
+  await page.evaluate(() => {
+    window.fixture.items[0].version++;
+    window.fixture.items[0].title = 'New title at the top';
+    window.fixture.items[2].version++;
+    window.fixture.items[2].message = 'Updated detail on page two';
+    window.screen.refresh();
+  });
+  await page.getByText('New title at the top').waitFor();
+  assert.equal(await page.locator('.is-row').count(), 4);
+  assert.match(await page.locator('.is-detail').innerText(), /Updated detail on page two/);
+  assert.equal(await page.locator('[aria-current=true]').getAttribute('data-issue-id'), '2');
+  assert.ok(await page.evaluate(() => window.fixture.calls.every(call => !call.options.method)));
+});
+
+test('an issue action on page two keeps its place in All after a conflict and a confirmed change', async t => {
+  const page = await pageFixture(t, [issue(4), issue(3), issue(2), issue(1)]);
+  await page.locator('.is-tabs [data-state=all]').click();
+  await page.getByRole('button', { name: 'Load older issues' }).click();
+  await page.locator('[data-issue-id="1"]').click();
+  await page.evaluate(() => {
+    const row = window.fixture.items.at(-1);
+    row.version++;
+    row.message = 'Updated before acknowledgement';
+  });
+  const detail = page.locator('.is-detail');
+  const acknowledge = detail.getByRole('button', { name:'Acknowledge', exact:true });
+  const versions = () => page.evaluate(() => window.fixture.calls.filter(x => x.options.method === 'POST').map(x => JSON.parse(x.options.body).version));
+  await acknowledge.click();
+  assert.deepEqual(await versions(), [1]);
+  assert.equal(await page.locator('.is-row').count(), 4);
+  assert.match(await detail.innerText(), /Updated before acknowledgement/);
+  await acknowledge.click();
+  assert.deepEqual(await versions(), [1, 2]);
+  assert.equal(await page.locator('.is-row').count(), 4);
+  assert.equal(await page.locator('[aria-current=true]').getAttribute('data-issue-id'), '1');
+  assert.ok(await detail.getByRole('button', { name:'Reopen', exact:true }).isVisible());
+});
+
+test('the Issues screen appends on downward scroll, preserving focus and leaving filters in place', async t => {
+  const page = await pageFixture(t, Array.from({length:6}, (_, i) => issue(6 - i)));
+  await page.setViewportSize({ width:375, height:540 });
+  const field = page.getByRole('textbox', {name:'Agent ID'});
+  await field.fill('12');
+  assert.equal(await page.locator('.is-row').count(), 2);
+  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+  await page.locator('[data-issue-id="3"]').waitFor({timeout:3500});
+  assert.equal(await page.locator('.is-row').count(), 4);
+  assert.equal(await field.inputValue(), '12');
+  assert.ok(await field.evaluate(el => el === document.activeElement));
+  assert.equal(await page.evaluate(() => window.fixture.calls.filter(call => call.url.includes('before=')).length), 1);
 });
