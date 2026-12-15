@@ -130,6 +130,8 @@ test('late folder creation does not clear new names or navigate away from a newe
   await page.locator('#folder-form button[type=submit]').click(); await pending.started;
   await page.locator('[data-folder="/home/example/work"]').click();
   await page.waitForFunction(() => document.querySelector('#folder-path').textContent === '/home/example/work');
+  await page.locator('#folder-use:enabled').waitFor();
+  assert.ok(await page.locator('#folder-form button[type=submit]').isDisabled(), 'a prior creation is still pending');
   await (await visibleControl(page,'#folder-form [name=name]')).fill('New folder draft');
   pending.release(); await pending.remove();
   await page.waitForFunction(() => !document.querySelector('#folder-form button[type=submit]').disabled);
@@ -376,3 +378,34 @@ for (const [width, height] of [[1280,840], [375,780], [320,680]]) {
     assert.ok(layout.scrollable && layout.fits);
   }));
 }
+
+test('folder actions wait for the listing, recover from failed navigation and ignore stale responses',async()=>fixture(async(page,data)=>{
+  await manualPolling(page);await page.setViewportSize({width:375,height:667});await reloadPage(page);
+  await openSidebar(page);await page.locator('[data-open=project-dialog]:visible').click();
+  const create=page.locator('#folder-form button[type=submit]'),use=page.locator('#folder-use'),list=page.locator('#folder-list');
+  const load=await holdRequest(page,url=>url.pathname==='/folders' && url.searchParams.get('path')==='/home/example/work','GET');
+  try {
+    await page.locator('#project-form [name=path]').fill('/home/example/work');
+    await page.locator('#browse-project').click();await load.started;
+    assert.equal(await create.isDisabled(),true);
+    assert.equal(await use.isDisabled(),true);
+    assert.equal(await list.getAttribute('aria-busy'),'true');
+    assert.match(await list.textContent(),/Loading folder/);
+    await page.locator('#folder-form [name=name]').fill('Draft');
+    await page.locator('#folder-form').evaluate(form=>form.requestSubmit());
+    assert.equal(data.requests.filter(r=>r.url==='/folders').length,0);
+    if (process.env.ACOM_UI_SCREENSHOT_DIR) await page.screenshot({path:path.join(process.env.ACOM_UI_SCREENSHOT_DIR,'folder-loading.png')});
+    await page.locator('#folder-home').click();
+    await page.locator('[data-folder="/home/example/work"]').waitFor();
+  } finally {load.release();await load.remove();}
+  assert.ok(await create.isEnabled() && await use.isEnabled());
+  assert.equal(await page.locator('#folder-path').textContent(),'/home/example');
+  await page.locator('#folder-up').click();await page.locator('#folder-error').filter({hasText:'Cannot open folder'}).waitFor();
+  assert.ok(await create.isDisabled() && await use.isDisabled());
+  assert.equal(await list.getAttribute('aria-busy'),'false');
+  assert.doesNotMatch(await list.textContent(),/Loading folder/);
+  await page.locator('#folder-home').click();
+  await page.locator('[data-folder="/home/example/work"]').waitFor();
+  assert.equal(await page.locator('#folder-form [name=name]').inputValue(),'Draft');
+  assert.equal(await create.isEnabled(),true);
+}));

@@ -420,17 +420,21 @@
 
     $('#folder-hidden').addEventListener('change',()=>browseFolder(state.folderLocation?.path));
     $('#folder-form').addEventListener('submit', async event=> {
-      event.preventDefault(); const form=event.currentTarget, button=event.submitter;
-      if (!state.folder) return;
+      event.preventDefault(); const form=event.currentTarget;
+      if (!state.folder || form._creating) return;
       const submission = dialogSubmission(form), parent = state.folder.path, location = state.folderLocation;
-      if (button) button.disabled=true;
+      form._creating = true;
+      syncFolderActions();
       try {
         const result=await api('/folders',{method:'POST',body:JSON.stringify({parent,name:new FormData(form).get('name')})});
         if (submission.current() && location === state.folderLocation && parent === state.folder?.path) {
           $('[name=name]',form).value=''; await browseFolder(result.path);
         }
       } catch(error) { if (submission.current() && location === state.folderLocation && parent === state.folder?.path) $('#folder-error').textContent=error.message; }
-      finally {if(button && submission.latest()) button.disabled=false;}
+      finally {
+        form._creating = false;
+        syncFolderActions();
+      }
     });
     $('#members-form').addEventListener('submit',async event=> {
       event.preventDefault(); const form = event.currentTarget, button = event.submitter, submission = dialogSubmission(form);

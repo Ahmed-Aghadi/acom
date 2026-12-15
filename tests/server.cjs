@@ -637,7 +637,7 @@ process.stdin.on('end', async () => {
   let port=await freePort();
   let url=`http://127.0.0.1:${port}`;
   // No inherited PATH: a missing fake client must never fall through to a real provider.
-  const env = { ...process.env, ACOM_HOME: home, CODEX_HOME:path.join(root,'codex'), CLAUDE_CONFIG_DIR:path.join(root,'no-credentials'), PATH: bin };
+  const env = { ...process.env, HOME: root, ACOM_HOME: home, CODEX_HOME:path.join(root,'codex'), CLAUDE_CONFIG_DIR:path.join(root,'no-credentials'), PATH: bin };
   delete env.ACOM_ID; delete env.ACOM_URL; delete env.CLAUDE_CODE_OAUTH_TOKEN;
   let server, stderr = '', compiledGuide='';
   const start = async (nextPort=port) => {
@@ -756,7 +756,7 @@ process.stdin.on('end', async () => {
     await api('POST','/configs',{name:'Default',settings:defaults},409);
     assert.deepEqual(storedConfigs().map(c=>({id:c.id,name:c.name})),[{id:mine.id,name:'Mine'}]);
     const folder = await api('GET', '/folders');
-    assert.equal(folder.path, fs.realpathSync(os.homedir()));
+    assert.equal(folder.path, fs.realpathSync(root));
     fs.writeFileSync(path.join(first,'visible.txt'),'file listing, not file contents');
     fs.writeFileSync(path.join(first,'.hidden'),'hidden');
     const listing=await api('GET',`/folders?path=${encodeURIComponent(first)}`);
@@ -2904,18 +2904,20 @@ async function browserChecks(url, api, first, second, defaults, mineId, home) {
     await page.getByRole('button', {name:'Add project', exact:true}).click();
     await page.locator('#project-form [name=path]').fill('');
     await page.locator('#browse-project').click();
-    await page.waitForFunction(p=>document.querySelector('#folder-path').textContent===p,fs.realpathSync(os.homedir()));
+    const waitForFolder = folder => page.waitForFunction(expected =>
+      document.querySelector('#folder-path').textContent === expected && !document.querySelector('#folder-use').disabled, folder);
+    await waitForFolder(fs.realpathSync(path.dirname(home)));
     await page.locator('[data-close=folder-dialog]:not(.dialog-close)').click();
     await page.locator('#project-form [name=path]').fill(first);
     await page.locator('#browse-project').click();
-    await page.waitForFunction(p=>document.querySelector('#folder-path').textContent===p,first);
+    await waitForFolder(first);
     assert.match(await page.locator('#folder-list').textContent(),/visible.txt/);
     await page.locator('#folder-form [name=name]').fill('browser folder');
     await page.locator('#folder-form [type=submit]').click();
-    await page.waitForFunction(p=>document.querySelector('#folder-path').textContent===p,path.join(first,'browser folder'));
+    await waitForFolder(path.join(first,'browser folder'));
     assert.ok(fs.statSync(path.join(first,'browser folder')).isDirectory());
     await page.locator('#folder-up').click();
-    await page.waitForFunction(p=>document.querySelector('#folder-path').textContent===p,first);
+    await waitForFolder(first);
     await page.locator('#folder-use').click();
     await page.locator('#project-form button.primary').click();
     await page.waitForFunction(()=>!document.querySelector('#project-dialog').open);

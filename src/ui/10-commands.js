@@ -39,6 +39,13 @@
       };
     }
 
+    function syncFolderActions() {
+      const form = $('#folder-form');
+      $('#folder-up').disabled = !state.folder?.parent;
+      $('#folder-use').disabled = !state.folder;
+      $('button[type=submit]', form).disabled = !state.folder || !!form._creating;
+    }
+
     async function browseFolder(path, more = false) {
       const previous = more ? state.folder : null, button = $('#folder-more'), list = $('#folder-list');
       if (more && (!previous?.has_more || button.disabled)) return;
@@ -50,9 +57,11 @@
         state.folder = null;
         clearContent(list);
         setText($('#folder-path'), path || '');
-        $('#folder-up').disabled = $('#folder-use').disabled = true;
+        syncFolderActions();
+        setHTML(list, '<div class="folder-row" role="status">Loading folder…</div>');
         button.hidden = true;
       }
+      list.setAttribute('aria-busy', 'true');
       setText($('#folder-error'), '');
       button.disabled = true;
       const read = page => api(query('/folders', {hidden:$('#folder-hidden').checked ? 1 : 0, path, limit:pageSize, max_bytes:pageBytes,
@@ -66,22 +75,27 @@
           changed = true;
         }
         if (!current()) return;
-        if (changed) {
-          clearContent(list);
-          setText($('#folder-error'), 'Folder contents changed. Reloaded its first page.');
-        } else if (previous) folder.entries = [...previous.entries, ...folder.entries];
+        if (!more || changed) clearContent(list);
+        if (changed) setText($('#folder-error'), 'Folder contents changed. Reloaded its first page.');
+        else if (previous) folder.entries = [...previous.entries, ...folder.entries];
         state.folder = folder;
         location.path = folder.path;
         setText($('#folder-path'), folder.path);
-        $('#folder-up').disabled = !folder.parent;
         syncScrollList(list, folder.entries.map(e => [e.name, e.directory
           ? `<button type="button" class="folder-row" data-folder="${esc(e.path)}"><strong>▸</strong>${esc(e.name)}<span>Folder</span></button>`
           : `<div class="folder-row">${esc(e.name)}<span>File</span></div>`]), '<div class="empty">Empty folder</div>');
         button.hidden = !folder.has_more;
-        $('#folder-use').disabled = false;
       } catch (error) {
-        if (current()) setText($('#folder-error'), error.message);
-      } finally { if (current()) button.disabled = false; }
+        if (!current()) return;
+        if (!more) clearContent(list);
+        setText($('#folder-error'), error.message);
+      } finally {
+        if (current()) {
+          button.disabled = false;
+          list.setAttribute('aria-busy', 'false');
+          syncFolderActions();
+        }
+      }
     }
     function memberPicker(root, existing = []) {
       root._existingMembers = existing;
