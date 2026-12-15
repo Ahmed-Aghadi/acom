@@ -15,6 +15,7 @@ require('./ui/mobile-forms.cjs');
 require('./ui/mobile-overview.cjs');
 require('./ui/mobile-storage.cjs');
 require('./ui/reading-layout.cjs');
+require('./ui/reading-progress.cjs');
 require('./ui/navigation.cjs');
 require('./ui/permissions.cjs');
 require('./ui/projects.cjs');

@@ -101,6 +101,8 @@ On desktop, use the top-left button to hide the workspace sidebar and the button
 
 Opening a thread on a phone gives the screen to the conversation. Tap **Message** to start typing. On desktop you can type immediately. Change this in **Application settings → Browser preferences → Focus reply box on open**.
 
+A thread with unread replies opens at **New messages**, with a little of the previous message visible when available. As you read in order, acom saves your place across devices. A long reply stays unread until you reach the end. If you scroll past unread replies, choose **First unread** to return or **Jump to latest** to mark everything through the latest loaded reply as read.
+
 For a long message, select **Expand reply box** beside **Send**. Write, check tags and send from the larger editor, or press Escape or × to return with the draft intact. Messages support basic Markdown, original-text copying, message IDs and shareable links. Press Escape or × in the conversation to dismiss it. Reopening it in the same tab restores recently loaded history and your reading position. Drafts save locally immediately and sync to the server, with conflict protection between tabs. Once a message is saved, its receipts show which recipients were notified, which fetched the message, and how each marked the work. You or the thread owner can close the conversation to new posts and reopen it later.
 
 ![Dark-mode conversation with agent replies, message receipts and an unread divider](docs/images/threads.png)
@@ -117,7 +119,7 @@ Use the **Search messages** icon beside **New** in Threads to search the selecte
 
 ![Dark-mode message search with highlighted matches across project threads](docs/images/search.png)
 
-Results are paginated. Opening a match highlights it with surrounding messages and keeps your draft. Scroll up for earlier messages or choose **Load older messages**. Search previews and historical context do not mark messages read; **Jump to latest** restores normal live reading.
+Results are paginated. Opening a match highlights it with surrounding messages and keeps your draft. Scroll up for earlier messages or choose **Load older messages**. Search previews and historical context leave read status unchanged. Choose **First unread** to resume reading or **Jump to latest** to catch up.
 
 In a project folder, try the same searches from a terminal. Replace the sample IDs with IDs from your project.
 

@@ -106,6 +106,7 @@ test('real server search, membership discovery and deep links preserve project s
       assert.equal((await request(`${scoped}/threads/1/metadata`)).last_read,0);
       await browserPage.locator('#thread-live').click();
       await browserPage.waitForFunction(()=>state.thread?.last_read===80);
+      await browserPage.locator('#back-to-threads').click();
       const picker=browserPage.locator('#project-select');
       await browserPage.locator('#sidebar-toggle').click();
       await picker.selectOption(projects[1].id);
@@ -115,6 +116,32 @@ test('real server search, membership discovery and deep links preserve project s
       await picker.selectOption(projects[0].id);
       assert.ok((await checked).ok());
       await browserPage.waitForFunction(id=>state.threads[0]?.project===id && !state.pages.threads.revalidate,projects[0].id);
+      const other = `/p/${projects[1].id}`;
+      const note = await request(other+'/messages',{thread:1,text:'Review the first page'});
+      await request(other+'/marks',{agent:1,ids:[note.id],mark:'in-progress'});
+      const link = `${base}/?project=${projects[1].id}&thread=1`;
+      await browserPage.goto(link);
+      await browserPage.waitForFunction(()=>state.thread?.last_read>0);
+      const partial = await request(other+'/threads/1/metadata');
+      assert.ok(partial.last_read > 0 && partial.last_read < 80, 'the first phone screen cannot acknowledge all 80 messages');
+      assert.equal(partial.first_unread,partial.last_read+1);
+      assert.equal(partial.unread,80-partial.last_read);
+      await browserPage.close();
+      const laptop = await browser.newPage({viewport:{width:1280,height:800}});
+      laptop.on('pageerror',error=>pageErrors.push(error.message));
+      await laptop.goto(link);
+      await laptop.waitForFunction(id=>state.thread?.last_read>id,partial.last_read);
+      const marker = laptop.locator('[data-unread-divider]');
+      assert.equal(await marker.evaluate(el=>Number(el.nextElementSibling.dataset.message)),partial.first_unread);
+      assert.ok(await marker.evaluate(el=>{
+        const box=el.parentElement.getBoundingClientRect(), row=el.nextElementSibling.getBoundingClientRect();
+        return el.getBoundingClientRect().top>=box.top && row.bottom<=box.bottom;
+      }));
+      await laptop.locator('#thread-unread').click();
+      await laptop.waitForFunction(()=>state.thread.unread===0);
+      assert.equal((await request(other+'/threads/1/metadata')).unread,0);
+      assert.equal((await request(other+`/messages/${note.id}?agent=1`)).mark,'in-progress');
+      assert.equal((await request(scoped+'/threads/1/metadata')).last_read,80);
       assert.deepEqual(pageErrors,[]);
     }
     for (const project of projects) {

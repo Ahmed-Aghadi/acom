@@ -1,4 +1,4 @@
-    let threadMemberPage = null, messageTarget = null;
+    let threadMemberPage = null, messageTarget = null, openAtLatest = false;
     function renderThreads() {
       const page = threadListPage();
       const confirmed = !!page.revision && !page.revalidate;
@@ -206,11 +206,12 @@
       if(message!=null)url.searchParams.set('message',message);
       return url.href;
     }
-    async function openThreadReference(thread,{message=null,focusPane=false}={}) {
+    async function openThreadReference(thread,{message=null,focusPane=false,latest=false}={}) {
       try{thread=entityId(thread);if(message!=null)message=entityId(message);}catch(error){toast(error.message,true);return;}
       const project=state.selectedProject;
       if(!project)return;
       resetThread();state.selectedThread=thread;
+      openAtLatest = latest;
       const key = localKey(thread,project);
       if (message == null && threadWindows.get(key)?.messageWindow) threadWindows.delete(key);
       messageTarget=message==null?null:{thread,message,project};
@@ -397,9 +398,7 @@
     }
     function syncUnreadDivider(thread, messages) {
       if (thread.unreadBoundary == null && thread.unread > 0 && thread.members?.includes(0)) {
-        const first = thread.first_unread > (thread.last_read || 0) ? thread.first_unread
-          : thread.messages.find(message => message.sender !== 0 && !message.outside_membership && message.id > (thread.last_read || 0))?.id;
-        if (first != null) thread.unreadBoundary = first;
+        thread.unreadBoundary = firstUnreadId(thread);
       }
       const first = thread.unreadBoundary != null && $(`[data-message="${thread.unreadBoundary}"]`, messages);
       let divider = $('[data-unread-divider]', messages);
@@ -519,7 +518,11 @@
         } else if (existing?.messageWindow || (cached && !missingUnread && cached.messages.at(-1).id === metadata.latest_message)) {
           page = {items:[], total:existing.total, has_more:false};
         } else {
-          page = await api(query(`/threads/${selected}/messages`, {...cursor, limit:pageSize, max_bytes:pageBytes}), {project});
+          if (!existing && cursor === openingCursor && metadata.first_unread > 1 && !openAtLatest) {
+            page = await unreadOpeningPage(metadata);
+            if (!current()) return;
+          }
+          if (!page) page = await api(query(`/threads/${selected}/messages`, {...cursor, limit:pageSize, max_bytes:pageBytes}), {project});
         }
         if (!current()) return;
         if (cached && !state.thread && !missingUnread && page.has_more && page.total - cached.total > maxCachedMessages) {
@@ -565,7 +568,7 @@
           saveVisibleDraft();
           messageSizes.disconnect();
           $('#thread-main').innerHTML = `<div class="thread-header"><div class="thread-title-row"><button type="button" id="thread-list-toggle" aria-controls="thread-directory">${svgIcon('panel')}</button><button type="button" id="back-to-threads" aria-label="All threads" title="All threads"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m14 5-7 7 7 7M7 12h14"/></svg></button><div class="thread-heading"><span class="thread-kicker" aria-hidden="true">Conversation</span><span class="thread-context"></span><h2>${esc(t.title)}</h2></div></div><p class="meta" id="thread-summary"></p><details id="thread-details"><summary aria-label="Thread details" title="Thread details"><span>Details</span>${svgIcon('info')}</summary><div class="thread-details-content"><div class="meta" id="thread-metadata"></div><p class="meta launch-project" id="thread-watch" hidden></p><div class="thread-detail-group"><h3>Share</h3><div class="actions"><button type="button" id="copy-thread">Copy reference</button></div></div><div class="thread-detail-group"><h3>Participants</h3><div class="actions"><button type="button" id="thread-membership"></button><button type="button" id="add-thread-members">Add members</button><button type="button" id="remove-thread-members">Remove members</button></div></div><div class="thread-detail-group"><h3>Manage thread</h3><div class="actions"><button type="button" id="change-thread-access">Change access</button><button type="button" id="toggle-thread-closed"></button><button type="button" id="change-thread-owner">Change owner</button></div></div><details id="thread-history" hidden><summary>Thread history</summary><div id="thread-events" role="region" aria-label="Thread history" tabindex="0"><button type="button" class="small" id="thread-events-older" hidden>Load older changes</button><p id="thread-events-empty" class="meta">No thread changes yet.</p><p id="thread-events-error" class="inline-error" role="status" hidden></p><div id="thread-event-rows"></div></div></details></div></details><button type="button" id="close-thread" aria-label="Dismiss conversation pane" aria-keyshortcuts="Escape" title="Dismiss conversation pane (Esc)"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5l14 14M19 5 5 19"/></svg><span class="visually-hidden">×</span></button><p class="inline-error" id="thread-read-error" role="status" hidden></p></div>
-            <div class="actions"><button type="button" class="small" id="thread-newer" hidden>Load newer messages</button><span class="meta launch-project" id="thread-catchup" role="status"></span><button type="button" class="small" id="thread-live" hidden>Jump to latest</button><button type="button" class="small" id="thread-unread" hidden></button></div>
+            <div class="actions"><button type="button" class="small" id="thread-newer" aria-label="Load newer messages" hidden><span>Load </span>newer<span> messages</span></button><span class="meta launch-project" id="thread-catchup" role="status"></span><button type="button" class="small" id="thread-first-unread" hidden>First unread</button><button type="button" class="small" id="thread-live" hidden>Jump to latest</button><button type="button" class="small" id="thread-unread" hidden></button></div>
             <div class="messages" id="messages" role="region" aria-label="Conversation messages" tabindex="0"><button type="button" class="small" id="thread-older" hidden>Load older messages</button>${emptyState('chat', 'No messages yet', 'Start the conversation with a message.')}</div>
             <p id="thread-readonly" class="meta" hidden>This thread is closed to new messages.<button type="button" id="copy-closed-draft" class="small" hidden>Copy saved draft</button></p><form class="composer" id="message-form" data-draft-project="${t.project}" data-draft-thread="${t.id}"><textarea name="text" aria-label="Message" placeholder="Message" rows="1" required></textarea>
               <button id="expand-reply" type="button" aria-haspopup="dialog" aria-controls="reply-editor" title="Expand reply box" aria-label="Expand reply box">${svgIcon('expand')}</button>
@@ -585,6 +588,7 @@
             if (!messages.getClientRects().length) return;
             const top = Math.max(0, messages.scrollTop);
             const previous = messages._lastScrollTop;
+            if (Math.abs(top - previous) > 1) messages._alignUnread = false;
             messages._lastScrollTop = top;
             // The browser can deliver scroll before the resize notification.
             // A bottom-aligned reader is still following during that gap.
@@ -640,6 +644,11 @@
         setText($('#thread-watch'), live ? `Live filters: ${t.watch.join(', ')}. Agent membership updates automatically.` : '');
         $('#thread-history').hidden = !live && !t.events?.length;
         showThreadEvents(t);
+        // The reader can be caught up while a save is still in flight.
+        // Follow a burst from its start without pulling a reader back over a gap.
+        const followArrival = sameThread && t.unread && incoming.length &&
+          followsLatest(sameThread, previous) && !hasSelectedText(sameThread) &&
+          !firstUnreadId(previous, sameThread._seenThrough);
         state.thread = t;
         syncMessageBubbles(t);
         updateUnread(t.id, t.project, t.unread, previous?.unread);
@@ -659,10 +668,10 @@
             box._followLatest = false;
             box._hiddenScroll = cached.scroll;
             restoreThreadScroll();
-          } else if (!target) {
+          } else if (!target && (openAtLatest || !positionFirstUnread(box))) {
             box.scrollTop = box.scrollHeight;
           }
-        }
+        } else if (sameThread._alignUnread || followArrival) positionFirstUnread(sameThread, sameThread._seenThrough);
         if (!sameThread || target) $('#messages')._lastScrollTop = $('#messages').scrollTop;
         if (!sameThread) focusOpenedThread();
         if (!t.resume) break;
@@ -671,7 +680,8 @@
         if (!current()) return;
         state.thread.loadingNew = false;
         void loadServerDraft(draftEntry(project,selected));
-        markThreadRead();
+        markThreadRead({latest:openAtLatest});
+        openAtLatest = false;
         void loadRecipientPage();
         void refreshVisibleReceipts(state.thread);
       } catch (error) {
@@ -752,9 +762,12 @@
 
     function updateUnread(id, project, unread, previous) {
       const summary = state.threads.find(t => t.id === id);
-      const p = state.projects.find(p => p.id === project) || (state.project?.id===project ? state.project : null);
       const delta = unread - (summary?.unread ?? previous ?? unread);
-      if (p) p.unread = Math.max(0, (p.unread || 0) + delta);
+      // Overview and the project picker can share a row or hold separate snapshots.
+      const listed = state.projects.find(p => p.id === project);
+      for (const p of new Set([listed, state.project])) {
+        if (p?.id === project) p.unread = Math.max(0, (p.unread || 0) + delta);
+      }
       if (state.unreadTotal != null) state.unreadTotal = Math.max(0, state.unreadTotal + delta);
       if (summary) summary.unread = unread;
       if(summary&&state.threadFilter==='unread'&&unread===0){
@@ -763,33 +776,11 @@
         if(previousPage){state.pages.threads={...previousPage,items,loaded:items.length,total:Math.max(0,(previousPage.total||0)-1),revision:null,sourceRevision:null,pending:null,next_cursor:null};void loadCollection('threads').then(renderThreads,renderThreads);}
       }
       if (state.thread?.id === id && state.thread.project===project && $('#thread-unread')) {
-        $('#thread-unread').hidden = !unread;
+        if (state.thread.last_read >= $('#messages')._seenThrough) $('#thread-read-error').hidden = true;
+        $('#thread-unread').hidden = !unread || state.thread.messageWindow;
+        $('#thread-unread').disabled = !!state.thread.resume;
         setText($('#thread-unread'), `${fmt(unread)} unread · Jump to latest`);
+        if (!unread) $('#thread-first-unread').hidden = true;
       }
       renderProject(); renderStats(); renderThreads();
-    }
-
-    async function markThreadRead() {
-      const t = state.thread, messages = $('#messages');
-      const through = t?.messages?.at(-1)?.id || 0;
-      if (!t?.unread || t.messageWindow || messageTarget || t.loadingNew || t.resume || through <= (t.last_read || 0) || reading.has(localKey(t.id,t.project)) || !messages || !messages.getClientRects().length ||
-          !$('#page-threads').classList.contains('active') || document.visibilityState !== 'visible' ||
-          !document.hasFocus() || $('dialog[open]') || messages.scrollHeight - messages.scrollTop - messages.clientHeight >= 36) return;
-      reading.add(localKey(t.id,t.project));
-      try {
-        const read = await api(`/threads/${t.id}/read`, { project:t.project,method: 'POST', body: JSON.stringify({ message: through }) });
-        if (state.thread?.id === t.id&&state.thread.project===t.project) {
-          const previous = state.thread.unread;
-          state.thread.last_read = Math.max(state.thread.last_read || 0, read.last_read);
-          // Messages can arrive after the snapshot or while this request is pending.
-          state.thread.unread = Math.max(read.unread, state.thread.messages.filter(m => m.sender !== 0 && !m.outside_membership && m.id > state.thread.last_read).length);
-          $('#thread-read-error').hidden = true;
-          updateUnread(t.id, t.project, state.thread.unread, previous);
-        }
-      } catch (error) {
-        if (state.thread?.id === t.id&&state.thread.project===t.project) {
-          setText($('#thread-read-error'), `Couldn't save read status: ${error.message}. Retrying automatically.`);
-          $('#thread-read-error').hidden = false;
-        }
-      } finally { reading.delete(localKey(t.id,t.project)); }
     }

@@ -285,6 +285,7 @@ test('late project creation preserves reopened paths and the current project', a
 
 test('incremental paging deduplicates overlapping boundaries and resumes after a failed middle page', async () => fixture(async (page,data) => {
   data.pageLimit=2; data.threads=[conversation([])];
+  await page.setViewportSize({width:1280,height:1300}); // All replies fit after the retry.
   await manualPolling(page); await reloadPage(page); await page.locator('[data-page=threads]').click(); await page.locator('[data-thread="1"]').click();
   await page.waitForFunction(()=>state.thread && !state.thread.loadingNew);
   let failed=false;

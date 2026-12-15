@@ -4,6 +4,7 @@ const {
 } = require('./helpers.cjs');
 
 test('thread disclosure resizing keeps latest readers at the bottom and does not move selected earlier messages', async () => fixture(async (page,data) => {
+  data.reads[1]=30;
   data.agents=Array.from({length:12},(_,i)=>({id:i+1,project:projectId(1),name:`Reviewer ${i+1} with a descriptive name`,state:'idle'}));
   data.threads=[conversation(Array.from({length:30},(_,i)=>incoming(i+1,`Reply ${i+1}. ${'Detailed project update. '.repeat(8)}`)),{
     members:[0,...data.agents.map(agent=>agent.id)],
@@ -236,6 +237,7 @@ test('open details update status and logs, preserve history scroll and recover f
 
 test('initial unread paging drains a fixed high-water before acknowledging, and later arrivals remain unread', async () => fixture(async (page,data) => {
   data.pageLimit=2; data.threads=[conversation(Array.from({length:9},(_,i)=>incoming(i+1)))]; data.reads[1]=3;
+  await page.setViewportSize({width:1280,height:1300}); // All six replies fit once the pinned snapshot is complete.
   await manualPolling(page); await reloadPage(page); await page.locator('[data-page=threads]').click();
   const middle=await holdRequest(page,/\/threads\/1\/messages\?after=5(?:&|$)/,'GET');
   await page.locator('[data-thread="1"]').click(); await middle.started;
@@ -259,7 +261,8 @@ for (const change of ['confirming a send','hiding the unread button']) {
     if (send) data.pageLimit=2;
     data.reads[1]=send?4:2;
     data.threads=[conversation(Array.from({length:send?4:6},(_,i)=>incoming(i+1)))];
-    await page.setViewportSize({width:1280,height:720});
+    // Leave room for the line of context above the unread divider.
+    await page.setViewportSize({width:1280,height:send?720:840});
     await manualPolling(page); await reloadPage(page);
     const pending=await holdRequest(page,send?'**/messages':/\/threads\/1\/read$/);
     const older=[];
@@ -274,7 +277,7 @@ for (const change of ['confirming a send','hiding the unread button']) {
         await page.locator('#message-form button[type=submit]').click();
       }
       await pending.started; await settle();
-      assert.deepEqual(await messageIds(page),send?[3,4]:[3,4,5,6]);
+      assert.deepEqual(await messageIds(page),send?[3,4]:[2,3,4,5,6]);
       top=await box.evaluate(el=>el.scrollTop);
       assert.ok(top>0 && top<=220,`expected a short scroll range, got ${top}`);
     } finally {pending.release();await pending.remove();}
@@ -282,7 +285,7 @@ for (const change of ['confirming a send','hiding the unread button']) {
     else await page.locator('#thread-unread').waitFor({state:'hidden'});
     await settle();
     assert.deepEqual(older,[]);
-    assert.deepEqual(await messageIds(page),send?[3,4,5]:[3,4,5,6]);
+    assert.deepEqual(await messageIds(page),send?[3,4,5]:[2,3,4,5,6]);
     assert.ok(await box.evaluate((el,before)=>el.scrollTop<before && el.scrollHeight-el.scrollTop-el.clientHeight<2,top));
   }));
 }
@@ -370,7 +373,8 @@ test('a large cached thread keeps the reading position within its budget and can
   data.threads=[conversation(Array.from({length:510},(_,i)=>incoming(i+1)))];
   await manualPolling(page); await reloadPage(page); await page.locator('[data-page=threads]').click();
   const thread=page.locator('[data-thread="1"]');
-  await thread.click(); await page.waitForFunction(()=>state.thread?.last_read===510);
+  await thread.click(); await page.locator('#thread-unread').click();
+  await page.waitForFunction(()=>state.thread?.last_read===510);
   const anchor=page.locator('[data-message="3"]');
   const offset=()=>anchor.evaluate(el=>el.getBoundingClientRect().top-el.parentElement.getBoundingClientRect().top);
   await anchor.evaluate(el=>{const box=el.parentElement;box.scrollTop+=el.getBoundingClientRect().top-box.getBoundingClientRect().top+5;});
@@ -508,7 +512,8 @@ test('rejoining backfills earlier unread messages in order and a failed middle p
   const finalTop=await page.locator('[data-message="5"]').evaluate(node=>node.getBoundingClientRect().top-node.parentElement.getBoundingClientRect().top);
   assert.ok(Math.abs(finalTop-top)<2,`later backfill moved the visible message from ${top} to ${finalTop}`);
   assert.equal(data.requests.filter(r=>r.url.endsWith('/read')).length,0,'the reader is still viewing the retained anchor, not the latest message');
-  await page.evaluate(()=>{getSelection().removeAllRanges();const messages=document.querySelector('#messages');messages.scrollTop=messages.scrollHeight;return markThreadRead();});
+  await page.evaluate(()=>getSelection().removeAllRanges());
+  await page.locator('#thread-unread').click(); await page.waitForFunction(()=>state.thread.last_read===6);
   assert.equal(data.reads[1],6);
 }));
 

@@ -14,6 +14,7 @@
             target.scrollTop = target.scrollHeight;
             target._lastScrollTop = target.scrollTop;
           }
+          if (contentRect.height && target === $('#messages')) markThreadRead();
           continue;
         }
         target.style.setProperty(target.classList.contains('message-head') ? '--head-half-height' : '--message-half-height', `${contentRect.height / 2}px`);
@@ -310,7 +311,6 @@
       mobileMore.classList.toggle('contains-current', !!page && !['overview','threads','usage'].includes(page));
     }
     syncMobileDock(installationRoute ? null : 'overview');
-    const reading = new Set();
     const waitingReceipts = new WeakMap(), waitingClocks = new Map();
     let serverClock = null;
     let selectedAgent = null, agentRequest = 0, agentLoading = null, agentLog = null, agentLifecycle = null, lifecycleLoading = null, agentDiagnostics = null, diagnosticsLoading = null, agentSubscriptions = null, subscriptionsLoading = null;

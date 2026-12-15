@@ -31,6 +31,7 @@
     }
     function resetThread() {
       threadFocusOrigin = null;
+      openAtLatest = false;
       rememberThreadWindow();
       saveVisibleDraft();
       closeThreadDialogs();
@@ -115,7 +116,9 @@
       const messages = $('#messages');
       if (!messages?.getClientRects().length) return;
       const saved = messages._hiddenScroll;
-      if (messages._followLatest) messages.scrollTop = messages.scrollHeight;
+      if (messages._followLatest) {
+        if (!saved || !positionFirstUnread(messages)) messages.scrollTop = messages.scrollHeight;
+      }
       else if (saved) {
         messages.scrollTop = saved.top;
         const anchor = saved.id && $(`[data-message="${saved.id}"]`, messages);

@@ -821,7 +821,13 @@ button.agent-reference { max-width: 100%; min-height: 0; padding: 0; border: 0; 
 .thread-main > .actions { padding: 8px 16px; align-items: center; }
 .thread-main > .actions:not(:has(> button:not([hidden]))):has(> span:empty) { display: none; }
 #thread-older:not([hidden]) { display: block; inline-size: 12em; max-inline-size: 100%; margin: 0 auto 16px; }
-#thread-unread { margin-left: auto; }
+#thread-catchup:empty { display:none; }
+#thread-live, #thread-unread { margin-left: auto; }
+@container conversation (max-width:540px) {
+  #thread-catchup:not(:empty) { order:-1; flex-basis:100%; }
+  #thread-newer span { display:none; }
+  #thread-newer::first-letter { text-transform:uppercase; }
+}
 .messages { --messages-padding:24px; flex:1; min-height:160px; padding:var(--messages-padding) max(var(--messages-padding),calc((100% - 830px)/2)); overflow:auto; overscroll-behavior:contain; background:var(--bg); }
 .messages > .empty { max-width:360px; margin:min(8vh,72px) auto 0; }
 .message { --message-bg:var(--panel); display:grid; grid-template-columns:minmax(0,1fr) 130px; align-items:center; column-gap:16px; max-width:min(100%,906px); width:fit-content; margin-bottom:20px; font-size:14px; }

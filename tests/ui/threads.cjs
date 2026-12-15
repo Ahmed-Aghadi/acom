@@ -477,6 +477,9 @@ test('oversized UTF-8 message and config chunks stay lossless and incomplete tex
   await page.locator('[data-thread="1"]').click(); await pending.started;
   assert.equal(data.requests.filter(r=>r.url.endsWith('/read')).length,0);
   pending.release(); await pending.remove();
+  await page.locator('[data-message="1"]').waitFor();
+  assert.equal(data.reads[1],undefined,'loading the complete text still leaves its unseen lines unread');
+  await page.locator('#thread-unread').click();
   await page.waitForFunction(()=>state.thread?.last_read===1);
   assert.equal(await page.locator('[data-message="1"] .message-text').textContent(),text);
   assert.equal(await page.locator('[data-message]').count(),1);
@@ -595,6 +598,7 @@ test('workspace mobile Back preserves the selected conversation and draft withou
   });
   assert.ok(await page.locator('#messages').evaluate(el=>el.clientHeight>=100),'the mobile conversation leaves useful reading space above the composer');
   assert.equal(await page.locator('#messages').evaluate(el=>el===document.activeElement),true);
+  await page.locator('#thread-unread').click();
   await page.waitForFunction(()=>document.querySelector('#thread-unread').hidden);
   assert.equal(data.reads[1],30);
   await page.locator('#message-form textarea').fill('Keep this mobile draft');
@@ -667,11 +671,13 @@ test('collection contention retains its last page without a connection warning o
   data.threads=[conversation([incoming(1,'First retained message')])];
   await manualPolling(page); await reloadPage(page); await page.locator('[data-page=threads]').click(); await page.locator('[data-thread="1"]').click();
   await page.locator('[data-message="1"]').waitFor();
+  await page.waitForFunction(()=>state.thread.last_read===1);
   const top=await page.locator('#messages').evaluate(node=>node.getBoundingClientRect().top);
   await page.route(/\/agents\?/,route=>route.fulfill({status:409,contentType:'application/json',body:JSON.stringify({error:'collection changed; restart paging without a cursor'})}));
   data.agents[0].status='Force a new collection revision';
   data.threads[0].messages.push(incoming(2,'Arrived during collection contention'));
   await page.evaluate(()=>refresh());
+  await page.waitForFunction(()=>state.thread.last_read===2);
   assert.equal(await page.locator('#connection-banner').isVisible(),false,'changing snapshots are not network outages');
   assert.equal(await page.locator('#live-text').textContent(),'live');
   assert.deepEqual(await messageIds(page),[1,2],'an independent conversation still refreshes');

@@ -56,7 +56,7 @@ These live primarily in [ui.html](../src/ui.html). The browser is a separate sta
 | Machine | Transitions and guard |
 | --- | --- |
 | Polling, paging and details | Loading → current/stale/error. Project, subject, request generation and collection revision must all match before applying results. A stale collection retains its last view while paging restarts. |
-| Conversation navigation | Closed/latest/historical context; loading older/newer messages; unread boundary. Only visible live reading acknowledges messages, and refresh preserves the reader's position. |
+| Conversation navigation | Live reading, restored position and historical context. The opening divider stays fixed while the saved read position advances through consecutive visible replies. Only **Jump to latest** clears skipped replies. See [read progress](../src/ui/05-read-progress.js). |
 | Draft synchronization | Local edit → pending CAS save → saved/conflict/blocked. Per-thread versions and request generations protect edits across tabs, navigation and late responses. See also [drafts.rs](../src/app/drafts.rs). |
 | Outgoing messages | Local pending → saved and reconciled, or failed/uncertain. Pending state is scoped to project/thread; polling and send responses must converge on one message. |
 | Editors and dialogs | Baseline → dirty → submitting → applied/conflict/error. Closing/reopening, project switches and subsequent edits invalidate old responses without discarding newer drafts. |

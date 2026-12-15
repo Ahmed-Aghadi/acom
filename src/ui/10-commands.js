@@ -287,7 +287,7 @@
       }
       if (event.target.closest('#thread-older')) { await olderMessages(); return; }
       if(event.target.closest('#thread-newer')){await newerMessages();return;}
-      if(event.target.closest('#thread-live')){await openThreadReference(state.selectedThread);return;}
+      if(event.target.closest('#thread-live')){await openThreadReference(state.selectedThread,{latest:true});return;}
       if(event.target.closest('#open-message-search')){messageSearch.open('all');return;}
       if(event.target.closest('#thread-message-search')){messageSearch.open('thread');return;}
       const reference=event.target.closest('[data-copy-message-reference], [data-copy-message-link], #receipt-reference, #receipt-link');
@@ -453,7 +453,18 @@
         catch (_) { toast(`Reference: ${reference}`); }
         return;
       }
-      if(event.target.closest('#thread-unread')) {if(state.thread?.messageWindow){await openThreadReference(state.selectedThread);return;} $('#messages').scrollTop = $('#messages').scrollHeight; await markThreadRead(); return; }
+      if (event.target.closest('#thread-first-unread')) {
+        if (state.thread?.messageWindow) await openThreadReference(state.selectedThread);
+        else if (positionFirstUnread($('#messages'))) await markThreadRead();
+        return;
+      }
+      if (event.target.closest('#thread-unread')) {
+        const box = $('#messages');
+        box._alignUnread = false;
+        box.scrollTop = box.scrollHeight;
+        await markThreadRead({latest:true});
+        return;
+      }
       if (event.target.closest('#save-config-as')) {
         if (state.saving || state.configLoading) return;
         if ($('#settings-form').reportValidity()) {
