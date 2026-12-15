@@ -559,11 +559,13 @@
         if (!sameThread) {
           saveVisibleDraft();
           messageSizes.disconnect();
-          $('#thread-main').innerHTML = `<div class="thread-header"><div class="thread-title-row"><button type="button" id="back-to-threads" aria-label="All threads" title="All threads"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m14 5-7 7 7 7M7 12h14"/></svg></button><div class="thread-heading"><span class="thread-kicker" aria-hidden="true">Conversation</span><h2>${esc(t.title)}</h2></div></div><p class="meta" id="thread-summary"></p><details id="thread-details"><summary aria-label="Thread details">Details</summary><div class="thread-details-content"><div class="meta" id="thread-metadata"></div><p class="meta launch-project" id="thread-watch" hidden></p><div class="thread-detail-group"><h3>Share</h3><div class="actions"><button type="button" id="copy-thread">Copy reference</button></div></div><div class="thread-detail-group"><h3>Participants</h3><div class="actions"><button type="button" id="thread-membership"></button><button type="button" id="add-thread-members">Add members</button><button type="button" id="remove-thread-members">Remove members</button></div></div><div class="thread-detail-group"><h3>Manage thread</h3><div class="actions"><button type="button" id="change-thread-access">Change access</button><button type="button" id="toggle-thread-closed"></button><button type="button" id="change-thread-owner">Change owner</button></div></div><details id="thread-history" hidden><summary>Thread history</summary><div id="thread-events" role="region" aria-label="Thread history" tabindex="0"><button type="button" class="small" id="thread-events-older" hidden>Load older changes</button><p id="thread-events-empty" class="meta">No thread changes yet.</p><p id="thread-events-error" class="inline-error" role="status" hidden></p><div id="thread-event-rows"></div></div></details></div></details><button type="button" id="close-thread" aria-label="Dismiss conversation pane" aria-keyshortcuts="Escape" title="Dismiss conversation pane (Esc)"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5l14 14M19 5 5 19"/></svg><span class="visually-hidden">×</span></button><p class="inline-error" id="thread-read-error" role="status" hidden></p></div>
+          $('#thread-main').innerHTML = `<div class="thread-header"><div class="thread-title-row"><button type="button" id="thread-list-toggle" aria-controls="thread-directory">${svgIcon('panel')}</button><button type="button" id="back-to-threads" aria-label="All threads" title="All threads"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m14 5-7 7 7 7M7 12h14"/></svg></button><div class="thread-heading"><span class="thread-kicker" aria-hidden="true">Conversation</span><span class="thread-context"></span><h2>${esc(t.title)}</h2></div></div><p class="meta" id="thread-summary"></p><details id="thread-details"><summary aria-label="Thread details" title="Thread details"><span>Details</span>${svgIcon('info')}</summary><div class="thread-details-content"><div class="meta" id="thread-metadata"></div><p class="meta launch-project" id="thread-watch" hidden></p><div class="thread-detail-group"><h3>Share</h3><div class="actions"><button type="button" id="copy-thread">Copy reference</button></div></div><div class="thread-detail-group"><h3>Participants</h3><div class="actions"><button type="button" id="thread-membership"></button><button type="button" id="add-thread-members">Add members</button><button type="button" id="remove-thread-members">Remove members</button></div></div><div class="thread-detail-group"><h3>Manage thread</h3><div class="actions"><button type="button" id="change-thread-access">Change access</button><button type="button" id="toggle-thread-closed"></button><button type="button" id="change-thread-owner">Change owner</button></div></div><details id="thread-history" hidden><summary>Thread history</summary><div id="thread-events" role="region" aria-label="Thread history" tabindex="0"><button type="button" class="small" id="thread-events-older" hidden>Load older changes</button><p id="thread-events-empty" class="meta">No thread changes yet.</p><p id="thread-events-error" class="inline-error" role="status" hidden></p><div id="thread-event-rows"></div></div></details></div></details><button type="button" id="close-thread" aria-label="Dismiss conversation pane" aria-keyshortcuts="Escape" title="Dismiss conversation pane (Esc)"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5l14 14M19 5 5 19"/></svg><span class="visually-hidden">×</span></button><p class="inline-error" id="thread-read-error" role="status" hidden></p></div>
             <div class="actions"><button type="button" class="small" id="thread-newer" hidden>Load newer messages</button><span class="meta launch-project" id="thread-catchup" role="status"></span><button type="button" class="small" id="thread-live" hidden>Jump to latest</button><button type="button" class="small" id="thread-unread" hidden></button></div>
             <div class="messages" id="messages" role="region" aria-label="Conversation messages" tabindex="0"><button type="button" class="small" id="thread-older" hidden>Load older messages</button>${emptyState('chat', 'No messages yet', 'Start the conversation with a message.')}</div>
-            <p id="thread-readonly" class="meta" hidden>This thread is closed to new messages.<button type="button" id="copy-closed-draft" class="small" hidden>Copy saved draft</button></p><form class="composer" id="message-form" data-draft-project="${t.project}" data-draft-thread="${t.id}"><textarea name="text" aria-label="Message" placeholder="Message this thread" required></textarea><button class="primary"${pendingSends.has(draftKey(t.project, t.id)) ? ' disabled' : ''}>Send</button><span class="composer-hint"><span class="send-shortcut">Enter for a new line · Ctrl / ⌘ + Enter to send</span><details><summary>Tags</summary><input type="text" aria-label="Optional message tags" name="tags" placeholder="Separate tags with commas" maxlength="400"></details></span></form>`;
+            <p id="thread-readonly" class="meta" hidden>This thread is closed to new messages.<button type="button" id="copy-closed-draft" class="small" hidden>Copy saved draft</button></p><form class="composer" id="message-form" data-draft-project="${t.project}" data-draft-thread="${t.id}"><textarea name="text" aria-label="Message" placeholder="Message" rows="1" required></textarea>
+              <button type="submit" class="primary"${pendingSends.has(draftKey(t.project, t.id)) ? ' disabled' : ''}>Send</button><span class="composer-hint"><span class="send-shortcut">Enter for a new line · Ctrl / ⌘ + Enter to send</span><details><summary title="Message tags">${svgIcon('tag')}<span>Tags</span></summary><input type="text" aria-label="Optional message tags" name="tags" placeholder="Separate tags with commas" maxlength="400"></details></span></form>`;
           $('.thread-layout').classList.add('conversation-open');
+          bindThreadListToggle();
           $('#message-form textarea').value = threadDraft(t.project, t.id);
           const draft=draftEntry(t.project,t.id);
           const tags=$('#message-form [name=tags]'); tags.value=draft.tags||''; tags.closest('details').open=!!tags.value;
@@ -571,12 +573,17 @@
           const messages = $('#messages');
           messages.scrollTop = messages.scrollHeight;
           messages._followLatest = !t.messageWindow;
+          messageSizes.observe(messages);
           messages.addEventListener('scroll', () => {
             if (!messages.getClientRects().length) return;
             const top = Math.max(0, messages.scrollTop);
             const previous = messages._lastScrollTop;
             messages._lastScrollTop = top;
-            messages._followLatest = followsLatest(messages);
+            // The browser can deliver scroll before the resize notification.
+            // A bottom-aligned reader is still following during that gap.
+            const shrinking = messages._lastHeight > messages.clientHeight;
+            messages._followLatest = followsLatest(messages) ||
+              (shrinking && messages._followLatest && messages.scrollHeight - top - messages._lastHeight < 36);
             const thread = state.thread;
             pageNearEdge(messages, $('#thread-older'), thread?.messages[0]?.id, top, previous, true);
             if (thread?.messageWindow && thread.windowNewer) {
@@ -606,6 +613,7 @@
         if(!$('#copy-thread-link'))$('#copy-thread').insertAdjacentHTML('afterend','<button type="button" id="copy-thread-link">Copy link</button>');
         const membership = Array.isArray(t.members) ? t.members.includes(0) ? 'You’re a member' : 'You’re viewing an agent-only thread' : 'Membership unavailable';
         const summary = `Thread #${t.id} · ${t.closed ? 'Closed · ' : ''}${threadAccess(t)}${t.watch?.length ? ' · Live' : ''} · ${Array.isArray(t.members) ? `${fmt(t.members.length)} member${t.members.length === 1 ? '' : 's'}` : 'Member count unavailable'} · ${membership}`;
+        setText($('.thread-context'), [`#${t.id}`, t.private ? 'Private' : null, state.project?.name].filter(Boolean).join(' · '));
         setText($('#thread-summary'), summary);
         $('#thread-summary').title = summary;
         setHTML($('#thread-metadata'), `${messageCountLabel(t.total)}${t.messageWindow ? ' at history snapshot' : ''} · Owner: ${agentReference(t.owner, threadAgentName(t.owner))} · Members: ${memberNames(t.members, true)}`);
@@ -638,6 +646,7 @@
         if (!sameThread) {
           threadWindows.delete(key);
           const box = $('#messages');
+          box._lastHeight = box.clientHeight;
           if (cached?.scroll) {
             box._followLatest = false;
             box._hiddenScroll = cached.scroll;

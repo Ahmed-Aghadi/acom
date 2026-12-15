@@ -6,7 +6,18 @@
     const pendingSends = new Set(), pendingMembership = new Set(), pendingUsage = new Set(), pendingProjectRemovals = new Set();
     const outgoingMessages = new Map();
     const messageSizes = new ResizeObserver(entries => {
-      for (const {target, contentRect} of entries) target.style.setProperty(target.classList.contains('message-head') ? '--head-half-height' : '--message-half-height', `${contentRect.height / 2}px`);
+      for (const {target, contentRect} of entries) {
+        if (target.id === 'messages') {
+          // A taller draft or the onscreen keyboard can shrink just the timeline.
+          target._lastHeight = target.clientHeight;
+          if (target._followLatest && contentRect.height && !hasSelectedText(target)) {
+            target.scrollTop = target.scrollHeight;
+            target._lastScrollTop = target.scrollTop;
+          }
+          continue;
+        }
+        target.style.setProperty(target.classList.contains('message-head') ? '--head-half-height' : '--message-half-height', `${contentRect.height / 2}px`);
+      }
     });
     let outgoingSequence = 0;
     const drafts = new Map();
@@ -140,6 +151,9 @@
     icons.chevron = '<path d="m6 9 6 6 6-6"/>';
     icons.pause = '<path d="M8 5v14M16 5v14" stroke-width="3"/>';
     icons.resume = '<path d="M7 4v16l12-8z"/>';
+    icons.info = '<circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-9v.2"/>';
+    icons.tag = '<path d="M3 3h9l9 9-9 9-9-9Z"/><circle cx="8" cy="8" r="1.3"/>';
+    icons.panel = '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M10 4v16M6 8h1m-1 4h1m-1 4h1"/>';
     icons.close = '<rect x="5" y="5" width="14" height="14" rx="2"/>';
     icons.reopen = '<path d="M4 4v6h6M4 10a8 8 0 1 1 1 7"/>';
     const svgIcon = name => `<svg class="icon" viewBox="0 0 24 24" aria-hidden="true">${icons[name] || ''}</svg>`;
@@ -174,6 +188,8 @@
     const themeMedia = matchMedia('(prefers-color-scheme: dark)');
     const themePreference = document.getElementById('theme-preference');
     const layoutPreference = document.getElementById('message-layout-preference');
+    const threadFocusPreference = document.getElementById('thread-focus-preference');
+    const touchScreen = matchMedia('(hover: none) and (pointer: coarse)');
     const compactNavigation = window.acomNavigation.compactNavigation;
     function applyTheme(choice) {
       themePreference.value = ['light','dark'].includes(choice) ? choice : 'system';
@@ -191,9 +207,15 @@
     themeMedia.addEventListener('change', () => { if (themePreference.value === 'system') applyTheme('system'); });
     function applyMessageLayout(choice) {
       layoutPreference.value = ['side','header'].includes(choice) ? choice : 'auto';
-      document.documentElement.dataset.messageLayout = layoutPreference.value === 'auto' ? (compactNavigation.matches ? 'header' : 'side') : choice;
+      const width = document.getElementById('thread-main').clientWidth;
+      const narrow = compactNavigation.matches || (width > 0 && width < 540);
+      document.documentElement.dataset.messageLayout = layoutPreference.value === 'auto' ? (narrow ? 'header' : 'side') : choice;
+    }
+    function applyThreadFocus(choice) {
+      threadFocusPreference.value = ['always','never'].includes(choice) ? choice : 'auto';
     }
     compactNavigation.addEventListener('change', () => applyMessageLayout(layoutPreference.value));
+    new ResizeObserver(() => applyMessageLayout(layoutPreference.value)).observe(document.getElementById('thread-main'));
     themePreference.addEventListener('change', () => {
       savePreference('acom:theme', themePreference.value === 'system' ? null : themePreference.value);
       applyTheme(themePreference.value);
@@ -202,8 +224,13 @@
       savePreference('acom:message-layout', layoutPreference.value === 'auto' ? null : layoutPreference.value);
       applyMessageLayout(layoutPreference.value);
     });
+    threadFocusPreference.addEventListener('change', () => {
+      const choice = threadFocusPreference.value;
+      savePreference('acom:thread-focus', choice === 'auto' ? null : choice);
+    });
     applyTheme(stored('acom:theme'));
     applyMessageLayout(stored('acom:message-layout'));
+    applyThreadFocus(stored('acom:thread-focus'));
     let sidebarPreference = stored('acom:sidebar-collapsed');
     const mobileMore = document.getElementById('mobile-more');
     let sidebarReturnFocus = document.getElementById('sidebar-toggle');
@@ -243,7 +270,8 @@
     document.querySelectorAll('[data-sidebar-toggle]').forEach(button => button.addEventListener('click', () => {
       const opening = document.documentElement.dataset.sidebarCollapsed === 'true';
       if (opening) sidebarReturnFocus = button;
-      applySidebar(!opening, true);
+      if (compactNavigation.matches) applySidebar(!opening, true);
+      else changeReadingWidth(() => applySidebar(!opening, true));
     }));
     mobileMore.addEventListener('click', () => {
       sidebarReturnFocus = mobileMore;

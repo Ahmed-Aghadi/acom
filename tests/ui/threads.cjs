@@ -594,7 +594,7 @@ test('workspace mobile Back preserves the selected conversation and draft withou
     return button && button.getBoundingClientRect().top>=0 && button.getBoundingClientRect().bottom<=innerHeight;
   });
   assert.ok(await page.locator('#messages').evaluate(el=>el.clientHeight>=100),'the mobile conversation leaves useful reading space above the composer');
-  assert.equal(await page.locator('#message-form textarea').evaluate(el=>el===document.activeElement),true);
+  assert.equal(await page.locator('#messages').evaluate(el=>el===document.activeElement),true);
   await page.waitForFunction(()=>document.querySelector('#thread-unread').hidden);
   assert.equal(data.reads[1],30);
   await page.locator('#message-form textarea').fill('Keep this mobile draft');

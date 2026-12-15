@@ -207,7 +207,7 @@ test('an outgoing receipt cannot replace another project or erase its newer draf
   assert.equal(await page.locator('.message').count(),1);
 }));
 
-test('conversation composer keeps its message field above a compact action footer on desktop and phone',async()=>fixture(async(page,data)=>{
+test('the reply field sits above its actions on desktop and beside Send on a phone',async()=>fixture(async(page,data)=>{
   data.threads=[conversation([incoming(1,'Please check this draft'),{id:2,sender:0,at:1720000020,text:'I will review it.'}],{title:'Draft review'})];
   data.reads[1]=2;
   await manualPolling(page);await page.setViewportSize({width:1440,height:850});await reloadPage(page);
@@ -216,9 +216,11 @@ test('conversation composer keeps its message field above a compact action foote
     await page.setViewportSize({width,height:850});
     const layout=await page.locator('#message-form').evaluate(form=>{
       const field=form.querySelector('textarea').getBoundingClientRect(),send=form.querySelector('button.primary').getBoundingClientRect(),box=form.getBoundingClientRect();
-      return {fieldAbove:field.bottom<=send.top+1,fieldWide:field.width>=Math.min(box.width-40,800),sendInside:send.right<=box.right+1,overflow:document.documentElement.scrollWidth-innerWidth};
+      return {fieldAbove:field.bottom<=send.top+1,fieldWide:field.width>=Math.min(box.width-40,800),
+        inline:field.right<send.left && Math.abs(field.bottom-send.bottom)<2 && field.width>=135,
+        sendInside:send.right<=box.right+1,overflow:document.documentElement.scrollWidth-innerWidth};
     });
-    assert.equal(layout.fieldAbove&&layout.fieldWide&&layout.sendInside&&layout.overflow<=0,true,`${width}px: ${JSON.stringify(layout)}`);
+    assert.ok((width===320 ? layout.inline : layout.fieldAbove&&layout.fieldWide) && layout.sendInside&&layout.overflow<=0,`${width}px: ${JSON.stringify(layout)}`);
   }
 }));
 

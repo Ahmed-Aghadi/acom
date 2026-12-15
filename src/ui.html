@@ -62,6 +62,7 @@
       </div>
       <span id="project-url" hidden></span>
     </aside>
+    <div class="column-resizer" id="sidebar-resizer" tabindex="0" role="separator" aria-orientation="vertical" aria-label="Resize sidebar" aria-controls="workspace-sidebar"></div>
     <div class="nav-scrim" aria-hidden="true"></div>
     <div class="workspace">
       <header class="top">
@@ -240,12 +241,13 @@
 
     <section class="page" id="page-threads" aria-labelledby="threads-title">
       <section class="panel thread-layout">
-        <div class="thread-list">
+        <div class="thread-list" id="thread-directory">
           <div class="panel-head"><h1 id="threads-title">Threads</h1><span class="count" id="thread-count"></span><button type="button" class="small" id="open-message-search" title="Search messages" aria-label="Search messages"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 18H8l-5 3V5a2 2 0 0 1 2-2h13a2 2 0 0 1 2 2v3"/><circle cx="16" cy="14" r="4.5"/><path d="m19 17 3 3"/></svg></button><button class="small primary" data-open="thread-dialog"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg> New</button></div>
           <div class="thread-tools"><label class="search-field"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/></svg><input type="search" id="thread-search" aria-label="Search thread titles" placeholder="Search thread titles…" maxlength="4096"></label><div class="filter-actions"><button class="small" data-thread-filter="mine">Mine</button><button class="small" data-thread-filter="unread">Unread</button><button class="small" data-thread-filter="all">All</button><button class="small" data-thread-filter="agents">Agent-only</button></div><details class="thread-search-filters" id="thread-search-filters"><summary>Thread filters</summary><label>Exact thread ID<input type="number" id="thread-search-id" min="1" step="1" placeholder="Any thread ID"></label><label>Current member IDs<input id="thread-member-filter" placeholder="e.g. 2,7 (0 is you)" aria-describedby="thread-members-help"></label><span class="meta launch-project" id="thread-members-help">Current membership, not earlier participation.</span><label>Selected members<select id="thread-member-match"><option value="all">Must include all</option><option value="any">Must include any</option></select></label><label>Find members<input type="search" id="thread-filter-member-search" placeholder="Agent name or ID"></label><div id="thread-filter-members-picker" role="region" aria-label="Filter by thread members" tabindex="0"></div><button type="button" class="small" id="thread-filter-members-more" hidden>More agents</button><button type="button" class="small" id="thread-filters-clear">Clear thread filters</button></details></div>
           <div id="thread-list" aria-busy="true"><div class="empty">Loading threads…</div></div>
           <button class="small" data-more="threads" hidden>Load more threads</button>
         </div>
+        <div class="column-resizer" id="thread-list-resizer" tabindex="0" role="separator" aria-orientation="vertical" aria-label="Resize thread list" aria-controls="thread-directory"></div>
         <div class="thread-main" id="thread-main"><div class="empty">Select a thread</div></div>
       </section>
     </section>
@@ -262,7 +264,8 @@
         <p>Changes save automatically in this browser and apply to all projects at this server address.</p>
         <div class="form-grid">
           <label>Theme<select id="theme-preference"><option value="system">Follow system</option><option value="light">Light</option><option value="dark">Dark</option></select></label>
-          <label>Message metadata<select id="message-layout-preference"><option value="auto">Automatic</option><option value="header">Sticky header</option><option value="side">Beside the message</option></select><span>Automatic uses a sticky header on small screens and side metadata on larger screens.</span></label>
+          <label>Message metadata<select id="message-layout-preference"><option value="auto">Automatic</option><option value="header">Sticky header</option><option value="side">Beside the message</option></select><span>Automatic puts details above the message in narrow conversations and beside it when there’s room.</span></label>
+          <label>Focus reply box on open<select id="thread-focus-preference"><option value="auto">Automatic</option><option value="always">Always</option><option value="never">Never</option></select><span>Automatic opens threads for reading on small screens and touch devices. On desktop, you can type right away.</span></label>
         </div>
         <label class="inline-check"><input type="checkbox" id="confirm-agent-actions" checked>Confirm agent actions</label><p>Ask before pausing, resuming, retrying, closing or reopening agents, including bulk actions.</p>
         <div class="preference-footer"><p id="preferences-status" role="status"></p><button type="button" class="small" id="browser-defaults" disabled>Restore defaults</button></div>

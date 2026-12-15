@@ -1,7 +1,7 @@
     document.addEventListener('submit', async event => {
       if (event.target.id !== 'message-form') return;
       event.preventDefault();
-      const form = event.target, button = $('button', form);
+      const form = event.target, button = $('button[type=submit]', form);
       const { draftProject: project, draftThread: thread } = form.dataset, text = $('[name=text]', form).value;
       const key = draftKey(project, thread), edits = draftEdits.get(key) || 0;
       if (form.hidden || pendingSends.has(key) || !text.trim()) return;
@@ -35,7 +35,7 @@
       finally {
         pendingSends.delete(key); button.disabled = false;
         const current = $('#message-form');
-        if (current?.dataset.draftProject === project && current.dataset.draftThread === thread) $('button', current).disabled = false;
+        if (current?.dataset.draftProject === project && current.dataset.draftThread === thread) $('button[type=submit]', current).disabled = false;
       }
     });
     const agentViews = [
@@ -69,9 +69,10 @@
     function savePreference(key, value) {
       showPreferenceStatus(storeValue(key, value), 'Saved in this browser.');
     }
-    const browserPreferenceKeys = ['acom:theme', 'acom:message-layout', 'acom:confirm-agent-actions'];
+    const browserPreferenceKeys = ['acom:theme', 'acom:message-layout', 'acom:thread-focus', 'acom:confirm-agent-actions'];
     function updateBrowserDefaultsButton() {
-      $('#browser-defaults').disabled = themePreference.value === 'system' && layoutPreference.value === 'auto' && state.confirmAgentActions;
+      $('#browser-defaults').disabled = themePreference.value === 'system' && layoutPreference.value === 'auto' &&
+        threadFocusPreference.value === 'auto' && state.confirmAgentActions;
     }
     function showPreferenceStatus(saved, text) {
       updateBrowserDefaultsButton();
@@ -80,7 +81,7 @@
       status.classList.toggle('inline-error', !saved);
     }
     $('#browser-defaults').addEventListener('click', () => {
-      applyTheme('system'); applyMessageLayout('auto');
+      applyTheme('system'); applyMessageLayout('auto'); applyThreadFocus('auto');
       state.confirmAgentActions = true;
       $('#confirm-agent-actions').checked = true;
       const saved = browserPreferenceKeys.map(key => storeValue(key, null));
@@ -96,6 +97,7 @@
       if (event.key !== null && !browserPreferenceKeys.includes(event.key)) return;
       if (event.key === null || event.key === 'acom:theme') applyTheme(stored('acom:theme'));
       if (event.key === null || event.key === 'acom:message-layout') applyMessageLayout(stored('acom:message-layout'));
+      if (event.key === null || event.key === 'acom:thread-focus') applyThreadFocus(stored('acom:thread-focus'));
       if (event.key === null || event.key === 'acom:confirm-agent-actions') {
         state.confirmAgentActions = stored('acom:confirm-agent-actions') !== 'false';
         $('#confirm-agent-actions').checked = state.confirmAgentActions;
@@ -199,14 +201,10 @@
     bindPageScroll($('#agent-threads-items'), $('#agent-threads-more'), () => agentThreads?.next_cursor);
     bindPageScroll($('#activity'), $('[data-more=activity]'), () => state.pages.activity?.next_before);
     bindPageScroll($('.thread-list'), $('[data-more=threads]'), () => state.pages.threads?.next_cursor);
-    window.addEventListener('resize', () => {
-      const messages = $('#messages');
-      if (messages?._followLatest && messages.getClientRects().length && !hasSelectedText(messages)) messages.scrollTop = messages.scrollHeight;
-    });
     document.addEventListener('keydown', event => {
       if (event.target.matches('#message-form textarea') && event.key === 'Enter' && (event.ctrlKey || event.metaKey) && !event.isComposing) {
         event.preventDefault(); const form = event.target.form;
-        if (!$('button', form).disabled) form.requestSubmit($('button', form));
+        if (!$('button[type=submit]', form).disabled) form.requestSubmit($('button[type=submit]', form));
       }
     });
     document.addEventListener('input', event => {

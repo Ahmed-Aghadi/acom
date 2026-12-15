@@ -55,7 +55,9 @@
       if (!threadFocusOrigin) return;
       const origin = threadFocusOrigin;
       threadFocusOrigin = null;
-      const target = $('#message-form').hidden ? $('#messages') : $('#message-form textarea');
+      const choice = threadFocusPreference.value;
+      const reply = choice === 'always' || (choice === 'auto' && !compactNavigation.matches && !touchScreen.matches);
+      const target = reply && !$('#message-form').hidden ? $('#message-form textarea') : $('#messages');
       const lostFocus = document.activeElement === document.body && !origin.getClientRects().length;
       if ((document.activeElement === origin || lostFocus) && target.getClientRects().length && !document.querySelector('dialog[open]')) {
         target.focus({preventScroll:true});
