@@ -60,12 +60,13 @@
       header strong { font-size:14px; }
       .reader { display:block; }
       #contents { position:static; border:none; padding:16px 0 0; }
-      #browse { display:block; text-align:left; width:100%; font-weight:600; }
+      #browse { display:block; text-align:left; width:100%; min-height:44px; font-weight:600; }
       #browse::after { content:'+'; float:right; }
       #browse[aria-expanded=true]::after { content:'−'; }
       #browse[aria-expanded=false] + #index { display:none; }
       #index { margin-top:10px; max-height:55dvh; }
-      #query { font-size:16px; }
+      #query { font-size:16px; min-height:44px; }
+      #topics a, #adjacent a { min-height:40px; }
       #guide { padding:22px 0 48px; }
       #guide :is(td,th) { padding:8px 6px; }
       #guide table { font-size:14px; }

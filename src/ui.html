@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="viewport" content="width=device-width,initial-scale=1,interactive-widget=resizes-content">
   <title>acom</title>
   <script>
     (() => {
@@ -12,7 +12,7 @@
       document.documentElement.dataset.theme = ['light','dark'].includes(theme) ? theme : matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
       let sidebar;
       try { sidebar = localStorage.getItem('acom:sidebar-collapsed'); } catch (_) {}
-      document.documentElement.dataset.sidebarCollapsed = String(matchMedia('(max-width: 800px)').matches || sidebar === 'true');
+      document.documentElement.dataset.sidebarCollapsed = String(matchMedia('(max-width: 800px), (max-width: 1000px) and (pointer: coarse)').matches || sidebar === 'true');
     })();
   </script>
   <link rel="stylesheet" href="/assets/workspace.css">

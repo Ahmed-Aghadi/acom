@@ -1,11 +1,11 @@
 /* Shared local navigation. Switching panels keeps their DOM, drafts and selections intact. */
 (() => {
   'use strict';
-  const wide = matchMedia('(min-width:801px)');
+  const compactNavigation = matchMedia('(max-width: 800px), (max-width: 1000px) and (pointer: coarse)');
   function orient(root) {
-    root.setAttribute('aria-orientation', wide.matches ? 'vertical' : 'horizontal');
+    root.setAttribute('aria-orientation', compactNavigation.matches ? 'horizontal' : 'vertical');
   }
-  wide.addEventListener('change', () => document.querySelectorAll('.section-tabs').forEach(orient));
+  compactNavigation.addEventListener('change', () => document.querySelectorAll('.section-tabs').forEach(orient));
   function tabs(root, items, {selected=items[0]?.id, onSelect=()=>{}}={}) {
     root.classList.add('section-tabs');
     root.setAttribute('role','tablist');
@@ -213,5 +213,5 @@
       } catch (error) { if (!current()) return; if (error.status !== 409 || attempt === 2) throw error; }
     }
   }
-  window.acomNavigation=Object.freeze({tabs,revealInvalid,jumpMenu,pollVisible,openDialog,activeDialog,pageNearEdge,bindPageScroll,readPages});
+  window.acomNavigation=Object.freeze({compactNavigation,tabs,revealInvalid,jumpMenu,pollVisible,openDialog,activeDialog,pageNearEdge,bindPageScroll,readPages});
 })();

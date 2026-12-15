@@ -174,7 +174,7 @@
     const themeMedia = matchMedia('(prefers-color-scheme: dark)');
     const themePreference = document.getElementById('theme-preference');
     const layoutPreference = document.getElementById('message-layout-preference');
-    const compactNavigation = matchMedia('(max-width: 800px)');
+    const compactNavigation = window.acomNavigation.compactNavigation;
     function applyTheme(choice) {
       themePreference.value = ['light','dark'].includes(choice) ? choice : 'system';
       const theme = themePreference.value === 'system' ? (themeMedia.matches ? 'dark' : 'light') : choice;

@@ -431,6 +431,11 @@
       selection.after($('#settings-jump'));
       settingsTabs=window.acomNavigation.tabs($('#settings-jump'),items,{selected});
     }
+    $('#settings-jump').addEventListener('click',event=>{
+      if (!matchMedia('(max-width:600px)').matches || !event.target.closest('button[role=tab]')) return;
+      const tabs = event.currentTarget;
+      requestAnimationFrame(() => tabs.scrollIntoView({block:'start'}));
+    });
     window.acomNavigation.revealInvalid($('#settings-form'),control=>{
       const panel=control.closest('.settings-section');
       if(panel)settingsTabs?.select(panel.id.replace('settings-',''));

@@ -290,15 +290,18 @@ test('manual browser opens from the dashboard and jump menu and follows offline 
     assert.equal(await mobile.locator('html').getAttribute('data-theme'),'dark');
     assert.equal(await mobile.locator('#query').isVisible(),false);
     await capture(mobile,'phone');
+    assert.ok(await mobile.locator('#browse').evaluate(button=>button.getBoundingClientRect().height>=44));
     await mobile.locator('#browse').click();
     await mobile.locator('#query').fill('preferences');
     assert.equal(await mobile.locator('#topics a').first().textContent(),'Agent preferences');
+    assert.ok(await mobile.locator('#query,#topics a').evaluateAll(items=>items.every(el=>el.getBoundingClientRect().height>=40)));
     await capture(mobile,'phone-search');
     await mobile.locator('#topics [href="#agent-preferences"]').click();
     await mobile.getByRole('heading',{name:'Agent preferences'}).waitFor();
     assert.equal(await mobile.locator('#query').isVisible(),false);
     assert.equal(await home.locator('#agent-search').inputValue(),'retained search');
     await capture(mobile,'phone-topic');
+    await mobile.setViewportSize({width:320,height:568});
     for(const {id,title} of topics) {
       await mobile.goto(base+'/help#'+id);
       await mobile.getByRole('heading',{name:title,level:1,exact:true}).waitFor();

@@ -622,10 +622,17 @@ for(const width of [375,1280])test(`activity shows reported work, pages on upwar
   assert.ok(Math.abs((await marker.boundingBox()).y-baseline.y)<2);
   await page.locator('#agent-tabs-configuration').click();await page.locator('#agent-permissions > summary').click();
   const group=await openGrantScope(page,'launched'),heading=group.locator('.permission-head'),row=group.locator('[data-action-row=pause]');
-  await heading.waitFor();assert.equal(await heading.textContent(),'Allowed actionWhen the target agent is');
+  await row.waitFor();
+  assert.equal(await heading.isVisible(),width>600);
+  assert.equal(await heading.textContent(),'Allowed actionWhen the target agent is');
   const aligned=await row.evaluate(row=>{
     const states=row.querySelector('.permission-states'),h=row.parentElement.querySelector('.permission-head > :last-child');
-    return states.getBoundingClientRect().left===h.getBoundingClientRect().left && parseInt(getComputedStyle(states).borderLeftWidth)>0 && row.scrollWidth<=row.clientWidth;
+    if(row.scrollWidth>row.clientWidth)return false;
+    if(innerWidth<=600) {
+      const action=row.querySelector('.permission-action-label').getBoundingClientRect();
+      return action.bottom<=states.getBoundingClientRect().top && [...states.querySelectorAll('label')].every(label=>label.getBoundingClientRect().height>=40);
+    }
+    return states.getBoundingClientRect().left===h.getBoundingClientRect().left && parseInt(getComputedStyle(states).borderLeftWidth)>0;
   });assert.equal(aligned,true);
   await row.scrollIntoViewIfNeeded();await shot('delegated-states');
   data.backups=[{id:1,session:'sample-session',provider:'claude',provider_version:'test',files:2,bytes:2540,captured_at:stamp,status:'captured'}];
