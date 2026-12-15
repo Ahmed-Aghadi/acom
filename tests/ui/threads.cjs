@@ -18,7 +18,7 @@ test('identical local thread and message IDs retain separate drafts, read acknow
   assert.equal(await page.locator('#message-form textarea').inputValue(),'');
   assert.equal(data.projectReads[`${projectId(2)}:1`],1);
   assert.equal(data.projectReads[`${projectId(1)}:1`],undefined,'a blocked receipt in another project does not share read state');
-  await page.locator('#message-form textarea').fill('Reply in second project');await page.locator('#message-form button').click();
+  await page.locator('#message-form textarea').fill('Reply in second project');await page.locator('#message-form button[type=submit]').click();
   await page.waitForFunction(()=>!pendingSends.size);
   assert.equal(data.threads[0].messages.length,1);assert.equal(data.threads[1].messages.at(-1).text,'Reply in second project');
   held.release();await held.remove();await page.waitForFunction(()=>reading.size===0);
@@ -341,7 +341,7 @@ test('mobile sidebar defaults closed and navigation gives the conversation the v
   await page.locator('[data-page=threads]').click();
   assert.equal(await page.locator('#sidebar-toggle').getAttribute('aria-expanded'),'false');
   await page.locator('[data-thread="1"]').click();
-  assert.ok(await page.locator('#message-form button').evaluate(node=>node.getBoundingClientRect().bottom<=innerHeight));
+  assert.ok(await page.locator('#message-form button[type=submit]').evaluate(node=>node.getBoundingClientRect().bottom<=innerHeight));
   assert.ok(await page.locator('#messages').evaluate(node=>node.clientHeight>=100));
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
 }));
@@ -358,7 +358,7 @@ test('thread identifiers are visible and copyable for references in another conv
   assert.equal(await page.evaluate(() => navigator.clipboard.readText()), 'thread #1');
   await page.locator('[data-thread="2"]').click();
   await page.locator('#message-form textarea').fill('See thread #1');
-  await page.locator('#message-form button').click();
+  await page.locator('#message-form button[type=submit]').click();
   await page.locator('[data-message] .message-text').waitFor();
   assert.equal(data.threads[1].messages[0].text, 'See thread #1');
 }));
@@ -590,7 +590,7 @@ test('workspace mobile Back preserves the selected conversation and draft withou
   assert.equal(await page.locator('.thread-list').isVisible(),true);
   await page.locator('[data-thread="1"]').click();
   await page.waitForFunction(()=>{
-    const button=document.querySelector('#message-form button');
+    const button=document.querySelector('#message-form button[type=submit]');
     return button && button.getBoundingClientRect().top>=0 && button.getBoundingClientRect().bottom<=innerHeight;
   });
   assert.ok(await page.locator('#messages').evaluate(el=>el.clientHeight>=100),'the mobile conversation leaves useful reading space above the composer');
@@ -631,7 +631,7 @@ test('workspace mobile Back preserves the selected conversation and draft withou
   await page.setViewportSize({width:1280,height:900});
   assert.equal(await page.locator('.thread-list').isVisible(),true);
   assert.equal(await page.locator('#thread-main').isVisible(),true);
-  assert.equal(await page.locator('#message-form button').evaluate(el=>el.getBoundingClientRect().bottom<=innerHeight),true,'the composer stays in view after changing to a desktop viewport');
+  assert.equal(await page.locator('#message-form button[type=submit]').evaluate(el=>el.getBoundingClientRect().bottom<=innerHeight),true,'the composer stays in view after changing to a desktop viewport');
   await page.waitForFunction(()=>{
     const messages=document.querySelector('#messages');
     return messages.scrollHeight-messages.scrollTop-messages.clientHeight<36;
@@ -696,7 +696,7 @@ test('sending messages appear immediately, remain copyable, and confirm without 
   await manualPolling(page); await reloadPage(page); await page.locator('[data-page=threads]').click(); await page.locator('[data-thread="1"]').click();
   const pending=await holdRequest(page,'**/messages');
   const text='Keep exact text <tag>\nwith another line';
-  await page.locator('#message-form textarea').fill(text); await page.locator('#message-form button').click(); await pending.started;
+  await page.locator('#message-form textarea').fill(text); await page.locator('#message-form button[type=submit]').click(); await pending.started;
   assert.equal(await page.locator('.message.sending .message-text').textContent(),text);
   assert.equal(await page.locator('.message-delivery').textContent(),'Sending…');
   assert.equal(await page.locator('.message.sending').evaluate(node=>getComputedStyle(node).opacity),'1');
@@ -724,7 +724,7 @@ test('post confirmations cannot skip intervening peer messages or duplicate page
   const started=page.waitForRequest(request=>request.method()==='GET'&&pattern.test(request.url()),{timeout:5000});
   await page.evaluate(()=>{window.heldMessagePoll=refreshThread();}); await started;
   data.threads[0].messages.push(incoming(11,'Intervening peer message'));
-  await page.locator('#message-form textarea').fill('Confirmed outgoing'); await page.locator('#message-form button').click();
+  await page.locator('#message-form textarea').fill('Confirmed outgoing'); await page.locator('#message-form button[type=submit]').click();
   await page.waitForFunction(()=>document.querySelector('#message-form textarea').value==='');
   assert.deepEqual(await messageIds(page),[10,12]);
   assert.deepEqual(await page.evaluate(()=>state.thread.messages.map(message=>message.id)),[10]);
@@ -740,12 +740,12 @@ test('post confirmations cannot skip intervening peer messages or duplicate page
 test('definite message rejections show Failed, retain the draft, and permit an explicit retry', async () => fixture(async (page,data) => {
   data.threads=[conversation([])]; data.messageFailure=true; data.messageFailureStatus=400;
   await manualPolling(page); await reloadPage(page); await page.locator('[data-page=threads]').click(); await page.locator('[data-thread="1"]').click();
-  await page.locator('#message-form textarea').fill('Retry this rejected message'); await page.locator('#message-form button').click();
+  await page.locator('#message-form textarea').fill('Retry this rejected message'); await page.locator('#message-form button[type=submit]').click();
   await page.waitForFunction(()=>document.querySelector('.message.failed'));
   assert.match(await page.locator('.message-delivery').textContent(),/^Failed/);
   assert.equal(await page.locator('#message-form textarea').inputValue(),'Retry this rejected message');
   assert.equal(data.threads[0].messages.length,0);
-  data.messageFailure=false; await page.locator('#message-form button').click();
+  data.messageFailure=false; await page.locator('#message-form button[type=submit]').click();
   await page.waitForFunction(()=>document.querySelector('#message-form textarea').value==='');
   assert.equal(await page.locator('.message').count(),1);
   assert.equal(await page.locator('.message-delivery').count(),0);
@@ -862,7 +862,7 @@ test('new-message divider excludes own, catch-up, pending and agent-only message
   assert.equal(await page.locator('[data-unread-divider]').count(),0);
   const receipt=await holdMessageReceipt(page);
   try {
-    await page.locator('#message-form textarea').fill('Pending own reply'); await page.locator('#message-form button').click(); await receipt.started;
+    await page.locator('#message-form textarea').fill('Pending own reply'); await page.locator('#message-form button[type=submit]').click(); await receipt.started;
     assert.equal(await page.locator('[data-unread-divider]').count(),0,'a local outgoing attempt cannot create an unread boundary');
   } finally {receipt.release();await receipt.remove();}
   await page.waitForFunction(()=>pendingSends.size===0);

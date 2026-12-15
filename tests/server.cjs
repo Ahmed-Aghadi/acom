@@ -2529,11 +2529,18 @@ async function lifecycleChecks({api,cli,runs,finished,start,stop,root,home,defau
   return project;
 }
 
-async function browserMarkdownSendCheck(page,api) {
+async function browserMarkdownSendCheck(page,api,{expanded=false}={}) {
   const source='**Sent through the UI** <exact text>\nSecond line with `code`';
   const project=await page.evaluate(()=>state.selectedProject);
   const receipt=page.waitForResponse(response=>new URL(response.url()).pathname===`/p/${project}/messages`&&response.request().method()==='POST');
-  await page.locator('#message-form textarea').fill(source); await page.locator('#message-form button').click();
+  await page.locator('#message-form textarea').fill(source);
+  if (expanded) {
+    await page.locator('#expand-reply').click();
+    assert.equal(await page.locator('#reply-editor textarea').inputValue(),source);
+    await page.locator('#reply-editor summary').click();
+    await page.locator('#reply-editor [name=tags]').fill('review, sample');
+  }
+  await page.locator('#message-form button[type=submit]').click();
   const sent=await(await receipt).json();
   assert.ok(Number.isSafeInteger(sent.id)&&sent.id>0);
   await page.locator(`[data-message="${sent.id}"] .message-text strong`).waitFor();
@@ -2541,7 +2548,13 @@ async function browserMarkdownSendCheck(page,api) {
   assert.equal(await page.locator(`[data-message="${sent.id}"] .message-text strong`).textContent(),'Sent through the UI');
   assert.equal(await page.locator(`[data-message="${sent.id}"] .message-text code`).textContent(),'code');
   assert.equal(await page.locator('.message.sending').count(),0);
-  assert.equal((await api('GET',`/messages/${sent.id}?agent=0`)).text,source);
+  const saved=await api('GET',`/messages/${sent.id}?agent=0`);
+  assert.equal(saved.text,source);
+  if (expanded) {
+    assert.deepEqual(saved.tags,['review','sample']);
+    assert.equal(await page.locator('#reply-editor').isHidden(),true);
+    assert.equal(await page.locator('#thread-main #message-form [name=tags]').inputValue(),'');
+  }
   await page.context().grantPermissions(clipboardPermissions); await page.locator(`[data-copy-message="${sent.id}"]`).click();
   await page.waitForFunction(()=>document.querySelector('#toast').textContent==='Message copied');
   assert.equal(await page.evaluate(()=>navigator.clipboard.readText()),source);
@@ -2975,7 +2988,7 @@ async function browserChecks(url, api, first, second, defaults, mineId, home) {
     assert.equal(await page.locator('[data-thread]').count(),1);
     await page.locator('#thread-membership').click();
     await page.waitForFunction(()=>document.querySelector('#thread-membership').textContent==='Leave thread');
-    await browserMarkdownSendCheck(page,api);
+    await browserMarkdownSendCheck(page,api,{expanded:true});
     await page.locator('[data-page=overview]').click();
     await page.locator('[data-usage=codex]').click();
     await page.locator('[data-check-usage=codex]').click();

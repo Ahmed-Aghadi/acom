@@ -1,5 +1,5 @@
 const {
-  test, assert, path, fixture, manualPolling, reloadPage, openSidebar, openThreadDetails, conversation, incoming
+  test, assert, holdMessageReceipt, path, fixture, manualPolling, reloadPage, openSidebar, openThreadDetails, conversation, incoming
 } = require('./helpers.cjs');
 
 async function capture(page, name) {
@@ -206,6 +206,95 @@ test('desktop sidebars resize with a mouse or keyboard and remember width indepe
   await page.locator('#close-thread').click();await capture(page,'desktop-no-conversation');
 }));
 
+test('the expanded reply editor preserves one draft, selection, tags and keyboard submission on desktop and mobile',async()=>fixture(async(page,data)=>{
+  await openConversation(page,data,1280,860);
+  const field=page.locator('#message-form textarea'), expand=page.locator('#expand-reply'), editor=page.locator('#reply-editor');
+  assert.equal(await expand.count(),1);
+  const text=Array.from({length:35},(_,i)=>'Line '+(i+1)+' of the draft, ready for review.').join('\n');
+  await field.fill(text);
+  for (const [width,height] of [[1280,860],[320,568],[390,844],[700,390]]) {
+    await page.setViewportSize({width,height});await settle(page);
+    await field.evaluate(el=>{window.originalField=el;el.setSelectionRange(3,14);});
+    await expand.click();await editor.waitFor();
+    const form=editor.locator('#message-form');
+    await page.evaluate(()=>refresh());
+    assert.equal(await page.locator('#message-form').count(),1);
+    assert.equal(await field.evaluate(el=>el===window.originalField && el===document.activeElement),true);
+    assert.deepEqual(await field.evaluate(el=>[el.selectionStart,el.selectionEnd]),[3,14]);
+    assert.equal(await field.inputValue(),text);
+    const box=await field.boundingBox(), send=await form.locator('.primary').boundingBox();
+    assert.ok(box.height>=height*.54 && box.width>=width*.78,JSON.stringify({width,height,box}));
+    assert.ok(send.y+send.height<=height && send.x+send.width<=width);
+    await capture(page,'expanded-reply-'+width);
+    await page.keyboard.press('Escape');await editor.waitFor({state:'hidden'});
+    await page.locator('#thread-main #message-form').waitFor();
+    assert.equal(await field.inputValue(),text);
+    assert.equal(await page.locator('#messages').isVisible(),true);
+  }
+  await page.setViewportSize({width:375,height:667});
+  await expand.click();
+  await editor.locator('summary').click();await editor.locator('[name=tags]').fill('review, update');
+  await field.fill('Edited in the larger view');
+  await editor.locator('.dialog-close').click();await expand.waitFor();
+  assert.equal(await field.inputValue(),'Edited in the larger view');
+  await expand.click();await field.press('Control+Enter');
+  await editor.waitFor({state:'hidden'});await expand.waitFor();
+  assert.equal(await field.inputValue(),'');
+  assert.equal(await page.locator('#message-form [name=tags]').inputValue(),'');
+  const sends=data.requests.filter(r=>r.url==='/messages');
+  assert.equal(sends.length,1);assert.deepEqual(sends[0].body.tags,['review','update']);
+  assert.equal(sends[0].body.text,'Edited in the larger view');
+}));
+
+test('an expanded draft survives errors and late receipts and returns to the thread if it closes',async()=>fixture(async(page,data)=>{
+  await openConversation(page,data);
+  const expand=page.locator('#expand-reply'), editor=page.locator('#reply-editor');
+  assert.equal(await expand.count(),1);
+  await expand.click();
+  const field=editor.locator('textarea'),send=editor.locator('button.primary');
+  data.messageFailureStatus=400;data.messageFailure=true;await field.fill('A message to retry');await send.click();
+  await page.waitForFunction(()=>!pendingSends.size);
+  const status=editor.locator('#reply-delivery');
+  assert.equal(await status.isVisible(),true);
+  assert.match(await status.innerText(),/not sent.*Message send failed/i);
+  assert.equal(await field.inputValue(),'A message to retry');
+  data.messageFailure=false;
+  const gate=await holdMessageReceipt(page);
+  try {
+    await send.click();await gate.started;
+    assert.equal(await send.isDisabled(),true);
+    assert.equal(await status.innerText(),'Sending…');
+    await field.fill('A newer draft');
+  } finally {gate.release();await gate.remove();}
+  await page.waitForFunction(()=>pendingSends.size===0);
+  assert.equal(await field.inputValue(),'A newer draft');
+  assert.match(await status.innerText(),/Message sent/);
+  data.threads[0].closed=true;await page.evaluate(()=>refresh());
+  assert.equal(await editor.isHidden() && await expand.isHidden(),true);
+  assert.equal(await page.locator('#copy-closed-draft').isVisible(),true);
+  assert.equal(await page.locator('#thread-main #message-form textarea').inputValue(),'A newer draft');
+  data.threads[0].closed=false;await page.evaluate(()=>refresh());
+  await expand.click();await page.evaluate(()=>dismissConversation());
+  assert.equal(await editor.isHidden(),true);
+  assert.equal(await page.locator('#message-form').count(),0);
+}));
+
+test('the expanded editor distinguishes an uncertain send and requires a deliberate retry',async()=>fixture(async(page,data)=>{
+  await openConversation(page,data);
+  data.messageFailure=true;
+  await page.locator('#expand-reply').click();
+  const field=page.locator('#reply-editor textarea'), send=page.locator('#reply-editor .primary');
+  await field.fill('Did this reach you?');await send.click();
+  await page.waitForFunction(()=>pendingSends.size===0);
+  assert.match(await page.locator('#reply-delivery').innerText(),/Delivery unconfirmed.*check the conversation/i);
+  assert.equal(await field.inputValue(),'Did this reach you?');
+  page.once('dialog',dialog=>dialog.dismiss());
+  await send.click();
+  assert.equal(data.requests.filter(r=>r.url==='/messages').length,1);
+  await page.keyboard.press('Escape');await page.locator('#expand-reply').waitFor();
+  assert.equal(await page.locator('.message.unconfirmed').count(),1);
+}));
+
 test('a phone keyboard that only resizes the visual viewport leaves the active reply and Send visible',async()=>fixture(async(page,data)=>{
   await openConversation(page,data);
   const field=page.locator('#message-form textarea');
@@ -217,6 +306,12 @@ test('a phone keyboard that only resizes the visual viewport leaves the active r
   await field.fill('One\nTwo\nThree\nFour\nFive\nSix\nSeven');await shrink(340);await settle(page);
   assert.ok(await sendBottom()<=340);
   assert.ok(await page.locator('#messages').evaluate(el=>el.clientHeight>64 && el.scrollHeight-el.scrollTop-el.clientHeight<2));
+  await page.locator('#expand-reply').click();
+  await shrink(320);await settle(page);
+  assert.ok(await sendBottom()<=320);
+  assert.ok(await field.evaluate(el=>el.clientHeight>=135));
+  await capture(page,'keyboard-expanded');
+  await page.keyboard.press('Escape');
   await shrink(667);await settle(page);
   assert.ok(await sendBottom()>600);
 }));
@@ -236,14 +331,16 @@ test('a touch phone in landscape keeps the single conversation pane and opens fo
     assert.equal(await phone.locator('#workspace-sidebar,#thread-directory,.column-resizer').filter({visible:true}).count(),0);
     assert.ok(await phone.locator('#messages').evaluate(el=>el.clientHeight>=245 && el.clientWidth>=800));
     await capture(phone,'landscape-conversation');
+    await phone.locator('#expand-reply').tap();await phone.locator('#reply-editor textarea').fill('Typed in landscape');
     await phone.setViewportSize({width:390,height:844});await settle(phone);
-    await phone.locator('#back-to-threads').tap();
+    assert.equal(await phone.locator('#reply-editor textarea').inputValue(),'Typed in landscape');
+    await phone.locator('#reply-editor .dialog-close').tap();await phone.locator('#back-to-threads').tap();
     assert.equal(await phone.locator('#thread-directory').isVisible(),true);
     assert.equal(await phone.evaluate(()=>localStorage.getItem('acom:sidebar-collapsed')),null);
   } finally {await context.close();}
 }));
 
-test('resizing the conversation keeps an older message in view',async()=>fixture(async(page,data)=>{
+test('resizing the conversation keeps an older message in view and never reads a hidden arrival',async()=>fixture(async(page,data)=>{
   await openConversation(page,data,1280,720,65);
   const messages=page.locator('#messages');
   const anchor=()=>messages.evaluate(el=>{
@@ -265,6 +362,11 @@ test('resizing the conversation keeps an older message in view',async()=>fixture
     await assertAnchor();
   }
   await page.locator('#thread-list-toggle').click();await settle(page);
+  await assertAnchor();
+  await page.locator('#expand-reply').click();await page.locator('#reply-editor textarea').fill('draft');
+  data.threads[0].messages.push(incoming(66,'Arrived during editing'));await page.evaluate(()=>refresh());
+  assert.equal(data.reads[1],65);
+  await page.keyboard.press('Escape');await page.locator('#expand-reply').waitFor();await settle(page);
   await assertAnchor();
   await page.locator('#thread-list-toggle').click();await settle(page);
   await assertAnchor();
@@ -296,6 +398,41 @@ test('focus changes from another tab apply on next open and malformed preference
   await page.locator('#thread-focus-preference').selectOption('always');
   assert.match(await page.locator('#preferences-status').textContent(),/storage is unavailable/);
   assert.equal(await page.locator('#thread-focus-preference').inputValue(),'always');
+}));
+
+test('expanding or returning from a long reply keeps the part being reviewed in view', async()=>fixture(async(page,data)=>{
+  await openConversation(page,data);
+  const field=page.locator('#message-form textarea'),expand=page.locator('#expand-reply');
+  const move=async fraction=>{
+    await field.evaluate((el,value)=>{el.scrollTop=value*(el.scrollHeight-el.clientHeight);},fraction);
+    await settle(page);
+  };
+  const position=()=>field.evaluate(el=>el.scrollTop/(el.scrollHeight-el.clientHeight));
+  const text=Array.from({length:150},(_,index)=>'Paragraph '+index).join('\n');
+  await field.fill(text);await move(1);
+  await expand.click();await settle(page);
+  assert.ok(await position()>.95,'the last line stays visible');
+  await move(.35);
+  await page.keyboard.press('Escape');await expand.waitFor();await settle(page);
+  assert.ok(Math.abs(await position()-.35)<.08,'reviewing an earlier passage survives Escape');
+  await expand.click();await settle(page);
+  assert.ok(Math.abs(await position()-.35)<.08,'expanding preserves an earlier passage');
+  await field.press('Control+End');await field.press('Enter');await field.press('A');await settle(page);
+  await page.locator('#reply-editor .dialog-close').click();await expand.waitFor();await settle(page);
+  assert.ok(await position()>.95,'edits to the last line stay visible after closing');
+  assert.equal(await field.inputValue(),text+'\nA');
+}));
+
+test('manual desktop textarea height survives a round trip through the expanded editor and never holds it small',async()=>fixture(async(page,data)=>{
+  await openConversation(page,data,1280,860);
+  const field=page.locator('#message-form textarea');
+  await field.evaluate(el=>el.style.height='164px');
+  await page.locator('#expand-reply').click();
+  assert.ok((await field.boundingBox()).height>=600);
+  await page.locator('#reply-editor .dialog-close').click();await page.locator('#expand-reply').waitFor();
+  assert.equal((await field.boundingBox()).height,164);
+  await page.setViewportSize({width:375,height:667});await settle(page);
+  assert.ok((await field.boundingBox()).height<=48);
 }));
 
 test('cancelled divider drags roll back and desktop widths survive a narrow window without saving the constrained value',async()=>fixture(async(page,data)=>{

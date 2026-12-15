@@ -271,7 +271,7 @@ for (const change of ['confirming a send','hiding the unread button']) {
       await page.locator('[data-page=threads]').click(); await page.locator('[data-thread="1"]').click();
       if (send) {
         await page.locator('#message-form textarea').fill('A line of text\n'.repeat(11));
-        await page.locator('#message-form button').click();
+        await page.locator('#message-form button[type=submit]').click();
       }
       await pending.started; await settle();
       assert.deepEqual(await messageIds(page),send?[3,4]:[3,4,5,6]);

@@ -95,7 +95,7 @@ test('thread creation resets the form and opens a working composer', async () =>
   assert.equal(await page.locator('#thread-form [name=title]').inputValue(), '');
   assert.deepEqual(data.threads[0].members, [0, '1', 'group:review']);
   await page.keyboard.type('Check the fix');
-  await page.locator('#message-form button').click();
+  await page.locator('#message-form button[type=submit]').click();
   await page.locator('[data-message] .message-text').waitFor();
   assert.equal(await page.locator('.message-text').textContent(), 'Check the fix');
   assert.equal(await page.locator('#message-form textarea').inputValue(), '');
@@ -169,15 +169,15 @@ test('workspace a pending send stays single-flight after close and reopen and re
   await page.locator('[data-thread="1"]').click();
   await page.locator('#message-form textarea').fill('Submitted message');
   const pending=await holdRequest(page,'**/messages');
-  await page.locator('#message-form button').click(); await pending.started;
+  await page.locator('#message-form button[type=submit]').click(); await pending.started;
   await page.locator('#close-thread').click(); await page.locator('[data-thread="1"]').click();
-  assert.equal(await page.locator('#message-form button').isDisabled(),true);
+  assert.equal(await page.locator('#message-form button[type=submit]').isDisabled(),true);
   await page.locator('#message-form textarea').fill('Newer unsent draft');
   await page.evaluate(()=>document.querySelector('#message-form').requestSubmit());
   await page.evaluate(()=>refresh());
-  assert.equal(await page.locator('#message-form button').isDisabled(),true,'polling cannot unlock an in-flight send in the reopened pane');
+  assert.equal(await page.locator('#message-form button[type=submit]').isDisabled(),true,'polling cannot unlock an in-flight send in the reopened pane');
   pending.release(); await pending.remove();
-  await page.waitForFunction(()=>!document.querySelector('#message-form button').disabled);
+  await page.waitForFunction(()=>!document.querySelector('#message-form button[type=submit]').disabled);
   assert.equal(await page.locator('#message-form textarea').inputValue(),'Newer unsent draft');
   assert.deepEqual(data.threads[0].messages.map(m=>m.text),['Submitted message']);
   assert.equal(data.requests.filter(r=>r.url==='/messages').length,1);
@@ -186,7 +186,7 @@ test('workspace a pending send stays single-flight after close and reopen and re
   await page.waitForFunction(() => refreshPending === 0);
   await reloadPage(page); await page.locator('[data-page=threads]').click(); await page.locator('[data-thread="1"]').click();
   assert.equal(await page.locator('#message-form textarea').inputValue(),'Newer unsent draft');
-  await page.locator('#message-form button').click();
+  await page.locator('#message-form button[type=submit]').click();
   await page.waitForFunction(()=>document.querySelector('#message-form textarea').value==='');
   assert.deepEqual(data.threads[0].messages.map(m=>m.text),['Submitted message','Newer unsent draft']);
 }));
@@ -195,7 +195,7 @@ test('an outgoing receipt cannot replace another project or erase its newer draf
   data.threads=[conversation([]),conversation([],{id:2,project:projectId(2),title:'Other project'})];
   await manualPolling(page); await reloadPage(page); await page.locator('[data-page=threads]').click(); await page.locator('[data-thread="1"]').click();
   const receipt=await holdMessageReceipt(page);
-  await page.locator('#message-form textarea').fill('Sent in first project'); await page.locator('#message-form button').click(); await receipt.started;
+  await page.locator('#message-form textarea').fill('Sent in first project'); await page.locator('#message-form button[type=submit]').click(); await receipt.started;
   await page.locator('#project-select').selectOption(projectId(2)); await page.locator('[data-thread="2"]').click();
   await page.locator('#message-form textarea').fill('Other project draft');
   receipt.release(); await receipt.remove(); await page.waitForFunction(()=>pendingSends.size===0);
@@ -231,10 +231,10 @@ test('bounded stalled message receipt becomes unconfirmed and releases the compo
   const held=await holdMessageReceipt(page);
   try{
     await page.locator('#message-form textarea').fill('Fictional pending reply');
-    await page.locator('#message-form button').click();await held.started;
+    await page.locator('#message-form button[type=submit]').click();await held.started;
     await page.waitForFunction(()=>pendingSends.size===0,null,{timeout:2000});
     assert.match(await page.locator('[data-pending-message] .message-delivery').textContent(),/Delivery unconfirmed/);
-    assert.equal(await page.locator('#message-form button').isEnabled(),true);
+    assert.equal(await page.locator('#message-form button[type=submit]').isEnabled(),true);
     assert.equal(await page.locator('#message-form textarea').inputValue(),'Fictional pending reply');
     assert.equal(data.threads[0].messages.length,1,'server committed the message');
     assert.equal(data.requests.filter(row=>row.url==='/messages').length,1,'no blind retry');

@@ -154,7 +154,7 @@ test('chat Markdown pending receipt and polling reuse selected rendered content 
   data.threads=[conversation([])];
   await manualPolling(page); await reloadPage(page); await page.locator('[data-page=threads]').click(); await page.locator('[data-thread="1"]').click();
   const receipt=await holdMessageReceipt(page);
-  await page.locator('#message-form textarea').fill(source); await page.locator('#message-form button').click(); await receipt.started;
+  await page.locator('#message-form textarea').fill(source); await page.locator('#message-form button[type=submit]').click(); await receipt.started;
   assert.equal(await page.locator('.message.sending strong').textContent(),'Review update');
   assert.equal(await page.locator('.message.sending code').textContent(),'x < y');
   await page.context().grantPermissions(clipboardPermissions);
@@ -164,7 +164,7 @@ test('chat Markdown pending receipt and polling reuse selected rendered content 
   await page.evaluate(()=>refreshThread());
   assert.equal(await page.locator('#messages .message').count(),1);
   receipt.release(); await receipt.remove();
-  await page.waitForFunction(()=>!document.querySelector('#message-form button').disabled);
+  await page.waitForFunction(()=>!document.querySelector('#message-form button[type=submit]').disabled);
   await page.evaluate(()=>refreshThread());
   assert.deepEqual(await messageIds(page),[1]);
   assert.equal(await page.locator('[data-pending-message]').count(),0);
@@ -213,5 +213,5 @@ test('chat Markdown wide code and tables scroll inside mobile messages without w
     return ['auto','scroll'].includes(getComputedStyle(scroller).overflowX)&&scroller.scrollWidth>scroller.clientWidth&&bounds.left>=messages.left&&bounds.right<=messages.right;
   }),true,`${selector} scrolls inside the message viewport`);
   assert.equal(await message.locator('pre').evaluate(node=>getComputedStyle(node).overflowX==='auto'&&node.scrollWidth>node.clientWidth),true,'wide code stays horizontally scrollable');
-  assert.equal(await page.locator('#message-form button').evaluate(node=>node.getBoundingClientRect().bottom<=innerHeight),true);
+  assert.equal(await page.locator('#message-form button[type=submit]').evaluate(node=>node.getBoundingClientRect().bottom<=innerHeight),true);
 }));

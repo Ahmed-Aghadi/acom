@@ -574,7 +574,7 @@ for (const moveFallback of [false,true]) test(`polling before the POST receipt r
   await manualPolling(page); await reloadPage(page); await page.locator('[data-page=threads]').click(); await page.locator('[data-thread="1"]').click();
   if (moveFallback) await page.locator('#messages').evaluate(node=>{node.moveBefore=undefined;});
   const receipt=await holdMessageReceipt(page);
-  await page.locator('#message-form textarea').fill('Same text'); await page.locator('#message-form button').click(); await receipt.started;
+  await page.locator('#message-form textarea').fill('Same text'); await page.locator('#message-form button[type=submit]').click(); await receipt.started;
   data.threads[0].messages.push({id:3,sender:0,text:'Same text',at:2},incoming(4,'Peer still appears immediately'));
   await page.evaluate(()=>refreshThread());
   assert.deepEqual(await page.evaluate(()=>state.thread.messages.map(message=>message.id)),[1,2,3,4]);
@@ -583,7 +583,7 @@ for (const moveFallback of [false,true]) test(`polling before the POST receipt r
   assert.equal(await page.locator('.message-text').filter({hasText:'Same text'}).count(),2,'a polled copy does not duplicate the pending bubble');
   const selected = await selectText(page,'.message.sending .message-text');
   receipt.release(); await receipt.remove();
-  await page.waitForFunction(()=>!document.querySelector('#message-form button').disabled);
+  await page.waitForFunction(()=>!document.querySelector('#message-form button[type=submit]').disabled);
   assert.deepEqual(await messageIds(page),[1,2,3,4]);
   assert.equal(await page.locator('.message-text').filter({hasText:'Same text'}).count(),3,'separate identical messages survive reconciliation');
   assert.equal(await page.locator('[data-pending-message]').count(),0);

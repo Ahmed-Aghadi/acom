@@ -2,6 +2,7 @@
       if (event.target.id !== 'message-form') return;
       event.preventDefault();
       const form = event.target, button = $('button[type=submit]', form);
+      const editorSession = replyEditor.open && replyEditor._session;
       const { draftProject: project, draftThread: thread } = form.dataset, text = $('[name=text]', form).value;
       const key = draftKey(project, thread), edits = draftEdits.get(key) || 0;
       if (form.hidden || pendingSends.has(key) || !text.trim()) return;
@@ -14,6 +15,7 @@
       pendingSends.add(key);
       saveDraft(project, thread, text);
       button.disabled = true;
+      showReplyDelivery(form, deliveryLabels.sending);
       syncMessageBubbles();
       try {
         const result = await api('/messages', { project,method: 'POST', body: JSON.stringify({ thread: Number(thread), text, ...(tags.length?{tags}:{}) }),signal:AbortSignal.timeout(60000) });
@@ -23,14 +25,19 @@
         const unchanged = (draftEdits.get(key) || 0) === edits && threadDraft(project, thread) === text;
         if (unchanged) { draftEntry(project,thread).tags=''; saveDraft(project, thread, ''); }
         const current = $('#message-form');
-        if (unchanged && current?.dataset.draftProject === project && current.dataset.draftThread === thread && $('[name=text]', current).value === text) current.reset();
+        if (unchanged && current?.dataset.draftProject === project && current.dataset.draftThread === thread && $('[name=text]', current).value === text) {
+          current.reset();
+          $('details', current).open = false;
+          if (current === form && editorSession === replyEditor._session) restoreReply();
+        }
+        showReplyDelivery(form, unchanged ? 'Message sent.' : 'Message sent. Your newer edits are still here.');
         void refresh();
         if (result.result_truncated && result.counts?.not_woken) toast(`Message sent; ${fmt(result.counts.not_woken)} agents weren't woken. See the completed-action result below.`);
         else if (result.not_woken?.length) toast(result.not_woken.map(x => `Agent ${x.agent} wasn't woken: ${x.reason}.`).join('\n'));
       } catch (error) {
         outgoing.delivery = error.status >= 400 && error.status < 500 && error.status !== 408 ? 'failed' : 'unconfirmed';
         syncMessageBubbles();
-        toast(error.message, true);
+        if (!showReplyDelivery(form, deliveryLabels[outgoing.delivery] + ' ' + error.message, true)) toast(error.message, true);
       }
       finally {
         pendingSends.delete(key); button.disabled = false;

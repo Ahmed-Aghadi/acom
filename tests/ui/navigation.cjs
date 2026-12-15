@@ -68,13 +68,13 @@ test('failed sends keep persistent drafts and successful sends clear only the su
   await reloadPage(page); await page.locator('[data-page=threads]').click();
   await page.locator('[data-thread="1"]').click();
   await page.locator('#message-form textarea').fill('Unsent message');
-  await page.locator('#message-form button').click();
+  await page.locator('#message-form button[type=submit]').click();
   await page.waitForFunction(() => document.querySelector('#toast').textContent === 'Message send failed');
   await reloadPage(page); await page.locator('[data-page=threads]').click();
   await page.locator('[data-thread="1"]').click();
   assert.equal(await page.locator('#message-form textarea').inputValue(), 'Unsent message');
   data.messageFailure = false;
-  await page.locator('#message-form button').click();
+  await page.locator('#message-form button[type=submit]').click();
   // Clearing the input precedes the post-send thread refresh. Wait for the
   // persisted row so reloading cannot abort WebKit's in-flight metadata read.
   await page.waitForFunction(() => document.querySelector('#message-form textarea').value === ''
@@ -561,10 +561,10 @@ test('phone dock switches primary views and More preserves drawer keyboard acces
   await page.setViewportSize({width:320,height:568});
   await dock.locator('[data-dock-page=threads]').click();
   await page.locator('[data-thread="1"]').click();
-  await page.locator('#message-form button').waitFor();
+  await page.locator('#message-form button[type=submit]').waitFor();
   assert.equal(await dock.isVisible(),false,'the dock yields reading space in a short conversation');
   const clearance=await page.evaluate(()=>({
-    composer:document.querySelector('#message-form button').getBoundingClientRect().bottom,
+    composer:document.querySelector('#message-form button[type=submit]').getBoundingClientRect().bottom,
     viewport:innerHeight,
   }));
   assert.ok(clearance.composer<=clearance.viewport,`composer must remain in the viewport: ${JSON.stringify(clearance)}`);

@@ -87,7 +87,7 @@ test('a delayed successful send preserves newer text even when the pane is close
   await page.locator('[data-thread="1"]').click();
   await page.locator('#message-form textarea').fill('Submitted snapshot');
   const response = page.waitForResponse(r => new URL(r.url()).pathname.endsWith('/messages'));
-  await page.locator('#message-form button').click();
+  await page.locator('#message-form button[type=submit]').click();
   await page.locator('#message-form textarea').fill('Newer draft');
   await page.locator('#close-thread').click();
   await response;
@@ -98,11 +98,11 @@ test('a delayed successful send preserves newer text even when the pane is close
   assert.equal(await page.locator('#message-form textarea').inputValue(), 'Newer draft');
   assert.deepEqual(data.threads[0].messages.map(m => m.text), ['Submitted snapshot']);
   const secondResponse = page.waitForResponse(r => new URL(r.url()).pathname.endsWith('/messages'));
-  await page.locator('#message-form button').click();
+  await page.locator('#message-form button[type=submit]').click();
   await page.locator('#message-form textarea').fill('');
   await page.locator('#message-form textarea').fill('Newer draft');
   await secondResponse;
-  await page.waitForFunction(() => !document.querySelector('#message-form button').disabled);
+  await page.waitForFunction(() => !document.querySelector('#message-form button[type=submit]').disabled);
   assert.equal(await page.locator('#message-form textarea').inputValue(), 'Newer draft', 'new input is retained even if it matches the submitted text');
 }));
 

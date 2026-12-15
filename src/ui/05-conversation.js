@@ -379,9 +379,14 @@
       }
     }
 
+    const deliveryLabels = {
+      sending:'Sending…',
+      failed:'Failed · Not sent. Your text is kept here for retry.',
+      unconfirmed:'Delivery unconfirmed · Check the conversation before retrying.',
+    };
     function messageHtml(m, includeText = true) {
       const local = typeof m.id === 'string';
-      const delivery = {sending:'Sending…',failed:'Failed · Not sent. Your text is kept here for retry.',unconfirmed:'Delivery unconfirmed · Check the conversation before retrying.'}[m.delivery] || '';
+      const delivery = deliveryLabels[m.delivery] || '';
       const reference=local?'':`<span class="message-reference" data-message-id="${esc(m.id)}"><button type="button" data-copy-message-reference="${esc(m.id)}" aria-label="Copy reference for message #${esc(m.id)}" title="Copy message reference">#${esc(m.id)}</button><button type="button" data-copy-message-link="${esc(m.id)}" aria-label="Copy message link" title="Copy message link">${svgIcon('link')}</button></span>`;
       const receipts=local?'':`<button type="button" class="receipt-button" data-message-receipts="${esc(m.id)}" aria-haspopup="dialog" title="View recipient details for message #${esc(m.id)}">${esc(receiptLabel(m.receipts))}</button>`;
       const details=local?'':`<button type="button" class="message-details-button" data-message-details="${esc(m.id)}" aria-haspopup="dialog" aria-label="Details for message #${esc(m.id)}">Details</button>`;
@@ -563,9 +568,11 @@
             <div class="actions"><button type="button" class="small" id="thread-newer" hidden>Load newer messages</button><span class="meta launch-project" id="thread-catchup" role="status"></span><button type="button" class="small" id="thread-live" hidden>Jump to latest</button><button type="button" class="small" id="thread-unread" hidden></button></div>
             <div class="messages" id="messages" role="region" aria-label="Conversation messages" tabindex="0"><button type="button" class="small" id="thread-older" hidden>Load older messages</button>${emptyState('chat', 'No messages yet', 'Start the conversation with a message.')}</div>
             <p id="thread-readonly" class="meta" hidden>This thread is closed to new messages.<button type="button" id="copy-closed-draft" class="small" hidden>Copy saved draft</button></p><form class="composer" id="message-form" data-draft-project="${t.project}" data-draft-thread="${t.id}"><textarea name="text" aria-label="Message" placeholder="Message" rows="1" required></textarea>
+              <button id="expand-reply" type="button" aria-haspopup="dialog" aria-controls="reply-editor" title="Expand reply box" aria-label="Expand reply box">${svgIcon('expand')}</button>
               <button type="submit" class="primary"${pendingSends.has(draftKey(t.project, t.id)) ? ' disabled' : ''}>Send</button><span class="composer-hint"><span class="send-shortcut">Enter for a new line · Ctrl / ⌘ + Enter to send</span><details><summary title="Message tags">${svgIcon('tag')}<span>Tags</span></summary><input type="text" aria-label="Optional message tags" name="tags" placeholder="Separate tags with commas" maxlength="400"></details></span></form>`;
           $('.thread-layout').classList.add('conversation-open');
           bindThreadListToggle();
+          $('#expand-reply').addEventListener('click', expandReply);
           $('#message-form textarea').value = threadDraft(t.project, t.id);
           const draft=draftEntry(t.project,t.id);
           const tags=$('#message-form [name=tags]'); tags.value=draft.tags||''; tags.closest('details').open=!!tags.value;
@@ -621,6 +628,7 @@
         setText($('#thread-membership'), t.members?.includes(0) ? 'Leave thread' : 'Join thread');
         $('#thread-membership').disabled = pendingMembership.has(localKey(t.id,t.project));
         const live = !!t.watch?.length;
+        if (t.closed) restoreReply();
         $('#message-form').hidden = !!t.closed;
         $('#thread-readonly').hidden = !t.closed;
         $('#change-thread-access').hidden = live;

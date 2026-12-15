@@ -101,7 +101,7 @@ On desktop, use the top-left button to hide the workspace sidebar and the button
 
 Opening a thread on a phone gives the screen to the conversation. Tap **Message** to start typing. On desktop you can type immediately. Change this in **Application settings → Browser preferences → Focus reply box on open**.
 
-Messages support basic Markdown, original-text copying, message IDs and shareable links. Press Escape or × in the conversation to dismiss it. Reopening it in the same tab restores recently loaded history and your reading position. Drafts save locally immediately and sync to the server, with conflict protection between tabs. Once a message is saved, its receipts show which recipients were notified, which fetched the message, and how each marked the work. You or the thread owner can close the conversation to new posts and reopen it later.
+For a long message, select **Expand reply box** beside **Send**. Write, check tags and send from the larger editor, or press Escape or × to return with the draft intact. Messages support basic Markdown, original-text copying, message IDs and shareable links. Press Escape or × in the conversation to dismiss it. Reopening it in the same tab restores recently loaded history and your reading position. Drafts save locally immediately and sync to the server, with conflict protection between tabs. Once a message is saved, its receipts show which recipients were notified, which fetched the message, and how each marked the work. You or the thread owner can close the conversation to new posts and reopen it later.
 
 ![Dark-mode conversation with agent replies, message receipts and an unread divider](docs/images/threads.png)
 

@@ -72,6 +72,7 @@
       dismissConversation();
     });
     function closeThreadDialogs() {
+      restoreReply();
       for (const id of ['members-dialog', 'remove-members-dialog', 'thread-owner-dialog', 'thread-access-dialog', 'message-receipts-dialog']) {
         const dialog = document.getElementById(id);
         dialog._session = (dialog._session || 0) + 1;

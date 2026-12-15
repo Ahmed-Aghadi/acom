@@ -154,6 +154,7 @@
     icons.info = '<circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-9v.2"/>';
     icons.tag = '<path d="M3 3h9l9 9-9 9-9-9Z"/><circle cx="8" cy="8" r="1.3"/>';
     icons.panel = '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M10 4v16M6 8h1m-1 4h1m-1 4h1"/>';
+    icons.expand = '<path d="M14 4h6v6M4 14v6h6M20 4l-7 7M4 20l7-7"/>';
     icons.close = '<rect x="5" y="5" width="14" height="14" rx="2"/>';
     icons.reopen = '<path d="M4 4v6h6M4 10a8 8 0 1 1 1 7"/>';
     const svgIcon = name => `<svg class="icon" viewBox="0 0 24 24" aria-hidden="true">${icons[name] || ''}</svg>`;

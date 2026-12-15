@@ -43,7 +43,7 @@ test('persisted message IDs, copy references and deep links remain distinct from
   await page.waitForFunction(()=>navigator.clipboard.readText().then(value=>/^https?:/.test(value)));
   const link=await page.evaluate(()=>navigator.clipboard.readText());const url=new URL(link);
   assert.equal(url.searchParams.get('project'),projectId(1));assert.equal(url.searchParams.get('thread'),'1');assert.equal(url.searchParams.get('message'),'1');
-  const held=await holdRequest(page,'**/messages');await page.locator('#message-form textarea').fill('Pending reply');await page.locator('#message-form button').click();await held.started;
+  const held=await holdRequest(page,'**/messages');await page.locator('#message-form textarea').fill('Pending reply');await page.locator('#message-form button[type=submit]').click();await held.started;
   const pending=page.locator('[data-pending-message]');await pending.waitFor();
   assert.equal(await pending.locator('[data-message-id],[data-copy-message-reference],[data-copy-message-link],[data-message-details]').count(),0,'local attempt IDs are never exposed as persisted references');
   held.release();await held.remove();await page.locator('[data-message="2"] [data-message-id]').waitFor();
@@ -160,7 +160,7 @@ test('a lost message receipt stays unconfirmed, flushes polled messages, and nev
   await manualPolling(page); await reloadPage(page); await page.locator('[data-page=threads]').click(); await page.locator('[data-thread="1"]').click();
   const abort=async route=>{await route.fetch(); await route.abort('failed');};
   await page.route('**/messages',abort);
-  await page.locator('#message-form textarea').fill('Possibly saved'); await page.locator('#message-form button').click();
+  await page.locator('#message-form textarea').fill('Possibly saved'); await page.locator('#message-form button[type=submit]').click();
   await page.waitForFunction(()=>document.querySelector('.message.unconfirmed'));
   assert.match(await page.locator('.message-delivery').textContent(),/^Delivery unconfirmed/);
   assert.equal(await page.locator('#message-form textarea').inputValue(),'Possibly saved');
@@ -168,7 +168,7 @@ test('a lost message receipt stays unconfirmed, flushes polled messages, and nev
   assert.deepEqual(await messageIds(page),[1]);
   assert.equal(await page.locator('.message.unconfirmed').count(),1,'matching text does not invent request identity');
   assert.equal(data.requests.filter(request=>request.url==='/messages').length,1);
-  page.once('dialog',dialog=>dialog.dismiss()); await page.locator('#message-form button').click();
+  page.once('dialog',dialog=>dialog.dismiss()); await page.locator('#message-form button[type=submit]').click();
   assert.equal(data.requests.filter(request=>request.url==='/messages').length,1,'retry requires an explicit uncertainty confirmation');
   await page.unroute('**/messages',abort);
 }));
@@ -177,7 +177,7 @@ test('a malformed successful message receipt cannot clear a draft or claim deliv
   data.threads=[conversation([])];
   await manualPolling(page); await reloadPage(page); await page.locator('[data-page=threads]').click(); await page.locator('[data-thread="1"]').click();
   await page.route('**/messages',route=>route.fulfill({status:200,contentType:'application/json',body:'{}'}));
-  await page.locator('#message-form textarea').fill('Keep this without a receipt ID'); await page.locator('#message-form button').click();
+  await page.locator('#message-form textarea').fill('Keep this without a receipt ID'); await page.locator('#message-form button[type=submit]').click();
   await page.waitForFunction(()=>document.querySelector('.message.unconfirmed'));
   assert.equal(await page.locator('#message-form textarea').inputValue(),'Keep this without a receipt ID');
   assert.equal(await page.locator('[data-message]').count(),0);

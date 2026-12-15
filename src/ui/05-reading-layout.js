@@ -120,6 +120,68 @@
     bindColumnResizer('sidebar', 204, 420, 592);
     bindColumnResizer('thread-list', 256, 560, 336);
 
+    const replyEditor = $('#reply-editor');
+    function showReplyDelivery(form, text, error = false) {
+      if (!replyEditor.open || !replyEditor.contains(form)) return false;
+      const status = $('#reply-delivery');
+      status.hidden = !text;
+      status.classList.toggle('inline-error', error);
+      status.textContent = text;
+      return true;
+    }
+    // Each layout wraps text differently. Keep the reader's position independent
+    // of the caret, which may be much further down an unfinished draft.
+    function rememberReplyPosition(field) {
+      const distance = field.scrollHeight - field.clientHeight;
+      if (distance > 0) field._progress = field.scrollTop / distance;
+      else if (field.selectionEnd !== field._caret) field._progress = field.selectionEnd / Math.max(field.value.length, 1);
+      field._caret = field.selectionEnd;
+    }
+    function restoreReplyPosition(field) {
+      field.scrollTop = (field._progress || 0) * (field.scrollHeight - field.clientHeight);
+    }
+    function expandReply() {
+      const form = $('#message-form');
+      if (!form || form.hidden || replyEditor.open) return;
+      const field = form.elements.text;
+      const selection = [field.selectionStart, field.selectionEnd, field.selectionDirection];
+      rememberReplyPosition(field);
+      field.onscroll = () => {
+        if (replyEditor.open) rememberReplyPosition(field);
+      };
+      // Leave the timeline the same height and move the real form so edits, tags
+      // and in-flight saves still have a single owner.
+      const space = document.createElement('div');
+      space.style.flex = '0 0 ' + form.getBoundingClientRect().height + 'px';
+      form.replaceWith(space);
+      replyEditor._space = space;
+      replyEditor.append(form);
+      setText($('#reply-editor-title'), 'Reply to ' + $('.thread-heading h2').textContent);
+      openDialog(replyEditor);
+      showReplyDelivery(form, $('button[type=submit]', form).disabled ? deliveryLabels.sending : '');
+      field.focus({preventScroll:true});
+      field.setSelectionRange(...selection);
+      restoreReplyPosition(field);
+    }
+    function restoreReply() {
+      if (replyEditor.open) replyEditor.close();
+      const form = $('#message-form', replyEditor);
+      if (!form) return;
+      const space = replyEditor._space;
+      replyEditor._space = null;
+      form.elements.text.onscroll = null;
+      if (!space?.isConnected) { form.remove(); return; }
+      space.replaceWith(form);
+      restoreReplyPosition(form.elements.text);
+      if (document.activeElement === document.body) $('#expand-reply').focus({preventScroll:true});
+    }
+    replyEditor.addEventListener('beforetoggle', event => {
+      if (event.newState === 'closed') rememberReplyPosition($('#message-form textarea', replyEditor));
+    });
+    replyEditor.addEventListener('close', () => {
+      if (!replyEditor.open) restoreReply();
+    });
+
     // Some mobile browsers move or shorten only the visual viewport for a
     // keyboard. Keep pinch zoom independent of the layout viewport.
     if (window.visualViewport) {
