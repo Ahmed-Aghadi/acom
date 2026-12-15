@@ -289,7 +289,7 @@ test('Jump to shows only installation views outside a project',async()=>fixture(
   data.projects=[];await manualPolling(page);await page.goto(new URL('/',page.url()).href);
   await page.locator('#jump-open').click();
   const dialog=page.locator('#jump-dialog');
-  assert.deepEqual(await dialog.locator('[role=option] > span:first-child').allTextContents(),['All projects','Application settings','Issues','Storage & archives']);
+  assert.deepEqual(await dialog.locator('[role=option] > span:first-child').allTextContents(),['All projects','User guide','Application settings','Issues','Storage & archives']);
   await dialog.getByRole('option',{name:/Application settings/}).click();
   await page.locator('#page-application').waitFor();
   assert.equal(await dialog.isVisible(),false);

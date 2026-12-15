@@ -181,6 +181,9 @@ test('workspace a pending send stays single-flight after close and reopen and re
   assert.equal(await page.locator('#message-form textarea').inputValue(),'Newer unsent draft');
   assert.deepEqual(data.threads[0].messages.map(m=>m.text),['Submitted message']);
   assert.equal(data.requests.filter(r=>r.url==='/messages').length,1);
+  // The send receipt enables the composer before the follow-up GETs settle.
+  // Let them finish so a WebKit reload cannot cancel those reads mid-navigation.
+  await page.waitForFunction(() => refreshPending === 0);
   await reloadPage(page); await page.locator('[data-page=threads]').click(); await page.locator('[data-thread="1"]').click();
   assert.equal(await page.locator('#message-form textarea').inputValue(),'Newer unsent draft');
   await page.locator('#message-form button').click();
