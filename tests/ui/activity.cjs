@@ -557,11 +557,12 @@ test('disappearing notice branches and optional detail fields retain selected te
 
 for (const width of [1280,375]) test(`full-date history entries do not overlap at ${width}px`,async()=>fixture(async(page,data)=>{
   data.agents=[{id:1,project:projectId(1),name:'Worker',state:'idle'}];
-  data.history=[{id:1,project:projectId(1),agent:1,kind:'agent.state',at:1800000000,details:{from:'idle',to:'working'}}];
+  data.history=[{id:1,project:projectId(1),agent:1,kind:'agent.state',at:1797320000,details:{from:'idle',to:'working'}}];
   await manualPolling(page); await page.setViewportSize({width,height:800}); await reloadPage(page); await page.locator('[data-action=details]').click();
   await (await visibleControl(page,'#agent-lifecycle > summary')).click();
   const entry=page.locator('#agent-lifecycle-items .event').first(); await entry.waitFor();
-  const boxes=await entry.evaluate(node=>{const range=document.createRange();range.selectNodeContents(node.querySelector('time'));const a=range.getBoundingClientRect(),b=node.lastElementChild.getBoundingClientRect();return {overlap:a.right>b.left&&a.left<b.right&&a.bottom>b.top&&a.top<b.bottom,entry:node.getBoundingClientRect().right,right:Math.max(a.right,b.right)};});
+  const boxes=await entry.evaluate(node=>{const range=document.createRange();range.selectNodeContents(node.querySelector('time'));const a=range.getBoundingClientRect(),b=node.lastElementChild.getBoundingClientRect();return {lines:range.getClientRects().length,overlap:a.right>b.left&&a.left<b.right&&a.bottom>b.top&&a.top<b.bottom,entry:node.getBoundingClientRect().right,right:Math.max(a.right,b.right)};});
+  if (width >= 1280) assert.equal(boxes.lines, 1, 'keep the timestamp suffix on the same line when there is room');
   assert.equal(boxes.overlap,false,'full timestamps and descriptions occupy separate space');
   assert.ok(boxes.right<=boxes.entry+1,'history remains inside its scroll region');
 }));

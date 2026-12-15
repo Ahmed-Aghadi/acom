@@ -501,10 +501,12 @@
 
   <dialog id="folder-dialog" aria-labelledby="folder-title"><form id="folder-form">
     <h2 id="folder-title">Choose a project folder</h2>
-    <div class="actions"><button type="button" id="folder-home">Home</button><button type="button" id="folder-up">Up</button></div>
+    <div class="actions">
+      <button type="button" id="folder-home">Home</button><button type="button" id="folder-up">Up</button>
+      <label class="inline-check"><input type="checkbox" id="folder-hidden"> Show hidden files</label>
+    </div>
     <p class="launch-project copy-line"><code id="folder-path"></code><button type="button" class="copy-button" data-copy-target="folder-path" data-copy-label="Folder path" aria-label="Copy folder path" title="Copy folder path"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h3"/></svg></button></p>
-    <label class="inline-check"><input type="checkbox" id="folder-hidden"> Show hidden files</label>
-    <div class="folder-list" id="folder-list"></div><button type="button" class="small" id="folder-more" hidden>Load more entries</button><p class="inline-error" id="folder-error" role="alert"></p>
+    <div class="folder-list" id="folder-list" role="region" aria-label="Folder contents" tabindex="0"></div><button type="button" class="small" id="folder-more" hidden>Load more entries</button><p class="inline-error" id="folder-error" role="alert"></p>
     <div class="custom-model-row"><label>New folder name <input name="name" placeholder="optional"></label><button type="submit">Create folder</button></div>
     <div class="dialog-actions"><button type="button" data-close="folder-dialog">Cancel</button><button type="button" class="primary" id="folder-use">Use this folder</button></div>
   </form></dialog>

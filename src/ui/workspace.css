@@ -673,8 +673,9 @@ tr:last-child td { border-bottom: 0; }
 .activity .event:last-child { border:0; }
 .activity .actor { color:var(--ink); font-weight:600; }
 .activity .event > div { color:var(--secondary); }
-.history-list .event { grid-template-columns: minmax(0,145px) minmax(0,1fr); }
+.history-list .event { grid-template-columns: minmax(0,180px) minmax(0,1fr); }
 .history-list .event time { white-space: normal; overflow-wrap: anywhere; }
+.history-list:has(.event) { border-bottom:1px solid var(--line); margin-bottom:10px; overscroll-behavior:contain; }
 .actor { color: var(--secondary); font-size: 12px; }
 body:has(#page-threads.active) .workspace { height:100dvh; min-height:0; }
 main:has(> #page-threads.active) { display:flex; flex-direction:column; padding:0; }
@@ -1027,6 +1028,16 @@ summary { cursor: pointer; color: var(--ink); font-size: 13px; font-weight: 500;
 .limit-row strong { font-size: 13px; font-weight: 500; }
 .limit-row input { background: var(--surface); }
 .folder-list, .member-list { max-height: 300px; overflow: auto; margin: 16px 0; border: 1px solid var(--line); border-radius: 8px; }
+#folder-form { display:flex; flex-direction:column; max-height:calc(88dvh - 2px); }
+#folder-form > * { flex:none; }
+#folder-form .actions { align-items:center; }
+#folder-form .inline-check { margin-left:auto; gap:5px; }
+#folder-form .copy-line { margin:12px 0; align-items:center; }
+#folder-path { overflow-wrap:anywhere; min-width:0; }
+#folder-form .folder-list { flex:0 1 auto; min-height:124px; margin:0 0 12px; }
+#folder-more { align-self:flex-start; margin-bottom:12px; }
+#folder-error:empty { margin:0; }
+#folder-form .dialog-actions { margin-top:16px; padding-top:12px; }
 .folder-row { display: flex; width: 100%; gap: 12px; padding: 12px; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; text-align: left; overflow-wrap: anywhere; font-size: 14px; }
 .folder-row span:last-child { margin-left: auto; color: var(--muted); font-size: 12px; }
 .member-list label { display: flex; align-items: center; gap: 12px; padding: 12px; border-bottom: 1px solid var(--line); }

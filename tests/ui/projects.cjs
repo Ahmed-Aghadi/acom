@@ -1,6 +1,6 @@
 const {
   test, assert, fs, path, projectId, configId, settings, fixture, reloadPage, visibleControl,
-  openProjectManagement, openThreadDetails, saveSettings, conversation, selectText, holdRequest,
+  openSidebar, openProjectManagement, openThreadDetails, saveSettings, conversation, selectText, holdRequest,
   manualPolling, designAgents
 } = require('./helpers.cjs');
 
@@ -353,3 +353,26 @@ test('workspace rail keeps primary routes visible and project administration fol
   await page.locator('#system-menu > summary').click();
   assert.equal(await page.locator('#pause-all').isVisible(),true);
 }));
+
+for (const [width, height] of [[1280,840], [375,780], [320,680]]) {
+  test(`a long folder listing keeps the folder choice visible at ${width}px`, async () => fixture(async (page,data) => {
+    data.folders['/home/example'].entries = Array.from({length:60}, (_, i) => ({
+      name:'folder-' + i, path:'/home/example/folder-' + i, directory:true,
+    }));
+    await page.setViewportSize({width,height}); await manualPolling(page); await reloadPage(page);
+    await openSidebar(page); await page.locator('[data-open=project-dialog]:visible').click();
+    await page.locator('#browse-project').click();
+    await page.locator('#folder-more').waitFor();
+    const layout = await page.locator('#folder-dialog').evaluate(dialog => {
+      const list = dialog.querySelector('#folder-list');
+      return {
+        action:dialog.querySelector('#folder-use').getBoundingClientRect().bottom,
+        bottom:dialog.getBoundingClientRect().bottom,
+        scrollable:list.scrollHeight > list.clientHeight && list.clientHeight >= 120,
+        fits:dialog.scrollWidth <= dialog.clientWidth,
+      };
+    });
+    assert.ok(layout.action <= layout.bottom - 4, JSON.stringify(layout));
+    assert.ok(layout.scrollable && layout.fits);
+  }));
+}
